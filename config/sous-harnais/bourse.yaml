@@ -1,0 +1,12 @@
+# Sous-harnais « bourse » : un agent qui LIT le portefeuille et les données de marché, et rien d'autre.
+# Conteneur jacquard-sous-bourse : système en lecture seule, montages en lecture seule, aucun secret, pas de docker.sock,
+# aucune capacité, pas de root, pas de réseau, mémoire et processeur bornés. Aucun outil d'écriture ni d'ordre.
+nom: bourse
+description: Lecture du portefeuille et des cours (aucun ordre réel, jamais)
+niveau_max: lecture
+reseau: aucun
+outils: [lister_fichiers, lire_fichier, chercher, lire_portefeuille]
+montages:
+  - { source: '{racine:Projets/jacquard}/projets/bourse', cible: /donnees/bourse, mode: ro }
+secrets: []
+ressources: { memoire_mo: 128, cpus: 0.5, pids: 32 }

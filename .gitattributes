@@ -1,0 +1,4 @@
+# Scripts shell : toujours en fins de ligne LF (sinon bash/MSYS2 échoue sur une copie Windows).
+*.sh text eol=lf
+# Scripts cmd : CRLF (cmd.exe lit mal les fins de ligne LF dans les blocs et les for).
+*.cmd text eol=crlf

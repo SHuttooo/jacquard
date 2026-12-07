@@ -1,0 +1,208 @@
+# Réglages généraux de Jacquard.
+port: 7777
+hote: 127.0.0.1                       # local uniquement (Tailscale viendra devant pour le téléphone)
+
+# Base SQLite (fils, messages, tâches, journal). Locale : SQLite n'aime pas les partages réseau.
+base: data/jacquard.db
+
+# Archive brute de toutes les conversations (une ligne JSON par message), rangée AAAA/MM/<fil>.jsonl.
+# Sur le NAS : Brut/conversations/jacquard (voir deploy/nas/local.yaml.exemple). Fils incognito et projets sensibles : _prive/.
+# Si le partage est injoignable, les lignes attendent dans data/_a-copier.jsonl.
+archive_locale: data/brut/conversations/jacquard
+archive_nas:                          # vide : pas de seconde copie
+
+# Un dossier par projet : CONTEXTE.md (but, contexte, règles), donnees/ (tes fichiers), journal.md.
+dossier_projets: data/projets
+
+# Conversion pour afficher l'équivalent API (donné en dollars par les outils) en euros.
+taux_usd_eur: 0.86
+
+# Archive brute (Brut) : conversations/ et logs/ (onglets « Brut »), journaux du garde, journal du serveur.
+brut: data/brut
+journaux_garde: data/brut/logs/jacquard/garde
+# journal_serveur: data/brut/logs/jacquard/serveur   # recopie de la sortie du serveur
+# Suivi : ce que fait l’utilisateur (journal, parcours, profil), tenu par la routine « suivi ».
+suivi: data/suivi
+
+# Dossiers de l’utilisateur donnés aux agents de ses projets non sensibles (jamais de suppression, jamais d'écrasement).
+# droit : ecriture | lecture | sur_accord (noms seulement ; lire un fichier demande l'accord de l’utilisateur).
+racines: []
+# Exemples (à mettre dans config/local.yaml) :
+#   - { nom: Documents, chemin: /mnt/donnees/Documents, droit: lecture }
+#   - { nom: Projets, chemin: /mnt/donnees/Projets, droit: ecriture }
+#   - { nom: Administratif, chemin: /mnt/donnees/Administratif, droit: sur_accord }
+
+# « Qui est l’utilisateur » : donné aux agents, sauf dans un fil incognito.
+profil:
+  - data/suivi/profil.md
+
+# Mises à jour (Réglages › Versions) : tests de la file d'intégration = suite de npm test, script par script, avec
+# relance sur erreur réseau des serveurs d'essai et échecs déjà connus tolérés (config/tests-connus.yaml).
+mises_a_jour:
+  tests:
+    - node --no-warnings scripts/tests-integration.mjs
+
+# Pas de « fait » sans preuve pour les FILS (délégués et de chantier ; les tâches ont leur vérificateur). Quand une
+# réponse annonce un résultat, Jacquard lit lui-même les preuves (git du chantier, sorties de tests du tour, livraison,
+# commit en service) et un petit modèle (Haiku, à défaut Gemini Flash) dit « vérifié » ou « non vérifié » ; si non
+# vérifié, le fil est relancé UNE fois. Coût : environ 5 à 10 k tokens d'entrée et 50 de sortie par contrôle.
+preuve:
+  actif: true
+  relance: true
+  # modeles: [claude:haiku, antigravity:flash]
+  # reponse_max_car: 6000     # réponse de l'agent donnée au contrôleur (début et fin)
+  # preuves_max_car: 6000
+
+# Compaction des fils (complète les seuils de regles.yaml) : seconde passe « qu'as-tu oublié ? », coupe-circuit,
+# élagage seul quand il suffit, relecture après résumé.
+compaction:
+  seconde_passe: true
+  # seconde_passe_max_car: 120000
+  # coupe_circuit: 3            # résumés ratés ou inutiles d'affilée avant l'arrêt de la compaction auto du fil
+  # gain_min_pct: 10            # en dessous : résumé « inutile »
+  # elagage_gain_min_tokens: 20000
+  # elagage_proteger_tokens: 40000
+  # cible_coordinateur_tokens: 40000  # #23 : contexte visé après résumé de la principale et des pilotes (0 = comme les fils)
+  # elagage_session: true      # réécrire la session claude --resume (sorties d outils élaguées) ; validé sur un vrai --resume le 01/12
+  # elagage_froid: true        # élaguer avant de reprendre une session restée inactive plus longtemps que le cache (1 h)
+  # froid_minutes: 65
+  # froid_min_tokens: 60000
+  # fichiers_reprise: 5
+  # reprise_bornee: true      # 03/12 : session au-dessus du seuil (compaction non faite) jamais reprise ; le tour repart d une session neuve
+
+# Fin de tour fiable (lot 1, 29/11 ; server/fin-fiable.mjs) : plus de « fini » faux, plus de travail long sans bilan.
+# - fils de code (projet « code », chantiers) : Jacquard relance lui-même les tests (bac à sable sans réseau), puis un AUTRE
+#   modèle que celui qui a codé donne l'avis ; tests rouges → l'agent est relancé avec leur sortie, 5 fois au plus ;
+# - avis à 80 % du délai du tour, dernier tour (bilan) sans outils, arrêt après 3 suites automatiques sans progrès ;
+# - un tour de travail sans bilan final reçoit UNE demande de bilan (court tour sans outils).
+fin:
+  actif: true
+  # avis_pct: 80
+  # sans_progres_max: 3
+  # bilan_explicite: true
+  code:
+    actif: true
+    # relances_max: 5
+    # delai_tests_s: 300
+    # commande_tests: null        # commande imposée ; sinon : tests lancés par l'agent pendant le tour, ou détectés
+    # avis: { claude: [antigravity:flash, codex:], antigravity: [claude:sonnet] }
+
+# Chien de garde (01/12, server/chien-de-garde.mjs) : le travail avance même quand l’utilisateur ne regarde pas. Toutes les
+# 5 min, un fil au repos qui a encore du travail prévu (plan pas fini, messages en file, message sans réponse, suite
+# jamais partie, tâche lancée restée « à faire », compte rendu de sous-fil jamais repris, réveil dû) et qui n'attend pas
+# L’utilisateur ni n'a été arrêté est relancé sur son élément suivant ; au plus `relances_max` relances d'affilée sans progrès,
+# puis il est noté « bloqué » (point du matin, et « T'attend » si l’utilisateur peut le débloquer). Aucun modèle n'est appelé
+# pour décider. Interrupteur à chaud : PUT /api/chien-de-garde { actif } (gardé en base, l'emporte sur ce fichier).
+chien_de_garde:
+  actif: true
+  # intervalle_s: 300
+  # inactif_min: 3
+  # relances_max: 3
+  # echecs_max: 3
+  # fenetre_h: 24
+  # max_par_passage: 3
+  # enfants_fenetre_h: 6
+  # reveil_retard_min: 3
+
+# File de déploiement de next (server/file-next.mjs, accord de l’utilisateur du 03/12) : au plus max_verts lots verts en attente
+# de mise en service ; au-delà, plus aucun lot ajouté d'office, le Pilote ne prend plus de fiche, et une seule ligne
+# « File de déploiement pleine » attend dans « En attente de toi » (écartée quand la file redescend).
+file_next:
+  max_verts: 3
+
+# Pilote Évolution (server/pilote-evolution.mjs) : mode essai pour reprendre la boucle en confiance (audit du 01/12, E6 ;
+# plafonds choisis par l’utilisateur le 03/12). Actif : au plus par_nuit chantiers par NUIT (0 h-7 h, heure de Paris) et
+# par_jour par JOURNÉE (7 h-24 h), comptés séparément pour la nuit et la journée en cours ; simultanes à la fois (tests
+# sous scripts/lourd.sh) ; seulement les fiches « gênant » dont la cause n'est ni le garde, ni regles.yaml, ni le PC /
+# l'appli Electron. Anciennes clés (plafond_jour, par_passage, par_passage_nuit) encore lues si par_nuit et par_jour
+# manquent. Pour revenir aux réglages normaux : actif: false.
+evolution:
+  essai:
+    actif: true
+    par_nuit: 1
+    par_jour: 2
+    simultanes: 1
+  # Part de quota (02/12, server/evolution-quota.mjs) : jetons des chantiers d'Évolution (codeur, relecture, fils des lots)
+  # sur fenetre_jours glissants, rapportés à tous les jetons de Jacquard. Au-delà de part_max (et au-dessus du plancher, en
+  # jetons) : plus de nouveau chantier, un message dans « Évolution — mises en service », reprise seule ensuite.
+  quota:
+    part_max: 0.15
+    fenetre_jours: 7
+    plancher_jetons: 2000000
+  # Relecture croisée (03/12, server/relecture-croisee.mjs) : chaque lot est relu par d'AUTRES IA que celle qui l'a codé,
+  # en parallèle, en lecture seule (fiche + diff seulement, jamais le dépôt). Vert = toutes OK, ou une OK et l'autre
+  # indisponible (tracé) ; sinon une seconde passe du codeur au plus, puis « à voir avec l’utilisateur ». Petit lot (moins de
+  # petit_lot_lignes, hors garde / sécurité / accords / noyau / déploiement) : un seul relecteur (Codex, effort bas). Part de
+  # quota d'Évolution dépassée : un seul relecteur (mode réduit, tracé). Diff découpé en morceaux de max_lignes_diff.
+  relecture_croisee:
+    actif: true
+    relecteurs:
+      claude: ['codex:gpt-6.2-sol', 'antigravity:']
+      codex: ['claude:', 'antigravity:']
+      antigravity: ['claude:', 'codex:gpt-6.2-sol']
+    secondes_passes: 1
+    petit_lot_lignes: 100
+    effort_petit: low
+    max_lignes_diff: 1500
+    morceaux_max: 4
+  # Deuxième avis (outil deuxieme_avis) : Codex et Gemini en parallèle sur un plan, seulement pour un gros chantier.
+  deuxieme_avis:
+    actif: true
+    moteurs: [codex, gemini]
+    seuil_lignes: 300
+    seuil_fichiers: 5
+  # Codage concurrent : deux moteurs codent la même fiche ; meilleure version ou composition des meilleures parties
+  # (3e chantier, retesté puis relu). COUPÉ par défaut (quota).
+  codage_concurrent:
+    actif: false
+    moteurs: [claude, codex]
+    gravites: [bloquant]
+    composition: true
+  # Suite complète de la nuit (02/12, server/evolution-suite-nuit.mjs) : tous les scripts de « npm test » sur le worktree
+  # next, une fois par nuit entre heure et fin (Paris), sous scripts/lourd.sh, jamais pendant un lot. Chaque NOUVEAU rouge
+  # (vert la nuit d'avant) → une fiche « gênant ». Référence : donnees/evolution/suite-nuit.json.
+  suite_nuit:
+    actif: true   # réactivée le 02/12 après la validation des plafonds du NAS par l’utilisateur
+    heure: 4
+    fin: 6
+
+# Gaspillage de tokens (audit du 06/12/2026, server/gaspillage.mjs) :
+# - relances_auto : au-delà de max relances automatiques d'affilée sans progrès (chien de garde, réveil, suite, reprise,
+#   agents ; aucun message de l’utilisateur), le fil passe en pause (« T'attend ») et une fiche Évolution est notée. Le seuil
+#   est écrit dans le journal. Un message de l’utilisateur ou « Reprendre » remet le compteur à zéro.
+# - modele_fond : un tour qui ne vient pas de l’utilisateur, en « auto », ne part plus sur Opus pour lire, trier ou résumer
+#   (Sonnet devant, Opus en secours) ; Opus garde décisions et correctifs. Aucun choix manuel n'est touché.
+relances_auto:
+  actif: true
+  max: 3
+modele_fond:
+  actif: true
+  # modele: sonnet
+# Veilleur proactif (lot A, 06/12, server/veilleur.mjs, docs/veilleur.md) : deux passages par jour (heure de Paris) qui
+# lisent les mails des dernières 24 h, l'agenda des 48 h, les rappels et la mémoire, puis déposent au plus « max »
+# propositions dans « En attente de toi » (une notification sans contenu). Lecture seule : il n'envoie et ne prépare rien.
+veilleur:
+  actif: true
+  heures: ['08:00', '19:00']
+  max: 5
+  # mails_max: 40          # mails lus au plus par passage (tous comptes)
+  # rattrapage_h: 6        # Jacquard arrêté à l'heure dite : rattrapé une fois si le retard est sous ce seuil
+  # modeles: [claude:haiku, antigravity:flash]
+
+# Objectifs longs (lot B, 06/12, server/objectifs.mjs, docs/objectifs.md) : jalons à critère vérifiable, plan proposé puis
+# relu par un autre moteur (jamais appliqué sans l’utilisateur), bilan hebdomadaire dans « En attente de toi ».
+objectifs:
+  actif: true
+  plan_auto: true            # plan demandé à la création (jamais pour un objectif N3 ni un projet sensible)
+  bilan: { jour: dimanche, heure: '19:00' }
+  # plan_modeles: [claude:sonnet, antigravity:flash, claude:haiku]
+  # contradicteurs: [antigravity:flash, 'codex:', claude:haiku]   # le premier qui n'est pas le fournisseur du plan
+
+# Telegram (lot F, server/telegram.mjs, docs/telegram.md) : bot officiel relié à la conversation principale. Le jeton et
+# l'identifiant autorisé se règlent dans Réglages › Connecteurs › Telegram (jeton chiffré, jamais ici). adresse = celle de
+# Jacquard pour les liens renvoyés sur Telegram (tailnet seulement).
+telegram:
+  # Coupé par défaut (intégration du 06/12) : aucune connexion à api.telegram.org tant que l’utilisateur ne l'active pas
+  # (actif: true dans config/local.yaml, après avoir enregistré le jeton).
+  actif: false
+  adresse: https://nas.exemple.ts.net:8444

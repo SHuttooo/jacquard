@@ -1,0 +1,29 @@
+# Atelier « documents » de Jacquard (lot A) : conversions Pandoc / Typst / LibreOffice / MarkItDown.
+# Réseau : SEULEMENT nas_bac (réseau interne de Jacquard, sans Internet), aucun port publié, aucun dossier monté.
+# Jacquard l'appelle sur http://atelier-documents:7800 (server/atelier.mjs). Construire : docker compose build ; lancer : up -d.
+services:
+  atelier-documents:
+    build: .
+    image: jacquard-atelier-documents:1
+    container_name: atelier-documents
+    restart: unless-stopped
+    networks: [nas_bac]
+    read_only: true
+    tmpfs: ["/tmp:size=1g,exec,uid=1000"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 2g
+    pids_limit: 256
+    environment:
+      - ATELIER_TRAVAUX=2
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:7800/sante',timeout=4)"]
+      interval: 60s
+      timeout: 6s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }
+networks:
+  nas_bac:
+    external: true

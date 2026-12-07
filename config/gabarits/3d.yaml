@@ -1,0 +1,6 @@
+# Gabarit « 3d » : Blender sur le PC (exécuteur PC), dossier de travail dédié.
+gabarit: 3d
+description: Modélisation et rendu 3D (Blender sur le PC).
+niveau_max: execution
+reseau: aucun
+budget: { usd_par_tour: 10 }

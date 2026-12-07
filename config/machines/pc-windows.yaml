@@ -1,0 +1,21 @@
+# Profil de machine : le PC de l’utilisateur sous WINDOWS, données du NAS par le partage réseau.
+# Même machine physique que pc-ubuntu (double démarrage) : jamais les deux à la fois.
+nom: pc-windows
+description: PC Windows, données du NAS par le partage \\nas\donnees
+windows: true
+machine_physique: pc-principal
+os: windows
+shell: cmd                 # cmd + npm.cmd (PowerShell bloque npm.ps1)
+outils: [node, git, blender, gpu, cuda, lmstudio, whisper]
+racines:
+  code: '{cible}'
+  etat: '{cible}\data'
+  comptes: '{cible}\comptes'
+  Projets: \\nas\donnees\Projets
+  Projets/jacquard: \\nas\donnees\Projets\jacquard
+  Suivi: \\nas\donnees\Suivi
+  Travail: \\nas\donnees\Travail
+  Cours: \\nas\donnees\Cours
+  Etudes: \\nas\donnees\Etudes
+  Brut: \\nas\donnees\Brut
+  Administratif: \\nas\donnees\Administratif

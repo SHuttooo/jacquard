@@ -1,0 +1,7 @@
+# Gabarit « candidature » : données personnelles, jamais de navigateur qui agit ni d'exécution.
+gabarit: candidature
+description: Candidatures et contacts (données personnelles).
+niveau_max: edition
+reseau: lecture
+outils_retires: [Bash, PowerShell]
+budget: { usd_par_tour: 5 }

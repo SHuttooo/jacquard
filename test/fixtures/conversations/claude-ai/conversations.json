@@ -1,0 +1,60 @@
+[
+ {
+  "uuid": "ca-0001-aaaa",
+  "name": "Budget du projet Brumes",
+  "created_at": "2026-02-03T10:00:00Z",
+  "updated_at": "2026-02-03T10:05:00Z",
+  "chat_messages": [
+   {
+    "uuid": "cam-1",
+    "text": "Peux-tu m'aider à estimer le budget du jeu Brumes ? Mon IBAN est {{IBAN}} pour les virements.",
+    "sender": "human",
+    "created_at": "2026-02-03T10:00:00Z",
+    "content": [
+     {
+      "type": "text",
+      "text": "Peux-tu m'aider à estimer le budget du jeu Brumes ? Mon IBAN est {{IBAN}} pour les virements."
+     }
+    ],
+    "attachments": [
+     {
+      "file_name": "budget.xlsx",
+      "extracted_content": "ligne 1"
+     }
+    ],
+    "files": []
+   },
+   {
+    "uuid": "cam-2",
+    "text": "",
+    "sender": "assistant",
+    "created_at": "2026-02-03T10:01:00Z",
+    "content": [
+     {
+      "type": "tool_use",
+      "name": "web_search",
+      "input": {
+       "query": "coût moyen jeu indépendant"
+      }
+     }
+    ],
+    "attachments": [],
+    "files": []
+   },
+   {
+    "uuid": "cam-3",
+    "text": "Voici une estimation en trois postes.",
+    "sender": "assistant",
+    "created_at": "2026-02-03T10:02:00Z",
+    "content": [
+     {
+      "type": "text",
+      "text": "Voici une estimation en trois postes."
+     }
+    ],
+    "attachments": [],
+    "files": []
+   }
+  ]
+ }
+]

@@ -1,0 +1,2 @@
+Modèles de référence de l'atelier : reference.docx et reference.pptx sont ceux de Pandoc (sobres), copiés à la construction.
+Pour changer la mise en forme : remplacer ces fichiers ici (même nom), puis reconstruire l'image (docker compose build).

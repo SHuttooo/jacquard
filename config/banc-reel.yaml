@@ -1,0 +1,7 @@
+# Banc réel de nuit (scripts/banc-reel, docs/banc-reel.md). Désactivé par défaut : mets « actif: true » pour qu'il tourne
+# chaque nuit (ligne du planificateur du NAS dans docs/banc-reel.md). Il consomme du quota Claude (≈ voir le dernier rapport).
+actif: true
+# Scénarios : « tous » ou une liste séparée par des virgules (bonjour,mails,modeles,pendant,interrompre,accord,envoi,tp,relancer,dictee,pages,roles,telephone)
+scenarios: tous
+# Qwen par LM Studio du PC (le PC doit être allumé, serveur LM Studio sur 100.64.0.20:1234)
+qwen: false

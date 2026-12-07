@@ -1,0 +1,202 @@
+/* ---------- Thèmes de Jacquard, 2e génération (30/11) ----------
+   Demande de l’utilisateur : « rendre l'application plus light », un thème blanc, un gris, des couleurs différentes.
+   Six thèmes principaux, tous en variables CSS (les mêmes que web/style.css : --o-*), appliqués par web/themes.js et,
+   avant le premier affichage, par web/theme-init.js : Sombre (défaut, anthracite plus doux que Basalte), Clair (blanc),
+   Gris (gris perle), Nuit (bleu nuit doux), Sauge (vert clair) et Sable (chaud clair). Les six anciennes teintes
+   (Basalte, Titane, Ardoise, Améthyste, Glacier, Cuivre) restent dans web/style.css.
+   Contrastes vérifiés (AA, test/ui/t24-leger-themes.mjs) : texte ≥ 7:1, texte secondaire ≥ 4.5:1 et texte discret
+   ≥ 4.5:1 sur le fond, le panneau ET une carte ; accent ≥ 4.5:1 sur le fond et sur une carte ; texte sur bouton plein
+   ≥ 4.5:1 ; vert / ambre / rouge d'état ≥ 4.5:1 sur une carte. */
+
+:root[data-palette="sombre"] {
+  --o-bg: #1a1b1e; --o-bg-2: #212226; --o-surface: #2a2b30; --o-surface-2: #34353b; --o-surface-3: #3f4046;
+  --o-line: #2f3035; --o-line-2: #45464d; --o-track: #383940;
+  --o-text: #e8e9ec; --o-text-2: #bdbec4; --o-muted: #9a9ba2;
+  --o-accent: #9fb2ff; --o-accent-hi: #bccaff; --o-accent-deep: #6f84f0; --o-accent-line: rgba(159,178,255,.50); --o-accent-soft: rgba(159,178,255,.14); --o-on-accent: #0a0d24;
+}
+:root[data-palette="nuit"] {
+  --o-bg: #151b2a; --o-bg-2: #1b2234; --o-surface: #232b40; --o-surface-2: #2c354c; --o-surface-3: #364059;
+  --o-line: #29324a; --o-line-2: #3e4964; --o-track: #313b55;
+  --o-text: #e5eaf4; --o-text-2: #b9c1d3; --o-muted: #97a1b8;
+  --o-accent: #8fb4ff; --o-accent-hi: #b3cbff; --o-accent-deep: #5b86e8; --o-accent-line: rgba(143,180,255,.50); --o-accent-soft: rgba(143,180,255,.15); --o-on-accent: #0a1430;
+  --o-attn: #ffcf86; --o-attn-line: rgba(255,207,134,.45); --o-ok: #86dfb9; --o-bad: #ff9aa6; --o-bad-line: rgba(255,154,166,.45);
+}
+:root[data-palette="clair"] {
+  --o-bg: #ffffff; --o-bg-2: #f5f6f8; --o-surface: #f0f1f4; --o-surface-2: #e6e8ec; --o-surface-3: #dcdfe4;
+  --o-line: #e4e6ea; --o-line-2: #d0d4da; --o-track: #e2e5e9;
+  --o-text: #1b1d22; --o-text-2: #444851; --o-muted: #5f646e;
+  --o-accent: #3552d4; --o-accent-hi: #2840b0; --o-accent-deep: #2a3fa8; --o-accent-line: rgba(53,82,212,.45); --o-accent-soft: rgba(53,82,212,.10); --o-on-accent: #ffffff;
+  --o-attn: #8a5200; --o-attn-line: rgba(138,82,0,.40); --o-ok: #1c7246; --o-bad: #b8283a; --o-bad-line: rgba(184,40,58,.40);
+}
+:root[data-palette="gris"] {
+  --o-bg: #eceef1; --o-bg-2: #e1e4e8; --o-surface: #f7f8f9; --o-surface-2: #e4e7eb; --o-surface-3: #d8dce1;
+  --o-line: #d6dade; --o-line-2: #c2c7ce; --o-track: #d5d9de;
+  --o-text: #1d2025; --o-text-2: #41454d; --o-muted: #565b64;
+  --o-accent: #45569e; --o-accent-hi: #36457f; --o-accent-deep: #34427d; --o-accent-line: rgba(69,86,158,.45); --o-accent-soft: rgba(69,86,158,.12); --o-on-accent: #ffffff;
+  --o-attn: #7d4a00; --o-attn-line: rgba(125,74,0,.40); --o-ok: #175e39; --o-bad: #a82535; --o-bad-line: rgba(168,37,53,.40);
+}
+:root[data-palette="sauge"] {
+  --o-bg: #f2f5ef; --o-bg-2: #e5ebe0; --o-surface: #fbfcf9; --o-surface-2: #e3e9de; --o-surface-3: #d6dfd0;
+  --o-line: #d9e0d3; --o-line-2: #c1ccb9; --o-track: #d5ddcf;
+  --o-text: #1c241b; --o-text-2: #414b3e; --o-muted: #566252;
+  --o-accent: #33704b; --o-accent-hi: #275a3b; --o-accent-deep: #285a3b; --o-accent-line: rgba(51,112,75,.45); --o-accent-soft: rgba(51,112,75,.12); --o-on-accent: #ffffff;
+  --o-attn: #7f4c00; --o-attn-line: rgba(127,76,0,.40); --o-ok: #1d6b3f; --o-bad: #ab2a36; --o-bad-line: rgba(171,42,54,.40);
+}
+:root[data-palette="sable"] {
+  --o-bg: #f8f4ec; --o-bg-2: #eee7d9; --o-surface: #fffdf8; --o-surface-2: #ede5d6; --o-surface-3: #e1d7c5;
+  --o-line: #e5dccb; --o-line-2: #d0c3ac; --o-track: #e2d8c6;
+  --o-text: #2a2219; --o-text-2: #52473a; --o-muted: #675b4b;
+  --o-accent: #a54b26; --o-accent-hi: #873b1b; --o-accent-deep: #8a3d1d; --o-accent-line: rgba(165,75,38,.45); --o-accent-soft: rgba(165,75,38,.11); --o-on-accent: #ffffff;
+  --o-attn: #7f4e00; --o-attn-line: rgba(127,78,0,.40); --o-ok: #26683c; --o-bad: #ad2b36; --o-bad-line: rgba(173,43,54,.40);
+}
+
+/* ---------- Thèmes clairs : ce que style.css suppose sombre ---------- */
+:root[data-ton="clair"] {
+  color-scheme: light;
+  --o-scrim: rgba(24,28,36,.30);
+  --o-shadow-pop: 0 0 0 1px rgba(16,24,40,.06), 0 10px 30px rgba(16,24,40,.12);
+  --o-shadow-modal: 0 24px 60px rgba(16,24,40,.18);
+}
+:root[data-ton="clair"] #popover, :root[data-ton="clair"] .dialog, :root[data-ton="clair"] .toast, :root[data-ton="clair"] #vers-bas,
+:root[data-ton="clair"] .perm-card, :root[data-ton="clair"] .ctxmenu { box-shadow: var(--o-shadow-pop); }
+:root[data-ton="clair"] body.right-open #right, :root[data-ton="clair"] body.side-open #side, :root[data-ton="clair"] #l4-cote { box-shadow: 0 0 40px rgba(16,24,40,.14); }
+:root[data-ton="clair"] body.side-open #voile, :root[data-ton="clair"] body.right-open #voile, :root[data-ton="clair"] #attente-voile:not([hidden]) { background: var(--o-scrim); }
+:root[data-ton="clair"] .perm-cible { background: rgba(16,24,40,.05); }
+:root[data-ton="clair"] .pj-prog { background: rgba(16,24,40,.08); }
+:root[data-ton="clair"] .archi-zone { background-image: radial-gradient(circle, rgba(16,24,40,.10) 1px, transparent 1px); }
+:root[data-ton="clair"] .attente-btn b, :root[data-ton="clair"] .ap-n { color: #ffffff; }
+:root[data-ton="clair"] .an-projet { box-shadow: 0 4px 14px rgba(16,24,40,.07); }
+:root[data-ton="clair"] .m-body pre, :root[data-ton="clair"] .step pre { background: var(--o-bg-2); }
+:root[data-ton="clair"] .m-user { background: var(--o-surface); }
+/* Diff (Modifications d'un tour) : fonds tirés des couleurs d'état du thème. */
+.l4-l.aj td { background: color-mix(in srgb, var(--o-ok) 11%, transparent); }
+.l4-l.re td { background: color-mix(in srgb, var(--o-bad) 10%, transparent); }
+
+/* ---------- Galerie de thèmes (Réglages › Apparence) ---------- */
+.th-galerie { display: flex; flex-direction: column; gap: 14px; margin: 6px 0 12px; }
+.th-g-h { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; font-size: 13px; }
+.th-g-h .btn { align-self: center; }
+.th-rail { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: 10px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding: 2px 2px 8px; scrollbar-width: thin; }
+.th-case { position: relative; scroll-snap-align: start; display: flex; }
+.th-tuile { gap: 6px; width: 100%; }
+.th-suppr { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; background: var(--o-surface); border: 1px solid var(--o-line-2); color: var(--o-text-2); font-size: 14px; line-height: 1; }
+.th-suppr:hover { color: var(--o-bad); border-color: var(--o-bad); }
+.th-mini { position: relative; display: block; height: 76px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--m0); }
+.th-mini i { position: absolute; display: block; }
+.th-mini .th-side { left: 0; top: 0; bottom: 0; width: 26%; background: var(--m1); padding: 9px 6px; box-sizing: border-box; }
+.th-mini .th-side b { display: block; height: 3px; border-radius: 2px; margin-bottom: 6px; background: var(--m3); opacity: .45; }
+.th-mini .th-side b:first-child { background: var(--m4); opacity: .9; width: 70%; }
+.th-mini .th-card { left: 34%; right: 9%; top: 11px; height: 30px; border-radius: 5px; background: var(--m2); padding: 7px 7px; box-sizing: border-box; }
+.th-mini .th-card b { display: block; height: 3px; border-radius: 2px; background: var(--m3); opacity: .85; margin-bottom: 6px; width: 80%; }
+.th-mini .th-card b + b { width: 55%; opacity: .5; }
+.th-mini .th-dot { right: 9%; bottom: 10px; width: 24px; height: 9px; border-radius: 5px; background: var(--m4); }
+.th-mini .th-etats { left: 34%; bottom: 11px; display: flex; gap: 4px; }
+.th-mini .th-etats b { width: 7px; height: 7px; border-radius: 50%; background: var(--m5); }
+.th-mini .th-etats b:nth-child(2) { background: var(--m6); }
+.th-mini .th-etats b:nth-child(3) { background: var(--m7); }
+.th-moitie { display: flex; padding: 0; background: none; }
+.th-moitie .th-mini { flex: 1; height: auto; border: 0; border-radius: 0; }
+/* « Créer mon thème » */
+.th-ed { border: 1px solid var(--o-line-2); border-radius: var(--o-r-card); background: var(--o-surface); padding: 12px 14px; margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.th-ed-h { display: flex; flex-direction: column; gap: 2px; }
+.th-ed-nom { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.th-ed-nom input { flex: 1; max-width: 260px; }
+.th-ed-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.th-ed-c { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 6px; border: 1px solid var(--o-line); border-radius: 8px; }
+.th-ed-c input[type=color] { width: 30px; height: 26px; padding: 0; border: 0; background: none; cursor: pointer; flex: none; }
+.th-ed-c span { flex: 1; }
+.th-ed-c code { font-size: 11px; color: var(--o-muted); }
+.th-ed-apercu { display: flex; align-items: center; gap: 12px; }
+.th-ed-apercu .th-mini { width: 168px; flex: none; }
+.th-ed-cr { font-size: 12.5px; color: var(--o-text-2); }
+.th-ed-alertes { list-style: none; margin: 0; padding: 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+.th-ed-alertes li { color: var(--o-attn); }
+.th-ed-alertes li.grave { color: var(--o-bad); font-weight: 600; }
+.th-ed-alertes li.ok { color: var(--o-ok); }
+.th-ed-b { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ---------- Couleur de chaque projet (web/couleurs.js pose data-pc) ---------- */
+[data-pc="rouge"] { --pc: var(--pc-rouge); } [data-pc="orange"] { --pc: var(--pc-orange); } [data-pc="ambre"] { --pc: var(--pc-ambre); }
+[data-pc="olive"] { --pc: var(--pc-olive); } [data-pc="vert"] { --pc: var(--pc-vert); } [data-pc="sarcelle"] { --pc: var(--pc-sarcelle); }
+[data-pc="cyan"] { --pc: var(--pc-cyan); } [data-pc="bleu"] { --pc: var(--pc-bleu); } [data-pc="indigo"] { --pc: var(--pc-indigo); }
+[data-pc="violet"] { --pc: var(--pc-violet); } [data-pc="rose"] { --pc: var(--pc-rose); } [data-pc="brun"] { --pc: var(--pc-brun); }
+/* Icône du projet (barre latérale, épinglés, Récents, cartes de sous-projets, en-tête du projet, menu) : trait coloré,
+   léger remplissage. */
+[data-pc] > i[data-i="folder"], .scope-cur[data-pc] > i[data-i="folder"], [data-pc] > .card-h > i[data-i="folder"], .cm-item[data-pc] > .cm-ico { color: var(--pc) !important; fill: color-mix(in srgb, var(--pc) 22%, transparent); }
+[data-pc] > i[data-i="folder"] svg, [data-pc] > .card-h > i[data-i="folder"] svg, .scope-cur[data-pc] > i[data-i="folder"] svg { fill: color-mix(in srgb, var(--pc) 22%, transparent); }
+/* Fil d'Ariane, pastilles de projet des listes et cartes : un point de la teinte du projet. */
+#crumbs button[data-pc]::before, .aq-ou[data-pc]::before, .dq[data-pc] .dq-ou::before, .ec-l[data-pc] .ec-s::before, .ag-l[data-pc] .ag-t b::before, .dcard[data-pc] .d-p::before, .u-fil[data-pc] .u-n::before, .rc-l[data-pc] .rc-p::before {
+  content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--pc); margin-right: 6px; vertical-align: 1px; flex: none; }
+.card.click[data-pc] { border-left: 3px solid var(--pc); }
+/* Choix de la teinte (Réglages du projet) */
+.pc-choix { display: flex; flex-wrap: wrap; gap: 6px; max-width: 320px; justify-content: flex-end; }
+.pc-pastille { width: 24px; height: 24px; border-radius: 50%; background: var(--pc); border: 2px solid var(--o-surface); box-shadow: 0 0 0 1px var(--o-line-2); position: relative; }
+.pc-pastille::after { content: ''; position: absolute; inset: -6px; }
+.pc-pastille.on { box-shadow: 0 0 0 2px var(--o-text); }
+.pc-pastille.pc-auto { background: conic-gradient(var(--pc-rouge), var(--pc-ambre), var(--pc-vert), var(--pc-cyan), var(--pc-bleu), var(--pc-violet), var(--pc-rose), var(--pc-rouge)); }
+.pc-pastille.pc-auto span { position: absolute; inset: 4px; border-radius: 50%; background: var(--o-surface); color: var(--o-text); font: 700 9px/16px var(--o-f-body); }
+
+/* ---------- États : attente = ambre, en cours = bleu, échec = rouge, fini = vert (dans tous les thèmes) ---------- */
+.archi { --o-run: var(--o-encours); --o-run-line: color-mix(in srgb, var(--o-encours) 50%, transparent); --o-run-soft: color-mix(in srgb, var(--o-encours) 14%, transparent); }
+.pulse { background: var(--o-encours); }
+.fl-etat.e-en_cours, .wf-run.e-en_cours .wf-st, li.e-en_cours .wf-st { color: var(--o-encours); }
+.fl-etat.e-en_cours .fl-dots i { background: var(--o-encours); }
+.fl-etat.e-fini { color: var(--o-ok); }
+.ec-l.e-en_cours .ec-i, .ec-l.e-file .ec-i { color: var(--o-encours); }
+.ec-l.e-attend .ec-i { color: var(--o-attn); }
+.ec-f.ko .ec-pt { background: var(--o-bad); } .ec-f:not(.ko) .ec-pt { background: var(--o-ok); }
+.ag-l.e-echec { box-shadow: inset 3px 0 0 var(--o-bad); } .ag-l.e-attend { box-shadow: inset 3px 0 0 var(--o-attn); } .ag-l.e-en_cours { box-shadow: inset 3px 0 0 var(--o-encours); } .ag-l.e-fini { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--o-ok) 60%, transparent); }
+.step.done .bullet { background: var(--o-ok); } .step.run .bullet { background: var(--o-encours); } .step.err .bullet { background: var(--o-bad); } .step.refus .bullet { background: var(--o-attn); }
+.steps-pli.done > summary .bullet { background: var(--o-ok); } .steps-pli.run > summary .bullet { background: var(--o-encours); } .steps-pli.err > summary .bullet { background: var(--o-bad); }
+.state.en_cours::before, .state.verification::before { background: var(--o-encours); } .state.echec::before { background: var(--o-bad); }
+
+/* ---------- Catégories de cartes « En attente de toi » ---------- */
+.aq[data-type], .dq[data-type] { --cat: var(--o-encours); border-left: 3px solid var(--cat) !important; }
+.aq[data-type="permission"], .aq[data-type="accord"], .dq[data-type="permission"], .dq[data-type="accord"] { --cat: var(--o-attn); }
+.aq[data-type="question"], .aq[data-type="choix"], .dq[data-type="question"], .dq[data-type="choix"] { --cat: var(--o-encours); }
+.aq[data-type="envoi"], .dq[data-type="envoi"] { --cat: var(--pc-violet); }
+.aq[data-type="suppression"], .dq[data-type="suppression"] { --cat: var(--o-bad); }
+.aq[data-type="geste"], .dq[data-type="geste"] { --cat: var(--pc-orange); }
+.aq[data-type="relecture"], .dq[data-type="relecture"] { --cat: var(--pc-cyan); }
+.aq[data-type="competence"], .dq[data-type="competence"] { --cat: var(--pc-vert); }
+.aq[data-type="workflow"], .dq[data-type="workflow"] { --cat: var(--pc-sarcelle); }
+.aq[data-type="pause"], .aq[data-type="budget"], .dq[data-type="pause"], .dq[data-type="budget"] { --cat: var(--o-muted); }
+.aq[data-type] .aq-h > i[data-i], .dq[data-type] .dq-h > i[data-i] { color: var(--cat); }
+.aq.faite, .aq.ecartee, .dq.faite, .dq.ecartee, .dq.repondue, .aq.repondue { border-left-color: var(--o-line-2); }
+/* Lignes d'accord et de question dans le fil : même code couleur. */
+.m-ev.acc > i[data-i] { color: var(--o-attn); }
+
+/* ---------- Types de fichiers (étiquette d'extension) ---------- */
+.fcard .t[data-ext-type] { --ft: var(--o-text-2); color: var(--ft); border-color: color-mix(in srgb, var(--ft) 45%, transparent); background: color-mix(in srgb, var(--ft) 10%, transparent); }
+.fcard .t[data-ext-type="code"] { --ft: var(--pc-indigo); } .fcard .t[data-ext-type="doc"] { --ft: var(--pc-bleu); } .fcard .t[data-ext-type="pdf"] { --ft: var(--pc-rouge); }
+.fcard .t[data-ext-type="image"] { --ft: var(--pc-vert); } .fcard .t[data-ext-type="tableur"] { --ft: var(--pc-sarcelle); } .fcard .t[data-ext-type="diapo"] { --ft: var(--pc-orange); }
+.fcard .t[data-ext-type="archive"] { --ft: var(--pc-ambre); } .fcard .t[data-ext-type="donnees"] { --ft: var(--pc-cyan); } .fcard .t[data-ext-type="media"] { --ft: var(--pc-rose); }
+
+/* Icônes du menu de gauche : sobres, d'une seule teinte (01/12, menu en liste avec libellés comme celui de Claude ; style.css). */
+
+/* ---------- Détails techniques repliés (durée, tokens, modèle exact, compteurs) ----------
+   Masqués par défaut ; visibles au survol de leur ligne (souris), au clic / toucher sur « i », ou tout le temps avec le
+   réglage « Afficher les détails techniques » (classe tech-visible sur <html>). */
+:root:not(.tech-visible) .tech { display: none; }
+@media (hover: hover) {
+  :root:not(.tech-visible) .m-who:hover .tech, :root:not(.tech-visible) .ag-m:hover .tech,
+  :root:not(.tech-visible) .m-pli > summary:hover .tech, :root:not(.tech-visible) .m-ev:hover .tech,
+  :root:not(.tech-visible) .ec-l:hover .tech, :root:not(.tech-visible) .ec-f:hover .tech { display: inline; }
+}
+:root:not(.tech-visible) .tech-on .tech { display: inline; }
+.tech-visible .m-who .time, .m-bot.tech-on .m-who .time { opacity: 1; }
+.tech-i { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0;
+  border-radius: 50%; border: 1px solid var(--o-line-2); background: transparent; color: var(--o-muted);
+  font: italic 600 10px/1 Georgia, "Times New Roman", serif; cursor: pointer; opacity: 0; transition: opacity var(--o-t-fast, 120ms); position: relative; }
+.tech-i::after { content: ''; position: absolute; inset: -8px; } /* zone de toucher ≥ 32 px */
+.m-bot:hover .tech-i, .ag-l:hover .tech-i, .tech-i:focus-visible, .tech-on .tech-i { opacity: 1; }
+.tech-i:hover, .tech-on .tech-i { color: var(--o-accent); border-color: var(--o-accent-line); background: var(--o-accent-soft); }
+.tech-visible .tech-i { display: none; }
+.ag-m .tech-i { margin-left: 6px; vertical-align: 1px; }
+@media (hover: none) { .tech-i { opacity: .8; width: 20px; height: 20px; font-size: 11px; } }
+@media (max-width: 760px) {
+  .tech-visible .m-who .time, .m-bot.tech-on .m-who .time { display: inline; }
+  .m-bot.tech-on .m-who { flex-wrap: wrap; }
+}
+/* Récents et autres listes de la barre latérale qui mènent à un fil d'un projet : icône à la teinte du projet. */
+#side [data-pc]:not(.side-nav *) > i[data-i]:first-child { color: var(--pc); }

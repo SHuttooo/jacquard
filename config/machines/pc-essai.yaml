@@ -1,0 +1,17 @@
+# Profil de machine : instance d'ESSAI sur le PC, tout dans une copie locale ({cible}), rien sur le NAS.
+# Sert à prouver qu'on redémarre Jacquard ailleurs sans toucher aux vraies données.
+nom: pc-essai
+description: PC Windows, copie locale complète (essai de portabilité)
+windows: true
+racines:
+  code: '{cible}'
+  etat: '{cible}\data'
+  comptes: '{cible}\comptes'
+  Projets: '{cible}\racines\Projets'
+  Projets/jacquard: '{cible}\racines\Projets\jacquard'
+  Suivi: '{cible}\racines\Suivi'
+  Travail: '{cible}\racines\Travail'
+  Cours: '{cible}\racines\Cours'
+  Etudes: '{cible}\racines\Etudes'
+  Brut: '{cible}\racines\Brut'
+  Administratif: '{cible}\racines\Administratif'

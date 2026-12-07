@@ -1,0 +1,104 @@
+# Atelier médias de Jacquard (lots B, C, D du 30/11/2026) : PDF, diagrammes, vidéo, sous-titres, images, motion design, 3D.
+# - Seule la passerelle « atelier-medias » est sur nas_bac (réseau de Jacquard, interne, sans Internet), avec un jeton que
+#   seul le serveur Jacquard connaît (comptes/.jacquard/atelier-jeton.txt, hors de portée du bac à sable des agents).
+# - Les autres services sont sur « atelier_interne » (internal: true) : ni Internet, ni Jacquard, ni le bac à sable.
+# - Aucun port publié, aucun dossier de projet monté : octets entrants → octets sortants (volume « travail » interne).
+# - Images et paquets épinglés. Mémoire bornée par service.
+name: atelier-medias
+
+networks:
+  nas_bac:
+    external: true
+  atelier_interne:
+    internal: true
+
+volumes:
+  travail:
+
+x-durci: &durci
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+
+services:
+  atelier-medias:
+    <<: *durci
+    build: ./passerelle
+    image: atelier-medias:2026-11-30
+    container_name: atelier-medias
+    env_file: .env-passerelle
+    networks:
+      nas_bac: { aliases: [atelier-medias] }
+      atelier_interne: {}
+    volumes: [travail:/travail]
+    devices: [/dev/dri/renderD128:/dev/dri/renderD128]
+    group_add: ["105"]
+    read_only: true
+    tmpfs: [/tmp:size=512m]
+    cap_drop: [ALL]
+    mem_limit: 3g
+    cpus: 4
+    pids_limit: 256
+
+  atelier-pdf:
+    <<: *durci
+    image: stirlingtools/stirling-pdf:3.5.0
+    container_name: atelier-pdf
+    networks: [atelier_interne]
+    environment:
+      DISABLE_ADDITIONAL_FEATURES: "true"
+      SECURITY_ENABLELOGIN: "false"
+      SYSTEM_ENABLEANALYTICS: "false"
+      SYSTEM_DEFAULTLOCALE: fr-FR
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=65"
+    mem_limit: 1200m
+    cpus: 2
+
+  atelier-kroki:
+    <<: *durci
+    image: yuzutech/kroki:0.37.1
+    container_name: atelier-kroki
+    networks: [atelier_interne]
+    environment:
+      KROKI_MERMAID_HOST: atelier-kroki-mermaid
+      KROKI_SAFE_MODE: secure
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60"
+    mem_limit: 700m
+    cpus: 1
+
+  atelier-kroki-mermaid:
+    <<: *durci
+    image: yuzutech/kroki-mermaid:0.37.1
+    container_name: atelier-kroki-mermaid
+    networks: [atelier_interne]
+    mem_limit: 700m
+    cpus: 1
+
+  atelier-motion:
+    <<: *durci
+    build: ./motion
+    image: atelier-motion:2026-11-30
+    container_name: atelier-motion
+    env_file: .env-ouvrier
+    networks: [atelier_interne]
+    volumes: [travail:/travail]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    mem_limit: 3g
+    cpus: 4
+    pids_limit: 512
+    shm_size: 512m
+
+  atelier-3d:
+    <<: *durci
+    build: ./3d
+    image: atelier-3d:2026-11-30
+    container_name: atelier-3d
+    env_file: .env-ouvrier
+    networks: [atelier_interne]
+    volumes: [travail:/travail]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    mem_limit: 4g
+    cpus: 4
+    pids_limit: 512

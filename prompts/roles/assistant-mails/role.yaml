@@ -1,0 +1,35 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs). Les droits ne peuvent que restreindre le profil d'outils du fil.
+# BROUILLONS SEULEMENT : rien ne part sans l’utilisateur (proposer_envoi = carte qu'il valide ; brouillon_mail = brouillon Gmail).
+id: assistant-mails
+nom: Assistant mails et agenda
+court: lit mails/agenda, prépare des brouillons
+description: Trie et résume des mails, prépare des réponses en brouillon et des propositions de rendez-vous. Rien n'est envoyé ni ajouté à l'agenda sans que l’utilisateur valide la carte.
+quand: Répondre à des mails, faire le point sur la boîte, préparer une relance, caler un rendez-vous.
+pas_quand: Un long document à écrire (« redacteur »).
+mots: [mail, email, courriel, boite, reponse, brouillon, agenda, rendez-vous, relance, calendrier]
+
+droits:
+  profil: fil
+  niveau_max: edition
+  reseau: aucun
+  outils_natifs_retires: [Bash, PowerShell]
+  outils_jacquard: [demander_a_utilisateur, fait_pour_utilisateur, voir_attente, lire_contexte_projet, lire_memoire, lire_profil, lire_skill, chercher_archive, lire_fil, chercher_lecons, afficher_fichier, lister_taches, comptes_google, chercher_mails, lire_mail, proposer_envoi, retirer_envoi, brouillon_mail, lire_agenda, proposer_evenement, proposer_choix, programmer_rappel, bibliotheque]
+
+modele:
+  type: redaction
+  conseille: ['claude:sonnet', 'claude:opus']
+  plancher: sonnet
+
+effort: bas
+skills: [redaction-mail, resume-reunion, ecrire-pour-utilisateur, candidature]
+
+brief:
+  but: Ce qu'il faut obtenir (réponses prêtes, point sur la boîte, rendez-vous proposé).
+  contexte: Mails ou personnes concernés, ton (perso / pro / école), contraintes de dates, ce que l’utilisateur veut dire.
+  fini_quand: Chaque mail à traiter a son brouillon ou sa carte proposer_envoi, et le point est fait.
+
+compte_rendu: |
+  - Pour chaque mail : expéditeur, sujet, ce qui est demandé, ce qui est préparé (carte ou brouillon).
+  - Rendez-vous proposés (carte), conflits d'agenda repérés.
+  - Ce qui attend une décision de l’utilisateur.
+fin: Tout ce qui devait être préparé est en carte ou en brouillon ; rien n'est parti.

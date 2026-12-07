@@ -1,0 +1,86 @@
+# Dictée vocale : whisper.cpp sur le PC (carte graphique AMD via Vulkan), modèle gardé en mémoire.
+# Ce fichier est lu par le serveur Jacquard (PC ou NAS), l'appli de bureau et scripts/dictee-serveur.mjs.
+# Les changements de vocabulaire et de remplacements sont pris en compte à la dictée suivante (relu toutes les 30 s).
+
+# Mots que whisper doit savoir écrire (noms propres, jargon). Envoyés à chaque requête comme « prompt » :
+# sur le banc de test, cette liste fait passer le taux d'erreur de ~10 % à ~3-4 %.
+# Garder la liste courte (une trentaine de termes au plus) : au-delà, whisper peut se mettre à les « entendre » partout.
+vocabulaire:
+  - Jacquard
+  - Camille
+  - Novarobo
+  - SO-101
+  - Astrolab
+  - Brumes
+  - NAS
+  - Forgejo
+  - Tailscale
+  - MuJoCo
+  - Claude
+  - Codex
+  - Gemini
+  - Docker
+  - LM Studio
+  - Ollama
+  - Antigravity
+  - Opus
+  - Sonnet
+  - Haiku
+  - Fable
+  - Argon
+  - Claude Code
+  - TP
+  - M2
+  - Octave
+  - MATLAB
+  - MicroPython
+  - chantier
+  - noyau
+  - Qwen
+  - AI slop
+
+# Lexique personnel de Camille : Suivi/lexique-dictee.yaml (noms, outils, jargon, formes mal entendues), relu à chaud.
+# Quand il existe, ses termes « prompt » remplacent la liste ci-dessus, jusqu'à prompt_max_caracteres (~30 termes :
+# au-delà, whisper recopie des mots de la liste, voir le banc du 30/11). lexique_niveau_max : N2 = pro et perso ;
+# N1 = pro seulement. N3 jamais lu.
+prompt_max_caracteres: 300
+lexique_niveau_max: N2
+
+# Corrections automatiques appliquées au texte reconnu (sans tenir compte des majuscules ; mots entiers).
+# Coût nul. À compléter quand une erreur revient souvent.
+remplacements:
+  "MuJo Co": MuJoCo
+  "Mu Jo Co": MuJoCo
+  "SO101": SO-101
+  "SO 101": SO-101
+  "astre au labo": Astrolab
+  "mont treuil": Montreuil
+  "antigravité": Antigravity
+  "anti gravité": Antigravity
+  "claude code": "Claude Code"
+  "micro python": MicroPython
+  "ESP 32": "ESP32"
+  "IA slop": "AI slop"
+  "I.A. slop": "AI slop"
+  "AI slope": "AI slop"
+  "IA slope": "AI slop"
+  "A.I. slop": "AI slop"
+  "Klo": Claude
+  "Klood": Claude
+  "Kwen": Qwen
+  "Gervais": Jacquard
+
+# Service whisper du PC (scripts/dictee-serveur.cmd ou .sh).
+serveur:
+  # Dans tools/whisper/ ; q8_0 = même précision que le modèle complet, 40 % de mémoire en moins.
+  modele: ggml-large-v3-turbo-q8_0.bin
+  port: 8178
+  threads: 4
+  flash_attn: true
+
+# 1 = glouton (le plus rapide). 5 = recherche en faisceau : +70 ms, aucun gain mesuré sur le banc.
+beam: 1
+
+# Texte partiel pendant que tu parles : le morceau en cours est envoyé toutes les N ms (0 = désactivé).
+# 500 ms -> premier mot affiché en ~0,7 s ; 1000 ms -> ~1,2 s.
+partiels_ms: 500

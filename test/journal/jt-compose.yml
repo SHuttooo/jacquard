@@ -1,0 +1,54 @@
+# Conteneurs jetables de test du journal (noms jt-*), mêmes options que deploy/nas/docker-compose.yml.
+name: jtest
+services:
+  jt-journal:
+    image: jacquard:local
+    container_name: jt-journal
+    user: "1001:1001"
+    entrypoint: ["tini", "--"]
+    command: ["node", "/journal-service.mjs"]
+    environment: [TZ=Europe/Paris, JOURNAL_DIR=/journal, JOURNAL_PORT=7791]
+    secrets: [journal_jeton, journal_jeton_lecture]
+    volumes:
+      - ${T}/vol:/journal
+      - ${CODE}/server/journal-service.mjs:/journal-service.mjs:ro
+    read_only: true
+    networks: [journal]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 64
+  jt-jacquard:
+    image: jacquard:bac-test
+    container_name: jt-jacquard
+    user: "1000:1000"
+    entrypoint: ["tini", "--"]
+    command: ["sleep", "infinity"]
+    environment: [HOME=/home/node, JACQUARD_JOURNAL_URL=http://jt-journal:7791, JACQUARD_JOURNAL_JETON_FICHIER=/run/secrets/journal_jeton, JACQUARD_BAC_JETON=faux-bac]
+    secrets: [journal_jeton]
+    volumes:
+      - ${CODE}:/app:ro
+      - ${JCODE}/node_modules:/app/node_modules:ro
+      - ${T}/tests:/tests:ro
+    tmpfs: ["/tmp:size=1g,exec", "/home/node:uid=1000,gid=1000"]
+    networks: [default, journal]
+    security_opt: ["no-new-privileges:true", "seccomp=${CODE}/deploy/nas/seccomp-jacquard.json", "apparmor=unconfined"]
+    cap_drop: [ALL]
+  jt-bac:
+    image: jacquard:local
+    container_name: jt-bac
+    user: "1000:1000"
+    entrypoint: ["tini", "--"]
+    command: ["sleep", "infinity"]
+    read_only: true
+    networks: [bac]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+networks:
+  bac: { internal: true }
+  journal: { internal: true }
+secrets:
+  journal_jeton:
+    file: ${T}/secrets/journal-jeton
+  journal_jeton_lecture:
+    file: ${T}/secrets/journal-jeton-lecture

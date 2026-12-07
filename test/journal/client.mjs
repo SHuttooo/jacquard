@@ -1,0 +1,20 @@
+// Client réel (server/journal-externe.mjs) branché sur un faux bus de runner ; le service est arrêté au départ.
+import { EventEmitter } from 'node:events';
+import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
+const { brancherJournalExterne } = await import('/app/server/journal-externe.mjs');
+const bus = new EventEmitter(), acts = [];
+const runner = { bus, running: new Map(), logActivity: a => { acts.push(`${a.niveau} : ${a.texte}`); console.log(`activité ${a.niveau} : ${a.texte}`); } };
+mkdirSync('/tmp/jy', { recursive: true }); writeFileSync('/tmp/jy/garde-refus.jsonl', '');
+const t0 = Date.now();
+const r = brancherJournalExterne({ runner, journaux: '/tmp/jy', dataDir: '/tmp/jy' });
+await new Promise(r => setTimeout(r, 300));
+bus.emit('ev', { type: 'busy', thread_id: 'f8', project_id: 'p8', busy: true });
+bus.emit('ev', { type: 'stream_start', thread_id: 'f8', project_id: 'p8', provider: 'claude', model: 'haiku' });
+bus.emit('ev', { type: 'tool', thread_id: 'f8', tool: { id: 't2', name: 'Write', phrase: 'écrit /x', input: { file_path: '/x', content: 'a' } } });
+bus.emit('ev', { type: 'tool_result', thread_id: 'f8', id: 't2', error: false, text: 'fichier écrit' });
+appendFileSync('/tmp/jy/garde-refus.jsonl', JSON.stringify({ at: 'x', fil: 'f8', projet: 'p8', tool: 'Bash', input: { command: 'cat ~/.ssh/id' }, reason: 'secret refusé' }) + '\n');
+bus.emit('ev', { type: 'busy', thread_id: 'f8', project_id: 'p8', busy: false });
+console.log(`événements émis sans attendre (${Date.now() - t0} ms), file : ${r.file()}`);
+for (let i = 0; i < 40 && !(acts.some(a => /de nouveau joignable/.test(a)) && r.file() === 0); i++) await new Promise(r => setTimeout(r, 500));
+console.log(`fin : file ${r.file()} après ${Math.round((Date.now() - t0) / 1000)} s`);
+process.exit(0);

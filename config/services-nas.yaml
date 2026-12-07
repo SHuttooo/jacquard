@@ -1,0 +1,35 @@
+# Services du NAS joints par Jacquard (outil services_nas, server/services-nas.mjs) et outil Docker (docker_nas,
+# server/docker-nas.mjs + server/docker-gardien.mjs). Inventaire et état des clés : docs/services-nas.md.
+#
+# Les CLÉS ne sont jamais ici : fichier secret hors dépôt, monté en lecture seule dans le conteneur
+#   hôte : /volume1/docker/apps/jacquard/secrets-services/services-nas.json  (droits 600, l’utilisateur)
+#   conteneur : /run/secrets/services_nas  (secret compose « services_nas »)
+# Format : { "<service>": { "cle": "…" } } ; qBittorrent : { "qbittorrent": { "utilisateur": "…", "mot_de_passe": "…" } }.
+#
+# Adresse : les services publient leurs ports sur l'IP Tailscale du NAS (100.64.0.10), joignable depuis le conteneur
+# jacquard (vérifié le 01/12/2026). url_publique = lien cliquable donné à l’utilisateur dans les résultats.
+actif: true                   # sans clés ni NAS joignable, les services restent simplement inaccessibles
+hote: http://100.64.0.10
+delai_s: 15
+services:
+  immich:      { nom: Immich (photos),             port: 2283,  auth: cle,     actif: true }
+  paperless:   { nom: Paperless-ngx (documents),   port: 8000,  auth: jeton,   actif: true }
+  jellyfin:    { nom: Jellyfin (films et séries),  port: 8096,  auth: cle,     actif: true }
+  jellyseerr:  { nom: Jellyseerr (demandes),       port: 5055,  auth: cle,     actif: true }
+  radarr:      { nom: Radarr (films),              port: 7878,  auth: cle,     actif: true, profil: HD-1080p }
+  sonarr:      { nom: Sonarr (séries),             port: 8989,  auth: cle,     actif: true, profil: HD-1080p }
+  prowlarr:    { nom: Prowlarr (indexeurs),        port: 9696,  auth: cle,     actif: true }
+  bazarr:      { nom: Bazarr (sous-titres),        port: 6767,  auth: cle,     actif: true }
+  qbittorrent: { nom: qBittorrent (téléchargements, via VPN), port: 8080, auth: identifiants, actif: true }
+  audiobookshelf: { nom: Audiobookshelf (livres audio, podcasts), port: 13378, auth: jeton, actif: true }
+  n8n:         { nom: n8n (automatisations),       port: 5678,  auth: cle,     actif: true }
+  gardien:     { nom: Gardien des services (état), port: 8085,  auth: aucune,  actif: true }
+  # Portefeuille bourse (04/12) : lecture seule (server/bourse-agents.mjs). Clé : { "wealthfolio": { "mot_de_passe": "…" } }.
+  wealthfolio: { nom: Wealthfolio (portefeuille bourse), port: 8088, auth: mot_de_passe, actif: true }
+
+# Outil Docker : Jacquard parle au « gardien Docker » (conteneur jacquard-docker-gardien), jamais au socket Docker lui-même.
+docker:
+  actif: true
+  url: http://jacquard-docker-gardien:7792
+  # Dossier des projets Docker de Jacquard (hôte). Seuls montages permis pour les conteneurs qu'il lance.
+  labo: /volume1/docker/apps/jacquard-lab

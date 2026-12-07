@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carte mentale</title>
+<!-- Gabarit Jacquard « carte mentale » (modeles/pages/carte-mentale.page.html) : copie ce fichier et remplace SEULEMENT le bloc
+     JSON « donnees » : un arbre { titre, note?, source?, enfants: [...] }. Branches repliables ; un clic sur un nœud montre
+     sa note et sa source. -->
+<script type="application/json" id="donnees">
+{
+  "titre": "Asservissement",
+  "enfants": [
+    { "titre": "Modèle", "note": "Équations du système et fonction de transfert.", "enfants": [ { "titre": "Premier ordre" }, { "titre": "Second ordre" } ] },
+    { "titre": "Correcteurs", "enfants": [ { "titre": "P", "note": "Réduit l'erreur, ne l'annule pas." }, { "titre": "PI" }, { "titre": "PID" } ] },
+    { "titre": "Performances", "enfants": [ { "titre": "Précision" }, { "titre": "Rapidité" }, { "titre": "Stabilité" } ] }
+  ]
+}
+</script>
+<style>
+:root { --fond: #f5f6f8; --surface: #fff; --texte: #1d2129; --discret: #5b6472; --trait: #c9ced6; --accent: #1f4e79; --a1: #1f4e79; --a2: #e07a2f; --a3: #2e8b57; --a4: #8e44ad; --a5: #c0392b; }
+@media (prefers-color-scheme: dark) { :root { --fond: #12151b; --surface: #1a1f27; --texte: #e8ebf0; --discret: #9aa3b2; --trait: #3a4350; --accent: #7fa2ff; --a1: #7fa2ff; --a2: #f0a060; --a3: #6fd39b; --a4: #c39bdb; --a5: #ff8f86; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--fond); color: var(--texte); font: 15px/1.45 system-ui, "Segoe UI", Roboto, sans-serif; padding: 20px max(16px, 3vw) 40px; }
+h1 { margin: 0 0 4px; font-size: 1.4rem; }
+.aide { color: var(--discret); margin: 0 0 14px; font-size: .9rem; }
+.boutons { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.boutons button { font: inherit; border: 1px solid var(--trait); background: var(--surface); color: inherit; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+ul.arbre, ul.arbre ul { list-style: none; margin: 0; padding-left: 22px; position: relative; }
+ul.arbre { padding-left: 0; }
+ul.arbre ul::before { content: ""; position: absolute; left: 9px; top: 0; bottom: 14px; border-left: 2px solid var(--trait); }
+li { position: relative; margin: 6px 0; }
+ul.arbre ul > li::before { content: ""; position: absolute; left: -13px; top: 15px; width: 12px; border-top: 2px solid var(--trait); }
+.noeud { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; background: var(--surface); border: 2px solid var(--c, var(--accent)); cursor: pointer; font: inherit; color: inherit; max-width: 100%; text-align: left; }
+.noeud:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.noeud .pli { font-size: .75em; color: var(--discret); width: 1em; }
+.racine > .noeud { font-weight: 700; font-size: 1.1rem; padding: 8px 16px; }
+li.replie > ul { display: none; }
+.note { margin: 6px 0 4px 6px; padding: 6px 10px; border-left: 3px solid var(--c, var(--accent)); color: var(--discret); max-width: 60ch; }
+.note small { display: block; font-size: .8rem; }
+:root[data-jacquard-theme] { --fond: var(--j-fond); --surface: var(--j-surface); --texte: var(--j-texte); --discret: var(--j-discret); --trait: var(--j-trait); --accent: var(--j-accent); } /* thème de Jacquard (pont) */
+</style>
+</head>
+<body>
+<h1 id="titre"></h1>
+<p class="aide">Clique sur une branche pour la déplier ou la replier ; sa note et sa source s'affichent dessous.</p>
+<div class="boutons"><button id="tout-ouvrir">Tout déplier</button><button id="tout-fermer">Tout replier</button></div>
+<ul class="arbre" id="arbre"></ul>
+<script>
+const D = JSON.parse(document.getElementById('donnees').textContent);
+document.getElementById('titre').textContent = D.titre || 'Carte mentale';
+const couleurs = ['--a1', '--a2', '--a3', '--a4', '--a5'];
+function noeud(n, prof, coul) {
+  const li = document.createElement('li');
+  if (prof === 0) li.className = 'racine';
+  const enfants = Array.isArray(n.enfants) ? n.enfants : [];
+  const b = document.createElement('button');
+  b.className = 'noeud'; b.style.setProperty('--c', `var(${coul})`);
+  b.innerHTML = `<span class="pli">${enfants.length ? '▾' : '•'}</span>`;
+  b.append(document.createTextNode(n.titre || ''));
+  li.append(b);
+  let note = null;
+  if (n.note || n.source) { note = document.createElement('div'); note.className = 'note'; note.style.setProperty('--c', `var(${coul})`); note.hidden = true; note.textContent = n.note || ''; if (n.source) { const s = document.createElement('small'); s.textContent = `Source : ${n.source}`; note.append(s); } li.append(note); }
+  if (enfants.length) {
+    const ul = document.createElement('ul');
+    enfants.forEach((e, k) => ul.append(noeud(e, prof + 1, prof === 0 ? couleurs[k % couleurs.length] : coul)));
+    li.append(ul);
+    if (prof >= 2) li.classList.add('replie');
+  }
+  const majPli = () => { b.querySelector('.pli').textContent = enfants.length ? (li.classList.contains('replie') ? '▸' : '▾') : '•'; };
+  majPli();
+  b.onclick = () => { if (enfants.length) li.classList.toggle('replie'); if (note) note.hidden = !note.hidden; majPli(); };
+  li.majPli = majPli;
+  return li;
+}
+const arbre = document.getElementById('arbre');
+arbre.append(noeud({ titre: D.titre, note: D.note, source: D.source, enfants: D.enfants }, 0, '--a1'));
+const tous = v => arbre.querySelectorAll('li').forEach(li => { if (li.querySelector(':scope > ul')) { li.classList.toggle('replie', !v && !li.classList.contains('racine')); li.majPli?.(); } });
+document.getElementById('tout-ouvrir').onclick = () => tous(true);
+document.getElementById('tout-fermer').onclick = () => tous(false);
+</script>
+</body>
+</html>

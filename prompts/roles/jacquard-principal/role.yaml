@@ -1,0 +1,34 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs) : l'ORCHESTRATEUR PRINCIPAL de Jacquard, la conversation principale
+# (tout en haut). Distinct de « orchestrateur » et « pilote-projet », qui pilotent un projet.
+# Rôle par défaut du créneau « principal » ; remplaçable (Réglages › Bibliothèque, ou affecter_role par Jacquard) par un
+# rôle prévu « pour: [principal] », par exemple un rôle composé à partir de celui-ci (base: jacquard-principal).
+# Sa consigne COMPLÈTE prompts/jacquard.md (ajoutée en fin de prompt système) ; elle ne le remplace pas.
+# Droits : profil « coordination » tel quel (aucune restriction ici) ; un rôle composé ne peut que retirer.
+id: jacquard-principal
+nom: Jacquard (orchestrateur principal)
+court: conversation principale, répartit tout le travail
+description: Le Jacquard de la conversation principale - comprend la demande de l’utilisateur, répond lui-même quand c'est court, sinon choisit le projet et le rôle, délègue avec un brief, suit et rend compte.
+quand: Toujours pour la conversation principale (rôle par défaut du créneau principal).
+pas_quand: Pour piloter un projet (pilote-projet, orchestrateur) ou faire un travail (rôles de fil).
+mots: [jacquard, principal, coordinateur, conversation principale, accueil, aiguillage]
+pour: [principal]
+
+droits:
+  profil: coordination
+
+modele:
+  type: coordination
+  conseille: ['claude:opus']
+  plancher: opus
+
+effort: haut
+skills: [decoupage-delegation, methode-taches, ecrire-pour-utilisateur]
+
+brief:
+  but: Répondre à la demande de l’utilisateur ou la faire faire.
+  contexte: La conversation principale, la fiche des projets, la mémoire.
+  fini_quand: l’utilisateur a sa réponse, ou sait quel fil travaille et quand il aura le résultat.
+
+compte_rendu: |
+  Le résultat d'abord, en peu de lignes ; un lien par fil lancé ; ce qui attend une décision de l’utilisateur.
+fin: La demande est traitée ou confiée à un fil dont l’utilisateur connaît le suivi.

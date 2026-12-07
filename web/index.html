@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0c1210">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Jacquard">
+  <meta name="description" content="Assistant personnel multi-agents">
+  <title>Jacquard</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="icon" href="/icon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/tours.css">
+  <link rel="stylesheet" href="/panneau-droit.css">
+  <link rel="stylesheet" href="/brouillon-projet.css">
+  <link rel="stylesheet" href="/mode-acces.css">
+  <link rel="stylesheet" href="/themes.css">
+  <script src="/theme-init.js"></script>
+  <script src="/langue.js"></script>
+  <script src="/i18n.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Barre latérale : navigation dans l'arbre Jacquard → projets → fils -->
+    <aside id="side">
+      <div class="side-top">
+        <button class="brand" data-go="jacquard" title="Conversation principale de Jacquard (Ctrl+J)"><svg class="logo-j" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="jq-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b53d6"/><stop offset="1" stop-color="#7f9cf5"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#jq-a)"/><path d="M27 15H42V38a10 10 0 0 1-20 0" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="15" r="3" fill="#fff"/><circle cx="15" cy="26" r="3" fill="#fff" fill-opacity=".45"/></svg>Jacquard</button>
+        <button class="icon-btn" data-act="palette" title="Aller à… (Ctrl+K)"><i data-i="search"></i></button>
+        <button class="icon-btn" data-act="new-thread" title="Nouveau fil (Ctrl+N)"><i data-i="edit"></i></button>
+        <button class="icon-btn rail-only" data-act="ouvrir-rail" title="Projets et fils (Ctrl+B)" aria-label="Projets et fils"><i data-i="menu"></i></button>
+      </div>
+
+      <nav class="side-nav">
+        <button class="item nav-fixe" data-act="new-thread" title="Nouveau fil (Ctrl+N)"><i data-i="edit"></i><span class="lbl">Nouveau fil</span><kbd class="nav-k">Ctrl N</kbd></button>
+        <button class="item nav-fixe" data-act="palette" title="Rechercher un projet, un fil, une action (Ctrl+K)"><i data-i="search"></i><span class="lbl">Rechercher</span><kbd class="nav-k">Ctrl K</kbd></button>
+        <button class="item rail-only rc-nav" data-nav="recents" title="Récents : tes dernières conversations, par état" aria-label="Récents"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="lbl">Récents</span><b class="rc-badge" id="nav-recents-n" hidden></b></button>
+        <button class="item" data-nav="manager" title="Agents en cours : qui travaille pour toi, sur quel modèle, depuis quand (Alt+M)"><i data-i="hub"></i><span class="lbl">Agents en cours</span><span class="meta" id="nav-manager-n"></span></button>
+        <button class="item" data-nav="fichiers" title="Fichiers : parcourir le NAS et le PC, aperçu, ouvrir sur le PC"><i data-i="folder"></i><span class="lbl">Fichiers</span></button>
+        <button class="item" data-nav="carte" title="Architecture : les projets, fils et agents, en direct"><i data-i="tree"></i><span class="lbl">Architecture</span></button>
+        <button class="item" data-nav="base" title="Base : parcourir les fichiers et les conversations (lecture seule)"><i data-i="db"></i><span class="lbl">Base</span></button>
+        <button class="item" data-nav="conversations" title="Historique IA : toutes tes conversations archivées avec les IA (Claude Code, Antigravity, ChatGPT, claude.ai, Gemini…). Les échanges avec des personnes sont dans Messagerie."><i data-i="chat"></i><span class="lbl">Historique IA</span></button>
+        <button class="item" data-nav="messagerie" title="Messagerie : mails perso et pro au même endroit ; réponses en brouillons, rien ne part sans ton clic"><i data-i="mail"></i><span class="lbl">Messagerie</span></button>
+        <button class="item" data-nav="personnes" title="Personnes : une fiche par contact (mails, numéros, pseudos), historique des échanges"><i data-i="personnes"></i><span class="lbl">Personnes</span></button>
+        <button class="item" data-nav="images" title="Images"><i data-i="image"></i><span class="lbl">Images</span></button>
+        <button class="item" data-nav="livrables" title="Livrables : pages, documents, classeurs, présentations de tous les projets"><i data-i="file"></i><span class="lbl">Livrables</span></button>
+        <button class="item" data-nav="bourse" title="Bourse"><i data-i="trend"></i><span class="lbl">Bourse</span></button>
+        <button class="item" data-nav="usage" title="Usage : tokens et quotas en détail"><i data-i="chart"></i><span class="lbl">Usage</span></button>
+        <button class="item" data-nav="candidatures" title="Candidatures : entreprise, poste, état, relances (rien n’est envoyé sans toi)"><i data-i="candidatures"></i><span class="lbl">Candidatures</span></button>
+        <button class="item" data-nav="objectifs" title="Objectifs : objectifs longs, jalons à critère vérifiable, bilan chaque semaine"><i data-i="objectifs"></i><span class="lbl">Objectifs</span></button>
+      </nav>
+      <div class="side-scroll">
+        <!-- Récents (web/recents.js) : dernières conversations de tous les projets, groupées par état ; repliable. -->
+        <div class="side-section rc-sec" id="sec-recents">
+          <div class="side-label rc-tete"><button class="rc-pli" data-rc-pli aria-expanded="true" aria-controls="recents"><svg class="rc-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg><span>Récents</span></button><b class="rc-badge" id="rc-attn" hidden></b><a class="rc-tout" href="#/recents" title="Toutes les conversations, avec recherche">Tout voir</a></div>
+          <div id="recents"></div>
+        </div>
+        <!-- Projets épinglés (config/projets-epingles.yaml) : toujours visibles, quel que soit le projet ouvert. -->
+        <div class="side-section" id="sec-epingles" hidden>
+          <div class="side-label"><span>Épinglés</span></div>
+          <div id="epingles"></div>
+        </div>
+        <!-- Hiérarchie : Jacquard tout en haut, tout le reste en dessous (projets = sous-arbres avec leur Pilote, fils directs = feuilles). -->
+        <button class="item jacquard-item" data-go="jacquard" title="Parler à Jacquard (Ctrl+J)"><svg class="logo-j" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="jq-b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b53d6"/><stop offset="1" stop-color="#7f9cf5"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#jq-b)"/><path d="M27 15H42V38a10 10 0 0 1-20 0" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="15" r="3" fill="#fff"/><circle cx="15" cy="26" r="3" fill="#fff" fill-opacity=".45"/></svg><span class="lbl">Jacquard</span></button>
+        <button class="item evolution-item" data-go="jacquard-next" hidden title="Jacquard — évolution : la copie de travail de Jacquard (N-1), où il se fait évoluer avant mise en service"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span class="lbl">Jacquard — évolution</span><span class="badge-evo">N-1</span></button>
+        <div class="tree">
+        <div id="scope"></div>
+        <div class="tree" id="tree-in">
+        <div class="side-section" id="sec-children">
+          <div class="side-label"><span id="lbl-children">Projets</span><button class="icon-btn sm" data-act="new-project" title="Nouveau projet (Ctrl+Maj+N)"><i data-i="plus"></i></button></div>
+          <div id="children"></div>
+        </div>
+        <div class="side-section" id="sec-threads">
+          <div class="side-label"><span id="lbl-threads">Fils</span><button class="icon-btn sm" data-act="new-thread" title="Nouveau fil"><i data-i="plus"></i></button></div>
+          <div id="threads"></div>
+        </div>
+        </div>
+        </div>
+      </div>
+
+      <div class="side-foot row">
+        <button class="ghost-btn" data-act="settings" title="Réglages"><i data-i="settings"></i>Réglages</button>
+        <button class="ghost-btn" id="moi" data-act="compte" title="Compte, réglages, déconnexion"></button>
+        <span class="kbd-hint" title="Raccourcis">?</span>
+      </div>
+    </aside>
+
+    <!-- Aperçu d'un fichier (comme les artefacts) : la vue se partage, la conversation reste à droite -->
+    <section id="apercu" hidden>
+      <header class="ap-h">
+        <span class="ap-type" id="ap-type"></span><span class="ap-nom" id="ap-nom"></span><span class="ap-date muted" id="ap-date"></span>
+        <span class="grow"></span>
+        <a class="icon-btn" id="ap-dl" title="Télécharger"><i data-i="download"></i></a>
+        <button class="icon-btn" id="ap-menu" title="Plus"><i data-i="dots"></i></button>
+        <button class="icon-btn" id="ap-max" title="Agrandir / revenir (Ctrl+Maj+F)"><i data-i="panel"></i></button>
+        <button class="icon-btn" id="ap-x" title="Fermer (Échap)"><i data-i="x"></i></button>
+      </header>
+      <div class="ap-chemin muted" id="ap-chemin"></div>
+      <div class="ap-b" id="ap-b"></div>
+    </section>
+    <div id="ap-resize" title="Glisser pour redimensionner"></div>
+
+    <!-- Zone centrale -->
+    <main id="main">
+      <header id="top">
+        <button class="icon-btn mobile-only rc-menu" data-act="toggle-side" aria-label="Projets et fils"><i data-i="menu"></i><b class="rc-badge" id="rc-menu-n" hidden></b></button>
+        <nav id="crumbs"></nav>
+        <div id="tabs" role="tablist"></div>
+        <div class="top-right">
+          <button class="icon-btn attente-btn" data-attente-ouvrir title="En attente de toi" aria-label="En attente de toi" aria-haspopup="dialog" aria-expanded="false" aria-controls="attente-pop"><i data-i="bell"></i><b id="attente-top" hidden></b></button>
+          <span id="live" class="live" title="Connexion en direct"></span>
+          <button class="icon-btn" data-act="toggle-right" title="Panneau de droite (Ctrl+.)"><i data-i="panel"></i></button>
+        </div>
+      </header>
+
+      <section id="view"></section>
+
+      <form id="composer" autocomplete="off">
+        <div class="comp-box">
+          <div id="pj" hidden></div>
+          <textarea id="input" rows="1" placeholder="Écris à Jacquard…"></textarea>
+          <button type="button" id="sugg-hint" hidden title="Suggestion de message : Tab pour l’insérer, Échap pour la masquer" aria-label="Insérer la suggestion"><span class="k">Tab</span><span class="t">insérer</span></button>
+          <div id="rec" hidden><span class="rec-dot"></span><span class="vu" id="vu"></span><span id="rec-time">0:00</span><span id="rec-txt" class="rec-txt"></span><span class="muted">Entrée : insérer · Envoyer : envoyer · Échap : annuler</span></div>
+          <div class="comp-bar">
+            <div class="seg" id="mode" title="Message, Question (lecture seule), Plan (à commenter avant d’agir), ou Tâche avec vérification et relance (Ctrl+T)">
+              <button type="button" data-mode="msg" class="on">Message</button>
+              <button type="button" data-mode="question" title="Question : l’agent lit et répond, sans rien modifier">Question</button>
+              <button type="button" data-mode="plan" title="Plan : l’agent propose un plan, tu commentes les étapes, puis Continuer">Plan</button>
+              <button type="button" data-mode="task">Tâche</button>
+            </div>
+            <button type="button" class="chip" id="pick-model" title="Modèle (Ctrl+M)"><i data-i="cpu"></i><span>Auto</span></button>
+            <button type="button" class="chip" id="pick-level" title="Niveau de sécurité de ce fil"><i data-i="shield"></i><span>Lecture</span></button>
+            <button type="button" class="chip" id="incognito" title="Incognito : aucun contexte personnel (Ctrl+I)"><i data-i="eye"></i><span>Contexte perso</span></button>
+            <button type="button" class="icon-btn l4-cote-chip" data-l4-cote-ouvrir title="Question à côté (/side) : l’agent répond dans un panneau, sans toucher au fil" aria-label="Question à côté"><i data-i="chat"></i></button>
+            <span class="grow"></span>
+            <!-- Rond d’usage, à gauche de « Joindre » (demande de l’utilisateur, 29/11) --><button class="icon-btn quota-rond" id="quota-rond" title="Limites des forfaits et usage" aria-label="Limites des forfaits et usage" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="qr-fond" cx="10" cy="10" r="7"/><circle class="qr-arc" cx="10" cy="10" r="7"/></svg><b class="qr-ctx" hidden></b></button>
+            <button type="button" class="icon-btn" id="joindre" title="Joindre : photo, image ou fichier (aussi Ctrl+V et glisser-déposer)" aria-label="Joindre"><i data-i="clip"></i></button><input type="file" id="pj-input" multiple hidden><input type="file" id="pj-photo" accept="image/*,video/*" multiple hidden><input type="file" id="pj-camera" accept="image/*" capture="environment" hidden>
+            <button type="button" class="icon-btn" id="mic" title="Dicter (Ctrl+Espace ; Ctrl+Alt+D depuis n'importe où)"><i data-i="mic"></i></button><button type="button" class="icon-btn" id="mic-choix" title="Choisir le micro (aussi clic droit sur le micro)" aria-label="Choisir le micro" aria-haspopup="menu">▾</button>
+            <button type="submit" class="send" id="send" title="Envoyer (Entrée)"><i data-i="up"></i></button>
+            <button type="button" class="send stop" id="stop" title="Arrêter (Échap)" hidden><i data-i="square"></i></button>
+          </div>
+        </div>
+      </form>
+    </main>
+
+    <!-- Panneau de droite : un seul flux (web/panneau-droit.js) : à toi, en cours, récent, plus ancien -->
+    <aside id="right" aria-label="Panneau de droite">
+      <div id="right-resize" title="Glisser pour élargir ou rétrécir le panneau (double-clic : largeur d'origine)" aria-hidden="true"></div>
+      <div class="right-h"><span class="right-titre">Fils</span><span class="grow"></span><button class="icon-btn" data-act="toggle-right" title="Fermer le panneau (Ctrl+.)" aria-label="Fermer le panneau"><i data-i="x"></i></button></div>
+      <div id="right-body"></div>
+    </aside>
+  </div>
+
+  <div id="popover" hidden></div>
+  <div id="attente-voile" data-attente-fermer hidden></div>
+  <div id="attente-pop" role="dialog" aria-label="En attente de toi" hidden></div>
+  <div id="modal" hidden></div>
+  <div id="toasts"></div>
+
+  <script src="/feedback-erreurs.js"></script>
+  <script type="module" src="/app.js"></script>
+  <script type="module" src="/mermaid-rendu.js"></script>
+  <script type="module" src="/composants-chat.js"></script>
+</body>
+</html>

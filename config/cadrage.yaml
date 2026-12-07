@@ -1,0 +1,145 @@
+# Cadrage automatique d'une demande de livrable (server/cadrage.mjs, 01/12/2026).
+# Quand l’utilisateur (ou un coordinateur qui délègue) demande un livrable en quelques mots (« fais-moi la présentation de mon
+# oral »), Jacquard transforme la demande en brief AVANT que l'agent agisse : type de livrable reconnu (sans modèle), contexte
+# déjà présent sur le disque (dernière version, audit, consignes, fils proches), skills à lire, rôles à qui déléguer,
+# critères de fin vérifiables. L'agent reçoit ce cadrage pour CE tour (bloc <etat_actuel>) ; rien n'est imposé à l’utilisateur.
+# Non noyau : modifiable par Jacquard — évolution. Un type = une entrée ; « detecter » est une expression régulière (sans
+# accents, minuscules) cherchée dans la demande, le titre du fil et le nom du projet.
+actif: true
+# Verbes qui font d'un message une demande de travail (sinon, simple question : pas de cadrage).
+verbes: '\b(fai[st]?|faire|refai[st]|refaire|prepare\w*|redige\w*|ecri[st]|ecrire|cree\w*|creer|genere\w*|produi\w*|construi\w*|mont\w*|reprend\w*|reprenne\w*|continue\w*|ameliore\w*|termine\w*|finalise\w*|rend\w*|livre\w*|realise\w*|elabore\w*|dessine\w*|concoi\w*|monte\w*|mets? en forme|met\w* a jour|sors?|sort\w*)\b'
+max_contexte: 8          # pistes de contexte au plus (fichiers, dossiers)
+max_fils: 3              # fils proches au plus
+profondeur: 3            # profondeur de recherche dans le dossier du projet
+profondeur_racines: 2    # profondeur dans les dossiers de l’utilisateur (NAS)
+budget_ms: 400           # temps maximum de la recherche sur le disque
+# Chemins jamais proposés comme contexte (expressions régulières sur le chemin complet) : archive brute (chercher_archive
+# s'en charge), code et documents internes de Jacquard, corbeilles.
+exclure:
+  - '/Brut(/|$)'
+  - '/Projets/jacquard/(docs|server|web|scripts|config|plugin|test|modeles|deploy|electron|prompts)(/|$)'
+  - '/projets/[^/]+/donnees/_'
+
+# Indices de code ou de dépôt (03/12 : un débogage de code d'Évolution classé « document Word/PDF » parce que le message
+# disait « document » et « fichier »). Ils passent AVANT les mots du livrable : quand une demande parle de code (un indice
+# « fort » : fichier source ou dossier du dépôt ; ou au moins « min » indices différents),
+# « relance » —, recherche, visuel…) ne sont pas retenus. Expressions sans accents, en minuscules.
+code:
+  fort: '\b[\w-]+\.(mjs|cjs|js|ts|tsx|jsx|py|sh|ps1|yaml|yml|json|css|html|sql)\b|\b(server|scripts|web|config|test|prompts|electron|deploy)\/[\w.-]'
+  detecter: '\b(bugs?|bogues?|debogu\w*|debug\w*|correctifs?|regressions?|stack ?trace|traceback|exceptions?|typeerror|referenceerror|syntaxerror|erreur \d{3}|commits?|git|branches?|depots?|repo|pull request|merge|rebase|chantiers?|tests? (cibles?|unitaires?|rouges?|verts?)|npm|runner|endpoint|code)\b'
+  min: 2
+
+types:
+  presentation:
+    nom: présentation (oral, soutenance, diaporama)
+    detecter: '\b(presentations?|diapos?|diaporamas?|slides?|powerpoint|pptx|keynote|google slides|soutenances?|pitch|oral|orale|exposes?)\b'
+    livrable: un VRAI .pptx modifiable (nom.diapos.yaml puis convertir_document), texte de l'oral dans les notes du présentateur ; jamais un PDF ou des images à la place sans l'accord de l’utilisateur
+    a_chercher: consignes de l'oral (sujet, durée, langue, grille), source du contenu (rapport, notes, site), dernière version et son audit, vrais médias (photos, vidéos, schémas du rapport)
+    skills: [presentation-soignee, presentation-sobre, ecrire-pour-utilisateur]
+    deleguer: obligatoire   # demandé deux fois par l’utilisateur (oral du 01/12) : designer ET relecteur, toujours
+    roles:
+      designer: mise en page de toutes les diapos (thème, une idée par diapo, planche sans contrôle rouge)
+      relecteur: relecture par un AUTRE modèle de la langue et de chaque fait contre la source
+    criteres:
+      - durée de parole tenue (environ 130 mots de notes par minute), consignes cochées une à une
+      - une idée par diapo, titre-phrase, thème de l’utilisateur, vrais médias plutôt qu'illustrations générées
+      - le cœur technique (la méthode qu'il a conçue, pas seulement les résultats) a sa propre diapo, expliquée simplement
+      - planche de TOUTES les diapos ouverte, zéro contrôle rouge
+      - faits relus contre la source par le relecteur ; ce qui n'est pas prouvé est listé à l’utilisateur
+    questions: durée, langue ou format imposé, seulement si ni les consignes ni la version précédente ne le disent
+
+  rapport_tp:
+    nom: rapport de TP ou de cours
+    detecter: '\b(rapports? de tp|compte[- ]rendu de tp|tp|tp ?\d{1,2}|travaux pratiques|rob ?5|identification|automatique)\b'
+    livrable: un PDF au format des rapports de l’utilisateur (nom, TP, M2 en haut ; questions dans l'ordre ; vrais chiffres ; figures)
+    a_chercher: sujet du TP, ses anciens rapports comme modèle, scripts et données, guide de style des TP
+    skills: [tp-m2, document-pdf, analyse-donnees, ecrire-pour-utilisateur]
+    roles:
+      codeur: scripts reproductibles qui produisent les chiffres et les figures
+      relecteur: chaque réponse confrontée à la question du sujet et aux sorties réelles des scripts
+    criteres:
+      - chaque question du sujet a sa réponse, dans l'ordre
+      - chiffres et figures produits par les scripts lancés pour de vrai (pas recopiés)
+      - le PDF ouvert en image, page par page
+    questions: seulement si le sujet manque ou est ambigu
+
+  document:
+    nom: document (Word, PDF, rapport, note, lettre, CV)
+    detecter: '\b(documents?|word|docx|rapports?|notes? de synthese|memoires?|lettres?|cv|fiches?|dossiers? de candidature|compte[- ]rendu|guide|manuel|pdf)\b'
+    livrable: Markdown avec en-tête YAML (gabarit sobre, rapport ou lettre) puis convertir_document vers le format demandé
+    a_chercher: version précédente, modèle ou exemple de l’utilisateur, sources des faits, consignes
+    skills: [document-word, document-pdf, ecrire-pour-utilisateur]
+    roles:
+      relecteur: relecture des faits et du style par un autre modèle
+    criteres:
+      - le fichier existe au format demandé, au bon endroit (LISEZMOI du dossier)
+      - rendu ouvert en image avant de dire « fait »
+      - aucun fait inventé : les trous sont signalés « [à compléter] »
+    questions: destinataire ou format seulement s'ils ne se déduisent pas
+
+  classeur:
+    nom: classeur (Excel, tableau de suivi, budget, comptes)
+    detecter: '\b(excel|xlsx|classeurs?|tableurs?|tableaux? de bord|budgets?|comptes|comptabilite|suivi des depenses|google sheets?)\b'
+    livrable: un .xlsx avec vraies formules et graphiques (nom.classeur.yaml puis convertir_document)
+    a_chercher: données existantes (factures, relevés, CSV), ancien classeur, règles (micro-entreprise, plafonds)
+    skills: [classeur-excel, analyse-donnees]
+    roles:
+      relecteur: formules recalculées et totaux vérifiés sur un exemple
+    criteres:
+      - formules vivantes (pas de valeurs recopiées), totaux justes sur un exemple
+      - onglets lisibles, image de contrôle ouverte
+    questions: seulement si la structure attendue ne se déduit pas des données
+
+  # 03/12 (routage léger, souci 16 du test réel) : un comparatif d'achat est un travail simple. « leger: true » = cadrage
+  # court, réponse directe sur un modèle léger (config/routage-leger.yaml), sans sous-fil ni dossier de livrable.
+  # Avant « recherche » : à égalité (« compare » + « souris »), l'ordre du fichier gagne.
+  achat:
+    nom: comparatif d'achat
+    detecter: '\b(achats?|acheter|souris|claviers?|casques?|ecouteurs?|ecrans?|moniteurs?|ordinateurs? portables?|pc portables?|smartphones?|telephones?|tablettes?|imprimantes?|disques? durs?|ssd|chargeurs?|cables?|webcams?|enceintes?|routeurs?|aspirateurs?)\b|moins de \d+ ?(€|euros?)'
+    # Second audit du 03/12 (défaut 21) : il faut AUSSI une intention d'achat (verbe d'achat, budget, prix, montant
+    # en euros) ; un seul mot matériel (« audit du routeur », « compare les logs du routeur ») ne fait pas un comparatif d'achat.
+    exige: '\b(achats?|acheter|achete\w*|commander|m.offrir|budget|prix|promo\w*|soldes?)\b|moins de \d+ ?(€|euros?)|€'
+    leger: true
+    livrable: un tableau court (2 à 4 modèles, prix relevé avec la date et le lien, points forts et faibles) puis une recommandation nette ; aucun achat
+    criteres:
+      - le budget et les critères de l’utilisateur respectés (ce qui dépasse est signalé)
+      - chaque prix a sa source (page ouverte ou extrait de recherche signalé comme tel)
+    roles: {}
+
+  recherche:
+    nom: recherche, audit ou comparatif
+    detecter: '\b(recherches?|audit\w*|comparatif|compare\w*|etat de l.art|veille|synthese|benchmark|analyse\w*|etudie\w*)\b'
+    livrable: une synthèse courte (réponse d'abord), sources citées avec lien, ce qui est estimé marqué comme tel
+    a_chercher: recherches et audits déjà faits sur le sujet (archive, donnees/), consigne précise de l’utilisateur
+    skills: [recherche-synthese, recherche-documentaire, verification-croisee]
+    roles:
+      chercheur: un fil par piste indépendante, en parallèle
+      relecteur: vérification croisée des affirmations clés
+    criteres:
+      - chaque chiffre ou fait a sa source (page ouverte ou extrait signalé)
+      - la question de l’utilisateur a une réponse nette, avec le niveau de confiance
+    questions: aucune en général, pars sur la lecture la plus probable et dis-la
+
+  mail:
+    nom: mail ou message à envoyer
+    detecter: '\b(mails?|e-?mails?|courriels?|messages? a|relance\w*|reponds? a|lettre de motivation)\b'
+    livrable: une proposition d'envoi (proposer_envoi) que l’utilisateur valide ; jamais d'envoi direct
+    a_chercher: le fil de mails d'origine, les échanges précédents avec la personne, le ton habituel de l’utilisateur
+    skills: [redaction-mail, ecrire-pour-utilisateur]
+    roles: {}
+    criteres:
+      - destinataires exacts (tapés par l’utilisateur ou lus dans le mail d'origine)
+      - proposition déposée avec proposer_envoi
+    questions: destinataire seulement s'il est ambigu
+
+  visuel:
+    nom: visuel (affiche, image, schéma, logo)
+    detecter: '\b(affiches?|visuels?|images?|illustrations?|logos?|schemas?|diagrammes?|infographies?|banniere|miniature)\b'
+    livrable: le visuel au format demandé, comparé à la référence ou à la bible de style
+    a_chercher: référence, charte ou bible de style, versions précédentes
+    skills: [affiche-visuel-statique, creation-images, palettes-et-themes]
+    roles:
+      designer: composition et contrôle visuel
+    criteres:
+      - rendu ouvert et comparé à la référence ; l'écart restant est dit
+    questions: format ou usage seulement s'ils manquent

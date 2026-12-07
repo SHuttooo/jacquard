@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+// Composeur Docker de Jacquard (06/12/2026) : lit et modifie les fichiers compose des services du NAS, met à jour leurs images,
+// et revient en arrière tout seul si le service ne revient pas en bonne santé. Conteneur à part (jacquard-composeur,
+// deploy/nas/docker-compose.yml), système en lecture seule, code monté en lecture seule, joint SEULEMENT par le gardien
+// Docker (server/docker-gardien.mjs) avec un jeton, sur un réseau interne ; il parle à Docker par son propre socket-proxy
+// (jacquard-composeur-proxy), jamais par le socket. Le gardien décide QUI a le droit (classes, cartes) ; le composeur
+// revérifie la classe et décide COMMENT (fichier visé, validation, copie, santé, retour arrière).
+//
+// Règles appliquées ICI :
+//   - fichier compose = celui des étiquettes du conteneur (com.docker.compose.project.config_files), un seul fichier,
+//     sous /volume1/docker/apps/ ou /volume1/docker/media-stack/, jamais sous l'arbre de Jacquard, de Vaultwarden, de
+//     Forgejo, des sauvegardes ou de Tailscale ; un fichier qui contient aussi un service INTERDIT n'est touché que pour le
+//     service visé, les autres restent identiques (PARTAGE_INTERDIT, réglable) ;
+//   - seule la section du service visé change ; il garde un mem_limit, sans le dépasser fortement ; jamais de mode
+//     privilégié, de réseau / PID / IPC de l'hôte, de capacité système, de socket Docker ni de chemin système monté ;
+//   - avant d'écrire : copie « <fichier>.avant-jacquard-<date> » à côté, empreinte de l'image d'avant notée, validation par
+//     `docker compose config` ; après : `up -d --no-deps <service>`, attente de la santé (healthcheck, sinon 60 s en
+//     marche sans redémarrage) ; sinon retour arrière automatique (copie remise / ancienne image retaguée) et rapport ;
+//   - une seule opération à la fois ; chaque commande docker compose prend le verrou des charges lourdes (etat/lourd.lock,
+//     celui de scripts/lourd.sh) et tourne en basse priorité.
+import http from 'node:http';
+import { readFileSync, writeFileSync, copyFileSync, existsSync, unlinkSync } from 'node:fs';
+import { posix } from 'node:path';
+import { spawn } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
+import YAML from 'yaml';
+import { classer, cheminImage } from './docker-gardien.mjs';
+
+export const RACINES = ['/volume1/docker/apps/', '/volume1/docker/media-stack/'];
+// Dossiers jamais touchés (arbre de Jacquard et de ses services, coffre, forge, sauvegardes, réseau privé).
+export const DOSSIERS_EXCLUS = /^\/volume1\/docker\/apps\/(jacquard[^/]*|vaultwarden[^/]*|forgejo[^/]*|backup[^/]*|tailscale[^/]*)\//i;
+// 'service-seul' : un fichier partagé avec un service INTERDIT (ex. media-stack + tailscale) est permis pour le service visé,
+// les services INTERDIT devant rester identiques ; 'jamais' : un tel fichier est refusé en entier.
+export const PARTAGE_INTERDIT = process.env.COMPOSEUR_PARTAGE_INTERDIT === 'jamais' ? 'jamais' : 'service-seul';
+export const MASQUE = '«masqué»';
+const MO = 1048576, GO = 1024 * MO;
+export const PLAFOND_MEMOIRE = 8 * GO;       // jamais plus, quel que soit l'avant
+export const PLAFOND_MEMOIRE_NEUF = 4 * GO;  // service qui n'avait pas de plafond
+export const PLAFOND_CPUS = 4;
+const CAPS_INTERDITES = /^(ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE|SYS_RAWIO|DAC_READ_SEARCH|SYS_BOOT|MAC_ADMIN|MAC_OVERRIDE|BPF|PERFMON)$/i;
+const SOURCES_INTERDITES = /docker\.sock|(^|\/)\.ssh(\/|$)|(^|\/)secrets?(-services)?(\/|$)|^\/(etc|root|proc|sys|dev|boot|usr|lib|bin|sbin|var\/run|run)?(\/|$)|^\/volume1\/docker\/apps\/(jacquard|vaultwarden|forgejo|backup|tailscale)/i;
+
+const erreur = (message, code = 400, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+
+// ---------------------------------------------------------------- Fonctions pures
+/** « 512m », « 1.5g », « 268435456 », « 1gb » → octets ; null si absent ; NaN si illisible. */
+export function octets(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') return v;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*$/i.exec(String(v));
+  if (!m) return NaN;
+  return Math.round(Number(m[1]) * { '': 1, k: 1024, m: MO, g: GO, t: 1024 * GO }[m[2].toLowerCase()]);
+}
+const memoireDe = s => octets(s?.mem_limit ?? s?.deploy?.resources?.limits?.memory);
+const cpusDe = s => { const v = s?.cpus ?? s?.deploy?.resources?.limits?.cpus; return v == null || v === '' ? null : Number(v); };
+const egal = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sourcesMontees = s => (s?.volumes || []).map(v => typeof v === 'string' ? (v.includes(':') ? v.split(':')[0] : null) : (v?.type === 'bind' || v?.source?.startsWith?.('/') || v?.source?.startsWith?.('.') ? v.source : null)).filter(Boolean);
+
+/** Valeurs de secrets d'un compose remplacées par MASQUE (clés …PASS…, …SECRET…, …TOKEN…, …KEY…). Pur. */
+export function masquer(texte) {
+  let n = 0;
+  const cle = '[A-Za-z0-9_.-]*(?:PASS|PWD|SECRET|TOKEN|KEY|APIKEY|CREDENTIAL|PRIVATE)[A-Za-z0-9_.-]*';
+  const out = String(texte).split('\n').map(l => {
+    let m;
+    if ((m = new RegExp(`^(\\s*-\\s*["']?${cle}=)(.+?)(["']?\\s*)$`, 'i').exec(l)) && !m[2].startsWith('${')) { n++; return m[1] + MASQUE + m[3]; }
+    if ((m = new RegExp(`^(\\s*["']?${cle}["']?\\s*:\\s+)(\\S.*?)\\s*$`, 'i').exec(l)) && !/^\$\{|^[|>]$/.test(m[2])) { n++; return m[1] + MASQUE; }
+    return l;
+  });
+  return { texte: out.join('\n'), masques: n };
+}
+
+/** Applique des remplacements exacts ({ ancien, nouveau }, chaque « ancien » présent UNE fois). Pur. */
+export function appliquerRemplacements(texte, remplacements) {
+  if (!Array.isArray(remplacements) || !remplacements.length || remplacements.length > 30) throw erreur('remplacements : liste de 1 à 30 { ancien, nouveau }');
+  let t = String(texte);
+  for (const r of remplacements) {
+    const a = String(r?.ancien ?? ''), b = String(r?.nouveau ?? '');
+    if (!a) throw erreur('remplacement : « ancien » vide');
+    if (a.includes(MASQUE) || b.includes(MASQUE)) throw erreur(`remplacement : une valeur masquée (${MASQUE}) ne se modifie pas par Jacquard`);
+    const i = t.indexOf(a);
+    if (i < 0) throw erreur(`remplacement : « ${a.slice(0, 80)} » introuvable dans le fichier (relis-le avec lire_compose)`);
+    if (t.indexOf(a, i + 1) >= 0) throw erreur(`remplacement : « ${a.slice(0, 80)} » présent plusieurs fois : ajoute du contexte`);
+    t = t.slice(0, i) + b + t.slice(i + a.length);
+  }
+  return t;
+}
+
+/** Texte final d'une demande (remplacements, ou texte complet si le fichier n'a rien de masqué). Pur. */
+export function nouveauTexte(brut, { remplacements, texte } = {}) {
+  if (remplacements != null) return appliquerRemplacements(brut, remplacements);
+  if (typeof texte === 'string' && texte.trim()) {
+    if (masquer(brut).masques) throw erreur('ce compose contient des secrets masqués : modifie-le par « remplacements », pas en texte complet');
+    if (texte.includes(MASQUE)) throw erreur(`texte : une valeur masquée (${MASQUE}) ne s'écrit pas`);
+    return texte.endsWith('\n') ? texte : texte + '\n';
+  }
+  throw erreur('modifier_compose : donne « remplacements » ([{ ancien, nouveau }]) ou « texte »');
+}
+
+/**
+ * Valide un compose modifié face à l'avant. Seule la section du service visé peut changer. Rend { ok: true, resume }
+ * ou lève une erreur qui dit pourquoi. Pur.
+ */
+export function validerCompose(avantTexte, apresTexte, service, { partage = PARTAGE_INTERDIT, dossier = null, actuel = {} } = {}) {
+  let A, B;
+  try { A = YAML.parse(avantTexte, { merge: true }) || {}; } catch (e) { throw erreur(`compose d'avant illisible : ${e.message}`); }
+  try { B = YAML.parse(apresTexte, { merge: true }) || {}; } catch (e) { throw erreur(`compose modifié illisible (YAML) : ${e.message}`); }
+  if (!A.services?.[service]) throw erreur(`service « ${service} » absent du compose d'avant`);
+  if (!B.services || typeof B.services !== 'object') throw erreur('compose modifié sans « services »');
+  const sB = B.services[service], sA = A.services[service];
+  if (!sB) throw erreur(`le service « ${service} » a disparu du compose modifié`);
+  const nomsInterdits = Object.entries(A.services).filter(([k, s]) => classer(s?.container_name || k) === 'interdit').map(([k]) => k);
+  if (nomsInterdits.includes(service)) throw erreur(`service « ${service} » de classe interdit`, 403);
+  if (nomsInterdits.length && partage === 'jamais') throw erreur(`ce fichier contient un service interdit (${nomsInterdits.join(', ')}) : refusé`, 403);
+  // Un service à la fois, rien d'autre ne bouge (réseaux, volumes, secrets de premier niveau compris).
+  for (const k of new Set([...Object.keys(A), ...Object.keys(B)])) if (k !== 'services' && !egal(A[k], B[k])) throw erreur(`seule la section du service « ${service} » peut changer (« ${k} » modifié) : à faire par l’utilisateur`, 403);
+  for (const k of new Set([...Object.keys(A.services), ...Object.keys(B.services)])) if (k !== service && !egal(A.services[k], B.services[k])) throw erreur(`seul le service « ${service} » peut changer (« ${k} » ${B.services[k] ? 'modifié' : A.services[k] ? 'supprimé' : 'ajouté'})`, 403);
+  if (egal(sA, sB)) throw erreur('aucun changement dans la section du service');
+  // Propriétés dangereuses : refusées dès qu'elles apparaissent ou changent.
+  const change = k => !egal(sA[k], sB[k]);
+  if (sB.privileged && change('privileged')) throw erreur('mode privilégié interdit', 403);
+  for (const k of ['network_mode', 'pid', 'ipc', 'userns_mode', 'uts', 'cgroup']) if (change(k) && /^host$/i.test(String(sB[k] ?? ''))) throw erreur(`${k}: host interdit`, 403);
+  if (change('network_mode') && /^(container|service):/.test(String(sB.network_mode ?? '')) && classer(String(sB.network_mode).split(':')[1]) === 'interdit') throw erreur('réseau partagé avec un conteneur interdit', 403);
+  const capsAvant = new Set((sA.cap_add || []).map(String));
+  for (const c of sB.cap_add || []) if (!capsAvant.has(String(c)) && CAPS_INTERDITES.test(String(c))) throw erreur(`capacité ${c} interdite`, 403);
+  if (change('devices') && (sB.devices || []).length) throw erreur('ajout de périphérique (devices) : à faire par l’utilisateur', 403);
+  for (const o of sB.security_opt || []) if (!(sA.security_opt || []).includes(o) && /unconfined|label[:=]disable|no-new-privileges[:=]false/i.test(String(o))) throw erreur(`security_opt « ${o} » interdit`, 403);
+  if (change('container_name') && classer(sB.container_name) === 'interdit') throw erreur(`nom de conteneur « ${sB.container_name} » interdit`, 403);
+  const avantSources = new Set(sourcesMontees(sA));
+  for (const src of sourcesMontees(sB)) {
+    if (avantSources.has(src)) continue;
+    if (src.includes('$') || src.startsWith('~')) throw erreur(`nouveau montage « ${src} » : variable ou ~ dans le chemin, à faire par l’utilisateur`, 403);
+    const abs = src.startsWith('.') ? (dossier ? posix.normalize(posix.join(dossier, src)) : null) : posix.normalize(src);
+    if (/docker\.sock/i.test(src) || (abs && SOURCES_INTERDITES.test(abs)) || (!abs && src.includes('..'))) throw erreur(`montage de « ${src} » interdit`, 403);
+  }
+  // Plafonds : le service garde un mem_limit (ou deploy…limits.memory), sans le dépasser fortement. Référence : celui du
+  // compose, sinon celui du conteneur en marche (posé par « docker update », que la recréation perdrait).
+  const mA = memoireDe(sA) ?? (actuel.memoire > 0 ? actuel.memoire : null), mB = memoireDe(sB);
+  if (mB == null) throw erreur('le service doit garder un plafond de mémoire (mem_limit) : ajoute-le', 403);
+  if (Number.isNaN(mB) || mB <= 0) throw erreur(`mem_limit illisible : ${sB.mem_limit ?? sB.deploy?.resources?.limits?.memory}`);
+  const maxM = mA ? Math.min(PLAFOND_MEMOIRE, Math.max(2 * mA, mA + GO)) : PLAFOND_MEMOIRE_NEUF;
+  if (mB > maxM) throw erreur(`mem_limit ${Math.round(mB / MO)} Mo : au plus ${Math.round(maxM / MO)} Mo (${mA ? `avant : ${Math.round(mA / MO)} Mo` : 'pas de plafond avant'})`, 403);
+  const cA = cpusDe(sA) ?? (actuel.cpus > 0 ? actuel.cpus : null), cB = cpusDe(sB);
+  if (cA != null && cB == null) throw erreur(`le plafond de CPU ne peut pas être retiré : garde « cpus: ${cA} »${cpusDe(sA) == null ? ' (posé aujourd’hui par docker update, absent du compose)' : ''}`, 403);
+  if (cB != null) {
+    const maxC = cA != null ? Math.min(PLAFOND_CPUS, Math.max(2 * cA, cA + 1)) : PLAFOND_CPUS;
+    if (!(cB > 0) || cB > maxC) throw erreur(`cpus ${cB} : au plus ${maxC}`, 403);
+  }
+  const champs = [...new Set([...Object.keys(sA), ...Object.keys(sB)])].filter(change);
+  return { ok: true, resume: `service ${service} : ${champs.join(', ')} modifié${champs.length > 1 ? 's' : ''}`, champs };
+}
+
+/**
+ * Plafonds du conteneur en marche absents du compose (posés par « docker update ») : une recréation (mise à jour) les
+ * perdrait. Rend la liste des manques (vide = rien de perdu). Pur.
+ */
+export function plafondsPerdus(texte, service, actuel = {}) {
+  let s;
+  try { s = (YAML.parse(texte, { merge: true }) || {}).services?.[service]; } catch { return ['compose illisible']; }
+  const m = [];
+  if (actuel.memoire > 0 && memoireDe(s) == null) m.push(`mem_limit: ${Math.round(actuel.memoire / MO)}m`);
+  if (actuel.cpus > 0 && cpusDe(s) == null) m.push(`cpus: ${actuel.cpus}`);
+  return m;
+}
+
+/** Fichier compose visé par un conteneur (étiquettes), ou erreur. Pur. */
+export function cibleCompose(labels = {}) {
+  const projet = labels['com.docker.compose.project'], dossier = labels['com.docker.compose.project.working_dir'];
+  const fichiers = String(labels['com.docker.compose.project.config_files'] || '').split(',').map(s => s.trim()).filter(Boolean);
+  const service = labels['com.docker.compose.service'];
+  if (!projet || !dossier || !service || !fichiers.length) throw erreur("ce conteneur n'a pas été créé par docker compose : pas de fichier à lire ou modifier", 400);
+  if (fichiers.length > 1) throw erreur(`plusieurs fichiers compose (${fichiers.join(', ')}) : à faire par l’utilisateur`, 403);
+  const fichier = posix.normalize(fichiers[0]);
+  if (!RACINES.some(r => fichier.startsWith(r)) || !/\.ya?ml$/i.test(fichier) || fichier.includes('/../')) throw erreur(`fichier compose hors des dossiers permis : ${fichier}`, 403);
+  if (DOSSIERS_EXCLUS.test(fichier)) throw erreur(`fichier compose dans un dossier exclu (Jacquard, coffre, forge, sauvegardes, réseau) : ${fichier}`, 403);
+  return { projet, dossier: posix.normalize(dossier), fichier, service };
+}
+
+/** Nom de la copie d'avant : « <fichier>.avant-jacquard-AAAAMMJJ-HHMMSS ». Pur. */
+export const nomCopie = (fichier, d = new Date()) => `${fichier}.avant-jacquard-${d.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)}`;
+
+/** Référence d'image → [dépôt, tag] (« repo@sha256:… » → tag vide). Pur. */
+export function decouperImage(ref) {
+  const im = String(ref || '');
+  if (im.includes('@')) return [im.split('@')[0], ''];
+  const i = im.lastIndexOf(':');
+  return i > im.lastIndexOf('/') ? [im.slice(0, i), im.slice(i + 1)] : [im, 'latest'];
+}
+
+// ---------------------------------------------------------------- Composeur (effets injectés : testable sans Docker)
+/**
+ * docker(methode, chemin, corps) → { status, buf } ; compose(args[]) → { code, sortie } (commande « docker compose … »,
+ * passée par lourd.sh) ; fs { lire, ecrire, copier, existe, effacer } ; pause(ms) ; maintenant() ; delais { sante, sansCheck, pas }.
+ */
+export function createComposeur({ docker, compose, fs, pause = ms => new Promise(r => setTimeout(r, ms)), horloge = () => Date.now(), maintenant = () => new Date(), delais = {} } = {}) {
+  const D = { sante: 180e3, sansCheck: 60e3, pas: 3e3, ...delais };
+  const J = async (m, p, c) => { const r = await docker(m, p, c); if (r.status >= 400) { let e = ''; try { e = JSON.parse(r.buf.toString()).message; } catch { e = r.buf.toString().slice(0, 200); } throw erreur(`Docker : ${e || `HTTP ${r.status}`}`, r.status); } try { return r.buf.length ? JSON.parse(r.buf.toString()) : null; } catch { return r.buf.toString(); } };
+  let occupe = null;
+
+  async function viser(nom) {
+    const n = String(nom || '').replace(/^\//, '');
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(n)) throw erreur('nom de conteneur invalide');
+    const c = await J('GET', `/containers/${encodeURIComponent(n)}/json`);
+    const vrai = String(c.Name || '').replace(/^\//, '');
+    if (classer(vrai) === 'interdit') throw erreur(`« ${vrai} » est de classe interdit`, 403);
+    const cible = cibleCompose(c.Config?.Labels || {});
+    // Fichier partagé avec un conteneur INTERDIT (vu par les étiquettes de TOUS les conteneurs).
+    const voisins = (await J('GET', '/containers/json?all=1')).filter(x => String(x.Labels?.['com.docker.compose.project.config_files'] || '').split(',').map(s => posix.normalize(s.trim())).includes(cible.fichier));
+    const interdits = voisins.map(x => String(x.Names?.[0] || '').replace(/^\//, '')).filter(x => classer(x) === 'interdit');
+    if (interdits.length && PARTAGE_INTERDIT === 'jamais') throw erreur(`fichier partagé avec un conteneur interdit (${interdits.join(', ')}) : refusé`, 403);
+    if (!fs.existe(cible.fichier)) throw erreur(`fichier compose introuvable : ${cible.fichier}`, 404);
+    return { ...cible, nom: vrai, imageId: c.Image, imageRef: c.Config?.Image, interdits, actuel: { memoire: c.HostConfig?.Memory || 0, cpus: (c.HostConfig?.NanoCpus || 0) / 1e9 } };
+  }
+  const base = c => ['-p', c.projet, '--project-directory', c.dossier, '-f', c.fichier];
+  async function lancerCompose(args, quoi) {
+    const r = await compose(args);
+    if (r.code !== 0) throw erreur(`${quoi} : échec (code ${r.code}) ${String(r.sortie || '').slice(-800)}`, 502);
+    return r;
+  }
+  async function etat(nom) { try { return await J('GET', `/containers/${encodeURIComponent(nom)}/json`); } catch { return null; } }
+  /** Attend la santé : healthcheck « healthy », sinon en marche D.sansCheck ms sans redémarrer. Rend { ok, detail }. */
+  async function attendreSante(nom) {
+    const debut = horloge(); let premier = null;
+    for (;;) {
+      const c = await etat(nom);
+      const ecoule = horloge() - debut;
+      if (c) {
+        const h = c.State?.Health?.Status;
+        if (premier == null) premier = c.RestartCount || 0;
+        if (h === 'healthy') return { ok: true, detail: 'healthcheck : healthy' };
+        if (h === 'unhealthy') return { ok: false, detail: 'healthcheck : unhealthy' };
+        if (!h) {
+          if (!c.State?.Running || c.State?.Restarting) { if (ecoule > 10e3) return { ok: false, detail: `état ${c.State?.Status}` }; }
+          else if ((c.RestartCount || 0) > premier) return { ok: false, detail: 'le conteneur redémarre en boucle' };
+          else if (ecoule >= D.sansCheck) return { ok: true, detail: `en marche depuis ${Math.round(ecoule / 1000)} s (pas de healthcheck)` };
+        }
+      }
+      if (ecoule >= (c?.State?.Health ? D.sante : D.sansCheck + 15e3)) return { ok: false, detail: c ? `pas en bonne santé après ${Math.round(ecoule / 1000)} s (${c.State?.Health?.Status || c.State?.Status})` : 'conteneur introuvable après la relance' };
+      await pause(D.pas);
+    }
+  }
+  async function seul(quoi, f) {
+    if (occupe) throw erreur(`une opération compose est déjà en cours (${occupe}) : réessaie dans quelques minutes`, 409);
+    occupe = quoi;
+    try { return await f(); } finally { occupe = null; }
+  }
+
+  return {
+    async lire_compose({ nom }) {
+      const c = await viser(nom);
+      const m = masquer(fs.lire(c.fichier));
+      return { nom: c.nom, fichier: c.fichier, service: c.service, projet: c.projet, texte: m.texte, valeurs_masquees: m.masques, image: c.imageRef, ...(c.interdits.length ? { note: `fichier partagé avec ${c.interdits.join(', ')} (interdit) : seul le service ${c.service} peut être modifié` } : {}) };
+    },
+    async verifier_compose({ nom, remplacements, texte }) {
+      const c = await viser(nom);
+      const brut = fs.lire(c.fichier);
+      const v = validerCompose(brut, nouveauTexte(brut, { remplacements, texte }), c.service, { dossier: c.dossier, actuel: c.actuel });
+      return { ok: true, nom: c.nom, fichier: c.fichier, service: c.service, resume: v.resume };
+    },
+    modifier_compose({ nom, remplacements, texte }) {
+      return seul(`modifier ${nom}`, async () => {
+        const c = await viser(nom);
+        const brut = fs.lire(c.fichier);
+        const neuf = nouveauTexte(brut, { remplacements, texte });
+        const v = validerCompose(brut, neuf, c.service, { dossier: c.dossier, actuel: c.actuel });
+        // Validation par Compose lui-même, sur un candidat posé à côté (mêmes chemins relatifs et même .env).
+        const candidat = posix.join(posix.dirname(c.fichier), `.${posix.basename(c.fichier)}.jacquard-candidat`);
+        fs.ecrire(candidat, neuf);
+        try { await lancerCompose(['-p', c.projet, '--project-directory', c.dossier, '-f', candidat, 'config', '-q'], 'validation docker compose config'); }
+        finally { try { fs.effacer(candidat); } catch {} }
+        const copie = nomCopie(c.fichier, maintenant());
+        fs.copier(c.fichier, copie);
+        fs.ecrire(c.fichier, neuf);
+        const rapport = { fichier: c.fichier, copie, service: c.service, image_avant: c.imageId, changement: v.resume };
+        try {
+          await lancerCompose([...base(c), 'up', '-d', '--no-deps', '--no-build', '--pull', 'missing', c.service], 'docker compose up');
+          const s = await attendreSante(c.nom);
+          if (s.ok) return { ok: true, nom: c.nom, info: `compose de ${c.service} modifié (${v.resume}), service en bonne santé (${s.detail}) ; copie d'avant : ${copie}`, rapport: { ...rapport, sante: s.detail } };
+          throw erreur(`service pas en bonne santé : ${s.detail}`, 502);
+        } catch (e) {
+          // Retour arrière : copie remise, service relancé comme avant.
+          fs.copier(copie, c.fichier);
+          let retour;
+          try { await lancerCompose([...base(c), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', c.service], 'retour arrière'); const s2 = await attendreSante(c.nom); retour = s2.ok ? `retour arrière fait, service revenu (${s2.detail})` : `retour arrière fait mais service pas revenu en bonne santé (${s2.detail}) : à voir par l’utilisateur`; }
+          catch (e2) { retour = `RETOUR ARRIÈRE INCOMPLET (${e2.message}) : fichier remis, service à relancer par l’utilisateur`; }
+          throw erreur(`modification annulée : ${e.message} ; ${retour}`, 502, { rapport: { ...rapport, retour } });
+        }
+      });
+    },
+    mettre_a_jour({ nom }) {
+      return seul(`mettre à jour ${nom}`, async () => {
+        const c = await viser(nom);
+        const perdus = plafondsPerdus(fs.lire(c.fichier), c.service, c.actuel);
+        if (perdus.length) throw erreur(`${c.nom} : ses plafonds actuels (${perdus.join(', ')}) ne sont pas dans le compose (posés par docker update) : la recréation les perdrait. Ajoute-les d'abord avec modifier_compose, puis relance la mise à jour.`, 409);
+        const copie = nomCopie(c.fichier, maintenant());
+        fs.copier(c.fichier, copie);
+        const rapport = { fichier: c.fichier, copie, service: c.service, image: c.imageRef, image_avant: c.imageId };
+        await lancerCompose([...base(c), 'pull', c.service], 'docker compose pull');
+        const apres = await J('GET', `/images/${cheminImage(c.imageRef)}/json`).catch(() => null);
+        if (apres?.Id === c.imageId) {
+          try { fs.effacer(copie); } catch {}
+          return { ok: true, nom: c.nom, info: `${c.nom} : déjà à jour (${c.imageRef}${c.imageRef?.includes('@sha256:') ? ' : image fixée par empreinte dans le compose, change-la avec modifier_compose' : ''})`, rapport: { ...rapport, copie: null, image_apres: apres.Id } };
+        }
+        try {
+          await lancerCompose([...base(c), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', c.service], 'docker compose up');
+          const s = await attendreSante(c.nom);
+          if (s.ok) return { ok: true, nom: c.nom, info: `${c.nom} mis à jour (${String(c.imageId).slice(7, 19)} → ${String(apres?.Id || '').slice(7, 19)}), en bonne santé (${s.detail}) ; ancienne image gardée : ${c.imageId}`, rapport: { ...rapport, image_apres: apres?.Id, sante: s.detail } };
+          throw erreur(`service pas en bonne santé : ${s.detail}`, 502);
+        } catch (e) {
+          // Retour arrière : l'ancienne image reprend son nom, puis recréation sans téléchargement.
+          let retour;
+          try {
+            const [repo, tag] = decouperImage(c.imageRef);
+            if (tag) await J('POST', `/images/${cheminImage(c.imageId)}/tag?repo=${encodeURIComponent(repo)}&tag=${encodeURIComponent(tag)}`);
+            await lancerCompose([...base(c), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', c.service], 'retour arrière');
+            const s2 = await attendreSante(c.nom);
+            retour = s2.ok ? `retour arrière fait (ancienne image ${String(c.imageId).slice(7, 19)}), service revenu (${s2.detail})` : `retour arrière fait mais service pas revenu en bonne santé (${s2.detail}) : à voir par l’utilisateur`;
+          } catch (e2) { retour = `RETOUR ARRIÈRE INCOMPLET (${e2.message}) : ancienne image ${c.imageId}, à relancer par l’utilisateur`; }
+          throw erreur(`mise à jour annulée : ${e.message} ; ${retour}`, 502, { rapport: { ...rapport, image_apres: apres?.Id, retour } });
+        }
+      });
+    },
+    _attendreSante: attendreSante,
+  };
+}
+
+/**
+ * « docker compose … » sous le verrou des charges lourdes (le fichier de scripts/lourd.sh, même logique : flock, attente
+ * bornée, basse priorité). Le script lui-même n'est pas exécuté : il vit dans l'arbre du code, que Jacquard peut écrire.
+ */
+export function argsLourds(args, { verrou = '/lourd/lourd.lock', attente = 900 } = {}) {
+  return ['-w', String(attente), '-E', '75', verrou, 'nice', '-n', '10', 'docker', 'compose', ...args];
+}
+export function composeParLourd({ verrou = process.env.LOURD_VERROU || '/lourd/lourd.lock', attente = Number(process.env.LOURD_ATTENTE) || 900, delai = 20 * 60e3 } = {}) {
+  return args => new Promise(res => {
+    const p = spawn('flock', argsLourds(args, { verrou, attente }), { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+    let sortie = ''; const garde = setTimeout(() => p.kill('SIGKILL'), delai);
+    p.stdout.on('data', d => { sortie = (sortie + d).slice(-20000); }); p.stderr.on('data', d => { sortie = (sortie + d).slice(-20000); });
+    p.on('close', code => { clearTimeout(garde); res({ code: code ?? 1, sortie: code === 75 ? `charge lourde en cours sur le NAS depuis plus de ${attente} s : réessaie plus tard. ${sortie}` : sortie }); });
+    p.on('error', e => { clearTimeout(garde); res({ code: 127, sortie: e.message }); });
+  });
+}
+
+export const fsReel = {
+  lire: f => readFileSync(f, 'utf8'),
+  // Écriture EN PLACE (même inode : propriétaire et droits gardés).
+  ecrire: (f, t) => writeFileSync(f, t, 'utf8'),
+  copier: (a, b) => copyFileSync(a, b),
+  existe: f => existsSync(f),
+  effacer: f => unlinkSync(f),
+};
+
+// ---------------------------------------------------------------- Service (lancé seulement comme programme)
+const estProgramme = process.argv[1] && import.meta.url.endsWith(String(process.argv[1]).replace(/\\/g, '/').split('/').pop());
+if (estProgramme) {
+  const { clientDocker } = await import('./docker-gardien.mjs');
+  const jeton = readFileSync(process.env.COMPOSEUR_JETON_FICHIER || '/run/secrets/docker_composeur_jeton', 'utf8').trim();
+  if (jeton.length < 32) { console.error('jeton du composeur absent ou trop court'); process.exit(1); }
+  const k = createComposeur({ docker: clientDocker(process.env.DOCKER_URL || 'http://jacquard-composeur-proxy:2375'), compose: composeParLourd(), fs: fsReel });
+  const ACTIONS = ['lire_compose', 'verifier_compose', 'modifier_compose', 'mettre_a_jour'];
+  const egalJ = t => { const a = Buffer.from(String(t || '')), b = Buffer.from(jeton); return a.length === b.length && timingSafeEqual(a, b); };
+  http.createServer((req, res) => {
+    const fin = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url === '/sante') return fin(200, { ok: true });
+    if (req.method !== 'POST' || !egalJ(req.headers['x-jeton'])) return fin(403, { error: 'refusé' });
+    const action = req.url.replace(/^\/+/, '');
+    if (!ACTIONS.includes(action)) return fin(404, { error: 'action inconnue' });
+    let d = ''; req.setEncoding('utf8'); req.on('data', c => { d += c; if (d.length > 1e6) req.destroy(); });
+    req.on('end', async () => {
+      let b; try { b = JSON.parse(d || '{}'); } catch { return fin(400, { error: 'JSON illisible' }); }
+      try { const r = await k[action](b); console.log(new Date().toISOString(), action, b.nom || '', 'ok', JSON.stringify(r.rapport || {})); fin(200, r); }
+      catch (e) { console.log(new Date().toISOString(), action, b.nom || '', 'refus/erreur :', e.message); fin(e.code >= 400 && e.code < 600 ? e.code : 500, { error: e.message, ...(e.rapport ? { rapport: e.rapport } : {}) }); }
+    });
+  }).listen(Number(process.env.COMPOSEUR_PORT) || 7793, () => console.log(`composeur Docker de Jacquard prêt (fichiers partagés avec un interdit : ${PARTAGE_INTERDIT})`));
+}

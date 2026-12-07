@@ -1,0 +1,14 @@
+[
+ {
+  "ID": "3000000000000000001",
+  "Timestamp": "2026-06-01 18:00:00",
+  "Contents": "On se voit demain pour le projet ?",
+  "Attachments": ""
+ },
+ {
+  "ID": "3000000000000000002",
+  "Timestamp": "2026-06-01 18:05:00",
+  "Contents": "mon token discord {{DISCORD}}",
+  "Attachments": "https://cdn.discordapp.com/attachments/1/2/photo.png"
+ }
+]

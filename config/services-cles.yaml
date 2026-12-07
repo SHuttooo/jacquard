@@ -1,0 +1,30 @@
+# Services par clé API (lot D, server/services-cles.mjs, docs/comptes-externes.md).
+# Un service web à clé que les agents interrogent par l'outil services_nas { service, action, recherche?, parametres? },
+# en LECTURE seule (GET), sans jamais voir la clé.
+#
+# La CLÉ n'est jamais ici : l’utilisateur la saisit dans Réglages › Comptes et clés. Elle est chiffrée dans le dossier des
+# secrets de Jacquard (~/.jacquard/comptes-externes), que le garde refuse à tous les agents.
+# Une entrée de config/local.yaml › services_cles (même forme) l'emporte sur celle d'ici. Relu à chaque appel.
+#
+# Forme :
+#   <id>:                         minuscules, chiffres, - et _
+#     nom: …                      libellé
+#     base: https://…             adresse fixe (https ; http seulement sur le réseau local), sans paramètre
+#     cle: { dans: query, nom: appid }                         la clé en paramètre d'adresse
+#        ou { dans: entete, nom: Authorization, prefixe: 'Bearer ' }   la clé dans un en-tête
+#        ou { dans: aucune }                                    service sans clé
+#     actions:
+#       <action>: { chemin: /…, description: …, fixes: { units: metric }, libres: [lat, lon], recherche: q }
+#         chemin   fixe (pas de « .. » ni de « ? ») ; fixes = paramètres imposés ; libres = ceux qu'un agent peut donner ;
+#         recherche = le paramètre rempli par « recherche » de l'outil.
+#     actif: true
+services:
+  meteo:
+    nom: OpenWeatherMap (météo)
+    description: météo actuelle et prévisions sur 5 jours, par ville ou coordonnées
+    base: https://api.openweathermap.org
+    cle: { dans: query, nom: appid }
+    actif: true    # sans clé enregistrée, l'agent reçoit « clé absente » et l'étape à faire
+    actions:
+      maintenant: { chemin: /data/2.5/weather, description: météo actuelle, fixes: { units: metric, lang: fr }, libres: [lat, lon], recherche: q }
+      previsions: { chemin: /data/2.5/forecast, description: prévisions par tranches de 3 h sur 5 jours, fixes: { units: metric, lang: fr, cnt: '16' }, libres: [lat, lon], recherche: q }

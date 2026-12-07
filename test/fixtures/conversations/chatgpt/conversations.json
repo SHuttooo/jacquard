@@ -1,0 +1,190 @@
+[
+ {
+  "title": "Préparer l'entretien chez Acme",
+  "create_time": 1767261600,
+  "update_time": 1767262000,
+  "conversation_id": "cg-conv-0001",
+  "current_node": "n4",
+  "default_model_slug": "gpt-5",
+  "mapping": {
+   "root": {
+    "id": "root",
+    "message": null,
+    "parent": null,
+    "children": [
+     "n1"
+    ]
+   },
+   "n1": {
+    "id": "n1",
+    "parent": "root",
+    "children": [
+     "n2",
+     "n2b"
+    ],
+    "message": {
+     "id": "n1",
+     "author": {
+      "role": "user"
+     },
+     "create_time": 1767261600,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "Salut, je prépare un entretien chez Acme pour un poste de chef de projet. Ma clé {{OPENAI}} ne marche plus, et mon password: {{MDP}} non plus."
+      ]
+     },
+     "metadata": {}
+    }
+   },
+   "n2b": {
+    "id": "n2b",
+    "parent": "n1",
+    "children": [],
+    "message": {
+     "id": "n2b",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1767261610,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "Première réponse (régénérée ensuite)."
+      ]
+     },
+     "metadata": {
+      "model_slug": "gpt-5"
+     }
+    }
+   },
+   "n2": {
+    "id": "n2",
+    "parent": "n1",
+    "children": [
+     "n3"
+    ],
+    "message": {
+     "id": "n2",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1767261620,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "Bonne idée de préparer. Parlons de tes projets."
+      ]
+     },
+     "metadata": {
+      "model_slug": "gpt-5"
+     }
+    }
+   },
+   "n3": {
+    "id": "n3",
+    "parent": "n2",
+    "children": [
+     "n4"
+    ],
+    "message": {
+     "id": "n3",
+     "author": {
+      "role": "user"
+     },
+     "create_time": 1767261700,
+     "content": {
+      "content_type": "multimodal_text",
+      "parts": [
+       {
+        "content_type": "image_asset_pointer",
+        "asset_pointer": "file-service://file-ABC123"
+       },
+       "Voici mon CV en image."
+      ]
+     },
+     "metadata": {
+      "attachments": [
+       {
+        "id": "file-ABC123",
+        "name": "cv.png"
+       }
+      ]
+     }
+    }
+   },
+   "n4": {
+    "id": "n4",
+    "parent": "n3",
+    "children": [],
+    "message": {
+     "id": "n4",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1767261800,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "Ton CV met bien en avant la gestion de projet."
+      ]
+     },
+     "metadata": {
+      "model_slug": "gpt-5"
+     }
+    }
+   }
+  }
+ },
+ {
+  "title": "Script Python",
+  "create_time": 1767348000,
+  "update_time": 1767348100,
+  "conversation_id": "cg-conv-0002",
+  "current_node": "m2",
+  "mapping": {
+   "m1": {
+    "id": "m1",
+    "parent": null,
+    "children": [
+     "m2"
+    ],
+    "message": {
+     "id": "m1",
+     "author": {
+      "role": "user"
+     },
+     "create_time": 1767348000,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "```python\nimport os\nfor f in os.listdir('.'):\n    print(f)\n    if f.endswith('.txt'):\n        os.remove(f)\n```"
+      ]
+     },
+     "metadata": {}
+    }
+   },
+   "m2": {
+    "id": "m2",
+    "parent": "m1",
+    "children": [],
+    "message": {
+     "id": "m2",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1767348050,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "Attention, ce script supprime des fichiers."
+      ]
+     },
+     "metadata": {
+      "model_slug": "gpt-5-mini"
+     }
+    }
+   }
+  }
+ }
+]

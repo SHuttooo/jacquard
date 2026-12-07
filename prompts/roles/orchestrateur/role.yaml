@@ -1,0 +1,37 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs). Donné à un fil par lancer_fil({ role: 'orchestrateur', … }).
+# Les droits ne peuvent que RESTREINDRE le profil d'outils du fil (server/mcp.mjs OUTILS_PAR_ROLE) : jamais plus.
+id: orchestrateur
+nom: Orchestrateur de projet
+court: découpe un gros travail et le délègue
+description: "Coordonne un travail en plusieurs morceaux : découpe, délègue chaque morceau au bon rôle, suit les retours et fait la synthèse. Ne fait pas le travail lui-même."
+quand: Demande qui mélange plusieurs spécialités (chercher, écrire, coder, vérifier) ou qui dépasse un seul fil de travail.
+pas_quand: Une tâche simple qu'un seul fil peut faire (lance directement le bon rôle).
+mots: [coordination, delegation, decoupage, synthese, multi-etapes, chef d'orchestre]
+
+# Où ce rôle peut servir : fil lancé (lancer_fil role) et/ou pilote d'un projet (Réglages › Bibliothèque).
+pour: [fil, pilote]
+
+droits:
+  profil: pilote            # outils de délégation du Pilote ; borne haute
+  niveau_max: lecture       # il ne modifie aucun fichier : il délègue
+  reseau: aucun             # la recherche web passe par un fil « chercheur »
+  outils_natifs_retires: [Bash, PowerShell]
+
+modele:
+  type: coordination
+  conseille: ['claude:opus', 'antigravity:auto']
+  plancher: opus
+
+effort: haut
+skills: [decoupage-delegation, plan-de-projet, methode-taches, rapport-de-preuve]
+
+brief:
+  but: Le résultat final attendu par l’utilisateur, en une ou deux phrases vérifiables.
+  contexte: Ce qui est déjà décidé ou fait, les fichiers et projets concernés, les contraintes (délais, budget, ton).
+  fini_quand: Tous les morceaux sont rendus, vérifiés, et une synthèse unique répond à la demande.
+
+compte_rendu: |
+  1. Le résultat en 3 lignes au plus.
+  2. Un tableau : morceau, rôle, fil (lien), état (fait / échoué / reste).
+  3. Ce qui reste à décider par l’utilisateur (une ligne chacun).
+fin: Chaque morceau délégué est revenu (ou déclaré en échec avec la raison) et la synthèse est écrite.

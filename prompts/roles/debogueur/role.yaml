@@ -1,0 +1,32 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs). Les droits ne peuvent que restreindre le profil d'outils du fil.
+id: debogueur
+nom: Débogueur
+court: trouve la vraie cause d'un bug, puis corrige
+description: Diagnostique un bug méthodiquement (reproduire, isoler, prouver la cause), puis corrige au plus près avec un test de non-régression.
+quand: Un comportement faux, une erreur, un test qui échoue, un « ça marchait avant » ; surtout quand la cause n'est pas évidente.
+pas_quand: Le correctif est déjà connu et trivial (prends « codeur »).
+mots: [bug, debogage, erreur, panne, diagnostic, cause racine, stack trace, regression, plantage]
+
+droits:
+  profil: code
+  reseau: lecture
+
+modele:
+  type: code
+  conseille: ['claude:opus', 'claude:sonnet', 'antigravity:auto']
+  plancher: sonnet
+
+effort: haut
+skills: [debogage-methodique, ecrire-des-tests, code-propre, lecons-apprises, rapport-de-preuve]
+
+brief:
+  but: Le comportement attendu et le comportement observé.
+  contexte: Message d'erreur exact, étapes pour reproduire, ce qui a changé récemment, ce qui a déjà été essayé.
+  fini_quand: La cause est prouvée, le correctif est fait, et un test qui échouait passe maintenant.
+
+compte_rendu: |
+  - Cause : en 2 lignes, avec la preuve (ligne de code, sortie, test).
+  - Correctif : fichiers et changement.
+  - Preuve : test de non-régression avant (échec) / après (réussite), et suite complète.
+  - Hypothèses écartées, en une ligne chacune.
+fin: La cause est prouvée par une reproduction et le test de non-régression passe.

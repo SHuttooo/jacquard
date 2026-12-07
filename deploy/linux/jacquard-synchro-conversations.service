@@ -1,0 +1,17 @@
+# PRÉPARÉ, NON INSTALLÉ — Ubuntu (dual boot) : capture des conversations vers Brut, service utilisateur systemd.
+# Installation (une fois, par l’utilisateur) :
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/linux/jacquard-synchro-conversations.{service,timer} ~/.config/systemd/user/
+#   (adapter JACQUARD_DEPOT et --brut ci-dessous : chemin du dépôt et du partage Brut monté, ex. /mnt/nas/Brut)
+#   systemctl --user daemon-reload && systemctl --user enable --now jacquard-synchro-conversations.timer
+# Journal : journalctl --user -u jacquard-synchro-conversations ; état : ~/.local/state/jacquard/
+[Unit]
+Description=Jacquard - synchro des conversations (Claude Code, Codex, Antigravity) vers Brut
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=JACQUARD_DEPOT=%h/Projets/jacquard
+Environment=JACQUARD_MACHINE=pc-ubuntu
+ExecStart=/usr/bin/env node --no-warnings ${JACQUARD_DEPOT}/scripts/synchro-conversations.mjs --brut /mnt/nas/Brut --titres-max 40
+Nice=10

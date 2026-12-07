@@ -1,0 +1,11 @@
+# PRÉPARÉ, NON INSTALLÉ — voir jacquard-synchro-conversations.service
+[Unit]
+Description=Jacquard - synchro des conversations toutes les heures
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

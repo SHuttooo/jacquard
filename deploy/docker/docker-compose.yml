@@ -1,0 +1,113 @@
+# Jacquard, installation générique (n'importe quel Linux avec Docker, NAS compris, ou Docker Desktop sous Windows/macOS).
+# Lancé par scripts/installer.sh (qui crée .env, les jetons et config/local.yaml), ou à la main :
+#   docker compose -f deploy/docker/docker-compose.yml up -d --build
+# Jacquard n'est publié que sur 127.0.0.1 : pour le téléphone, passez par Tailscale (docs/installation.md).
+services:
+  jacquard:
+    build:
+      context: ../nas
+      args:
+        NAVIGATEUR: ${NAVIGATEUR:-0}
+        DICTEE: ${DICTEE:-0}
+        ANTIGRAVITY: ${ANTIGRAVITY:-0}
+    image: jacquard:local
+    container_name: jacquard
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "127.0.0.1:${PORT:-7777}:7777"
+    environment:
+      - TZ=${TZ:-Europe/Paris}
+      - HOME=/home/node
+      - GIT_AUTHOR_NAME=Jacquard
+      - GIT_AUTHOR_EMAIL=jacquard@localhost
+      - GIT_COMMITTER_NAME=Jacquard
+      - GIT_COMMITTER_EMAIL=jacquard@localhost
+      - JACQUARD_WHISPER_URL=${WHISPER_URL:-}
+      - JACQUARD_BAC_URL=http://bac-a-sable:7790
+      - JACQUARD_BAC_JETON=${BAC_JETON}
+      - JACQUARD_JOURNAL_URL=http://jacquard-journal:7791
+      - JACQUARD_JOURNAL_JETON_FICHIER=/run/secrets/journal_jeton
+    secrets: [journal_jeton]
+    volumes:
+      - ../..:/app                                     # code (ce dépôt) + config/local.yaml
+      - ${JACQUARD_ETAT:-../../data}:/app/data           # état : base, archive, projets, versions
+      - ${JACQUARD_COMPTES:-../../comptes}:/home/node    # connexions Claude / Codex (jamais dans git)
+      - ${DOSSIER_DONNEES:-../../donnees}:/mnt/donnees # vos dossiers, ouverts aux agents selon config/local.yaml › racines
+      - ../../config/protege.yaml:/app/config/protege.yaml:ro   # noyau de sécurité : lecture seule pour Jacquard
+      - ../../server/garde.mjs:/app/server/garde.mjs:ro
+      - ../../server/journal-service.mjs:/app/server/journal-service.mjs:ro
+      - ../../server/journal-externe.mjs:/app/server/journal-externe.mjs:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7777/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks: [default, bac, journal]
+    security_opt: ["no-new-privileges:true", "seccomp=../nas/seccomp-jacquard.json"]
+    cap_drop: [ALL]
+    mem_limit: ${MEMOIRE:-4g}
+    cpus: ${PROCESSEURS:-2}
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  # Exécution du code des agents : sans Internet, sans accès au reste, seulement le dossier des projets.
+  bac-a-sable:
+    image: jacquard:local
+    container_name: jacquard-bac-a-sable
+    user: "${PUID:-1000}:${PGID:-1000}"
+    entrypoint: ["tini", "--"]
+    command: ["node", "/bac.mjs"]
+    environment:
+      - BAC_JETON=${BAC_JETON}
+      - BAC_RACINE=/projets
+    volumes:
+      - ${JACQUARD_ETAT:-../../data}/projets:/projets
+      - ../../server/bac-a-sable.mjs:/bac.mjs:ro
+    tmpfs: ["/tmp:size=1g,exec"]
+    read_only: true
+    networks: [bac]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 2g
+    cpus: 1
+    pids_limit: 256
+
+  # Journal des décisions du garde, en ajout seul (Jacquard peut écrire, jamais effacer ni réécrire).
+  jacquard-journal:
+    image: jacquard:local
+    container_name: jacquard-journal
+    user: "${PUID:-1000}:${PGID:-1000}"
+    entrypoint: ["tini", "--"]
+    command: ["node", "/journal-service.mjs"]
+    environment:
+      - TZ=${TZ:-Europe/Paris}
+      - JOURNAL_DIR=/journal
+      - JOURNAL_PORT=7791
+    secrets: [journal_jeton, journal_jeton_lecture]
+    volumes:
+      - ${JACQUARD_JOURNAL:-../../journal}:/journal
+      - ../../server/journal-service.mjs:/journal-service.mjs:ro
+    read_only: true
+    networks: [journal]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 64
+
+networks:
+  bac:
+    internal: true
+  journal:
+    internal: true
+
+secrets:
+  journal_jeton:
+    file: ${JACQUARD_SECRETS:-../../secrets}/journal-jeton
+  journal_jeton_lecture:
+    file: ${JACQUARD_SECRETS:-../../secrets}/journal-jeton-lecture

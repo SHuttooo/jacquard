@@ -1,0 +1,31 @@
+# Profil de machine : Jacquard en Docker sur le NAS UGREEN, chemins VUS DANS LE CONTENEUR (arborescence rangée le
+# 25/11/2026 : état dans etat/ monté en /app/data, racines du NAS montées en /mnt/nas/<Racine>).
+# Une racine peut avoir plusieurs adresses : la première qui existe gagne (anciens montages /mnt/central en secours).
+nom: nas
+description: Jacquard en Docker sur le NAS (conteneur jacquard)
+windows: false
+racines:
+  code: /app
+  etat: /app/data
+  comptes: /home/node
+  Projets: /mnt/nas/Projets
+  Projets/jacquard: /mnt/nas/Projets/jacquard
+  Suivi: [/mnt/nas/Suivi, /mnt/central/Jacquard]
+  Travail: [/mnt/nas/Travail, /mnt/central]
+  Cours: /mnt/nas/Cours
+  Etudes: /mnt/nas/Etudes
+  Brut: /mnt/nas/Brut
+  Administratif: /mnt/nas/Administratif
+# Les mêmes endroits vus de l'hôte du NAS (montages docker, sous-harnais, export depuis un conteneur à part).
+hote:
+  code: /volume1/docker/apps/jacquard/code
+  etat: /volume1/docker/apps/jacquard/etat
+  comptes: /volume1/docker/apps/jacquard/comptes
+  Projets: /volume1/@home/utilisateur/Projets
+  Projets/jacquard: /volume1/@home/utilisateur/Projets/jacquard
+  Suivi: /volume1/@home/utilisateur/Suivi
+  Travail: /volume1/@home/utilisateur/Travail
+  Cours: /volume1/@home/utilisateur/Cours
+  Etudes: /volume1/@home/utilisateur/Etudes
+  Brut: /volume1/@home/utilisateur/Brut
+  Administratif: /volume1/@home/utilisateur/Administratif

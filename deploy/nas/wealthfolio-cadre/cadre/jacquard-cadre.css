@@ -1,0 +1,54 @@
+/* Habillage Jacquard de Wealthfolio — servi UNIQUEMENT par le relais :8446 (le cadre de Jacquard, Bourse › Portefeuille),
+   à la place de /splash.css. L'accès direct (:8088) garde l'apparence d'origine.
+   Retirer l'habillage : enlever le bloc « handle /splash.css » du Caddyfile.cadre et redémarrer wealthfolio-cadre. */
+@import url("/splash-origine.css");
+
+/* 1. Navigation : Jacquard la fournit (petits boutons au-dessus du cadre) → barre latérale d'icônes de Wealthfolio masquée.
+      Raccourci Ctrl+K de Wealthfolio toujours disponible. */
+.app-shell > .scan-hide-target { display: none !important; }
+
+/* 2. Couleurs : thème « Sombre » de Jacquard (web/themes.css : fond #1a1b1e, panneau #212226, carte #2a2b30, traits
+      #2f3035 / #45464d, texte #e8e9ec, discret #9a9ba2, accent #9fb2ff), quel que soit le thème choisi dans Wealthfolio.
+      Les variables en !important passent devant celles de tous ses thèmes. */
+:root {
+  color-scheme: dark;
+  --background: #1a1b1e !important;
+  --foreground: #e8e9ec !important;
+  --card: #212226 !important;
+  --card-foreground: #e8e9ec !important;
+  --card-border: #2f3035 !important;
+  --popover: #2a2b30 !important;
+  --popover-foreground: #e8e9ec !important;
+  --secondary: #2a2b30 !important;
+  --secondary-foreground: #e8e9ec !important;
+  --muted: #2a2b30 !important;
+  --muted-foreground: #9a9ba2 !important;
+  --accent: #34353b !important;
+  --accent-foreground: #e8e9ec !important;
+  --border: #2f3035 !important;
+  --input: #45464d !important;
+  --input-bg: #212226 !important;
+  --field-border: #45464d !important;
+  --ring: #9fb2ff !important;
+  --sheet-bg: #1a1b1e !important;
+  --toast-border: #45464d !important;
+  --button-outline-hover-bg: #34353b !important;
+  --segmented-thumb: #34353b !important;
+  --sidebar: #212226 !important;
+  --sidebar-foreground: #bdbec4 !important;
+  --sidebar-accent: #34353b !important;
+  --sidebar-accent-foreground: #e8e9ec !important;
+  --sidebar-border: #2f3035 !important;
+}
+html, body { background: #1a1b1e; }
+
+/* 3. Police de Jacquard (chiffres alignés). */
+body { font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif !important; font-variant-numeric: tabular-nums; }
+
+/* 4. Barres de défilement discrètes, comme dans Jacquard. */
+* { scrollbar-width: thin; scrollbar-color: #45464d transparent; }
+
+/* 5. Lueur verte/rouge en dégradé sous le graphique du tableau de bord (style en ligne de Wealthfolio) : retirée, elle
+      teinte tout le bas de la page et les cartes transparentes, ce qui jure avec le fond neutre de Jacquard. La couleur de
+      gain/perte reste sur les chiffres et la courbe. */
+[style*="linear-gradient(to top"] { background-image: none !important; }

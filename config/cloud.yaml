@@ -1,0 +1,58 @@
+# Délégation au cloud Claude (sessions Claude Code cloud de claude.ai/code, comprises dans l'abonnement Ultra).
+# Règle de l’utilisateur (26/11/2026) : le cloud quand c'est gratuit et pratique, sinon le NAS, le PC en dernier recours.
+# TOUT revient sur le NAS : le serveur (jamais l'agent) écrit ce qui part, ce qui revient et le journal.
+# Hors noyau : modifiable sans toucher au garde. Relu à chaud.
+
+actif: true
+
+# Projets que Jacquard a le droit d'envoyer dans le cloud (id de projet Jacquard). Tout autre projet reste sur le NAS.
+# Jamais : candidatures, bourse / bot trading, archive, messagerie, Suivi, tout projet marqué sensible ou incognito.
+projets_autorises: [jacquard, astrolab, relais, brumes]
+
+# Au plus N sessions cloud en cours en même temps (au-delà : la tâche reste sur le NAS).
+max_sessions: 3
+
+# Au-delà de ce pourcentage de la fenêtre de la SEMAINE de Claude, le cloud n'est plus « gratuit » : on reste sur le NAS.
+# (Le cloud consomme le même quota que claude -p sur le NAS ; il épargne le processeur du NAS et du PC, pas le quota.)
+quota_semaine_max_pct: 80
+
+# Besoins qui obligent à rester sur le NAS (le cloud ne voit ni le NAS, ni Tailscale, ni Forgejo, ni les modèles locaux).
+besoins_nas: [fichiers_nas, reseau_local, forgejo_push, modele_local, donnees_perso, donnees_sensibles]
+# Besoins qui ne se trouvent que sur le PC (dernier recours, carte d'accord).
+besoins_pc: [gpu, cuda, rocm, blender, windows, ros2]
+
+# Où le serveur range tout : <Brut>/cloud/<date>-<id>/ (conf.brut de jacquard.yaml ; Brut = écrit par le serveur seulement).
+
+# Création des sessions. « declencheur » (voie officielle) : une tâche cloud créée une fois par l’utilisateur sur
+# claude.ai/code/routines (déclencheur API, SANS connecteurs), que Jacquard déclenche avec la tâche en texte. Son jeton est
+# dans un fichier du NAS (comptes/, jamais dans git ni dans le cloud). « cli » : claude -p --cloud (refusé par Claude
+# Code 2.1.332 pour CRÉER une session ; gardé pour une version future).
+creation: declencheur
+declencheur:
+  url: ''                                    # URL /fire de la tâche, ex. https://api.anthropic.com/v1/claude_code/routines/trig_…/fire
+  jeton_fichier: /home/node/.jacquard/cloud-declencheur.jeton
+# Fichiers du dépôt joints au message (mode declencheur) : au plus N Ko au total.
+max_fichiers_ko: 60
+
+# Durée max d'un appel « claude --cloud » (création ou suivi), en secondes.
+delai_s: 1800
+
+# Règles « deny » écrites dans la copie envoyée (.claude/settings.json) : rien ne part au nom de l’utilisateur depuis le cloud.
+refus_outils:
+  - mcp__claude_ai_Gmail
+  - mcp__claude_ai_Google_Calendar
+  - mcp__claude_ai_Google_Drive
+  - mcp__claude_ai_Slack
+  - mcp__claude_ai_Higgsfield
+
+# Fichiers jamais envoyés, même suivis par git (en plus de la détection de secrets, qui bloque l'envoi).
+exclure:
+  - '.env'
+  - '.env.*'
+  - '**/*.key'
+  - '**/*.pem'
+  - '**/id_rsa*'
+  - 'config/local.yaml'
+  - 'deploy/nas/.env'
+  - 'data/**'
+  - 'comptes/**'

@@ -1,0 +1,19 @@
+# Profil de machine d'ESSAI en chemins POSIX (Linux : Ubuntu, conteneur du NAS) : tout dans une copie locale ({cible}).
+# Équivalent de pc-essai (Windows). Sert aux tests (scripts/test-portabilite.mjs) et aux essais d'import sous Linux.
+nom: essai-posix
+description: copie locale complète, chemins POSIX (essai de portabilité sous Linux)
+windows: false
+os: linux
+shell: sh
+racines:
+  code: '{cible}'
+  etat: '{cible}/data'
+  comptes: '{cible}/comptes'
+  Projets: '{cible}/racines/Projets'
+  Projets/jacquard: '{cible}/racines/Projets/jacquard'
+  Suivi: '{cible}/racines/Suivi'
+  Travail: '{cible}/racines/Travail'
+  Cours: '{cible}/racines/Cours'
+  Etudes: '{cible}/racines/Etudes'
+  Brut: '{cible}/racines/Brut'
+  Administratif: '{cible}/racines/Administratif'

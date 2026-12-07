@@ -1,0 +1,9 @@
+{
+ "id": "222",
+ "type": 0,
+ "name": "général",
+ "guild": {
+  "id": "555",
+  "name": "Serveur Test"
+ }
+}

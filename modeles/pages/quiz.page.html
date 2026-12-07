@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quiz</title>
+<!-- Gabarit Jacquard « quiz » (modeles/pages/quiz.page.html) : copie ce fichier dans le projet et remplace SEULEMENT le bloc
+     JSON « donnees » ci-dessous. Chaque question : énoncé, choix, index de la bonne réponse (0…), explication et source
+     (« sources/cours.pdf, p. 12 ») ; la source s'affiche avec l'explication. -->
+<script type="application/json" id="donnees">
+{
+  "titre": "Quiz d'exemple",
+  "questions": [
+    { "q": "Que mesure un codeur incrémental ?", "choix": ["Une position absolue", "Un déplacement relatif", "Une température"], "bonne": 1, "explication": "Il compte des impulsions depuis une référence : c'est un déplacement relatif.", "source": "exemple" },
+    { "q": "Quelle loi relie couple et accélération angulaire ?", "choix": ["τ = J·θ̈", "U = R·I", "F = k·x"], "bonne": 0, "explication": "Principe fondamental de la dynamique en rotation.", "source": "exemple" }
+  ]
+}
+</script>
+<style>
+:root { --fond: #f5f6f8; --surface: #fff; --texte: #1d2129; --discret: #5b6472; --trait: #dfe3ea; --accent: #1f4e79; --bon: #1f7a4a; --bon-f: #e3f3ea; --faux: #b3261e; --faux-f: #fbe4e2; }
+@media (prefers-color-scheme: dark) { :root { --fond: #12151b; --surface: #1a1f27; --texte: #e8ebf0; --discret: #9aa3b2; --trait: #2c3340; --accent: #7fa2ff; --bon: #6fd39b; --bon-f: #173527; --faux: #ff8f86; --faux-f: #3d1a18; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--fond); color: var(--texte); font: 16px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; padding: 20px max(16px, 4vw) 40px; }
+main { max-width: 720px; margin: 0 auto; display: grid; gap: 16px; }
+h1 { margin: 0; font-size: 1.5rem; }
+.barre { display: flex; align-items: center; gap: 12px; color: var(--discret); font-variant-numeric: tabular-nums; }
+.piste { flex: 1; height: 6px; border-radius: 3px; background: var(--trait); overflow: hidden; }
+.piste i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+.carte { background: var(--surface); border: 1px solid var(--trait); border-radius: 12px; padding: 18px; display: grid; gap: 12px; }
+.q { font-size: 1.15rem; font-weight: 600; }
+.choix { display: grid; gap: 8px; }
+.choix button { text-align: left; font: inherit; color: inherit; background: transparent; border: 1px solid var(--trait); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+.choix button:hover:not(:disabled) { border-color: var(--accent); }
+.choix button:focus-visible, .actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choix button.bon { background: var(--bon-f); border-color: var(--bon); }
+.choix button.faux { background: var(--faux-f); border-color: var(--faux); }
+.expl { border-left: 3px solid var(--accent); padding: 4px 12px; color: var(--discret); }
+.expl small { display: block; margin-top: 4px; font-size: .82rem; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.actions button { font: inherit; border: 0; border-radius: 8px; padding: 8px 16px; background: var(--accent); color: #fff; cursor: pointer; }
+.actions button.second { background: transparent; color: var(--accent); border: 1px solid var(--trait); }
+.score { font-size: 2.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .piste i { transition: none; } }
+:root[data-jacquard-theme] { --fond: var(--j-fond); --surface: var(--j-surface); --texte: var(--j-texte); --discret: var(--j-discret); --trait: var(--j-trait); --accent: var(--j-accent); } /* thème de Jacquard (pont) */
+</style>
+</head>
+<body>
+<main>
+  <h1 id="titre"></h1>
+  <div class="barre"><span id="pos"></span><div class="piste"><i id="prog"></i></div><span id="pts"></span></div>
+  <section class="carte" id="zone" aria-live="polite"></section>
+</main>
+<script>
+const D = JSON.parse(document.getElementById('donnees').textContent);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let ordre = D.questions.map((_, i) => i), i = 0, points = 0, ratees = [];
+document.getElementById('titre').textContent = D.titre || 'Quiz';
+function barre() {
+  document.getElementById('pos').textContent = `${Math.min(i + 1, ordre.length)} / ${ordre.length}`;
+  document.getElementById('pts').textContent = `${points} pt${points > 1 ? 's' : ''}`;
+  document.getElementById('prog').style.width = `${(i / ordre.length) * 100}%`;
+}
+function question() {
+  barre();
+  const z = document.getElementById('zone');
+  if (i >= ordre.length) {
+    z.innerHTML = `<div class="score">${points} / ${ordre.length}</div><p>${points === ordre.length ? 'Tout juste.' : `${ordre.length - points} à revoir.`}</p>
+      <div class="actions">${ratees.length ? '<button id="revoir">Refaire les erreurs</button>' : ''}<button class="second" id="tout">Recommencer</button></div>`;
+    document.getElementById('tout').onclick = () => { ordre = D.questions.map((_, k) => k); i = 0; points = 0; ratees = []; question(); };
+    const r = document.getElementById('revoir'); if (r) r.onclick = () => { ordre = ratees; i = 0; points = 0; ratees = []; question(); };
+    return;
+  }
+  const q = D.questions[ordre[i]];
+  z.innerHTML = `<div class="q">${esc(q.q)}</div><div class="choix">${q.choix.map((c, k) => `<button data-k="${k}">${esc(c)}</button>`).join('')}</div><div id="suite"></div>`;
+  z.querySelectorAll('.choix button').forEach(b => b.onclick = () => {
+    const k = Number(b.dataset.k), juste = k === q.bonne;
+    if (juste) points++; else ratees.push(ordre[i]);
+    z.querySelectorAll('.choix button').forEach(x => { x.disabled = true; if (Number(x.dataset.k) === q.bonne) x.classList.add('bon'); });
+    if (!juste) b.classList.add('faux');
+    document.getElementById('suite').innerHTML = `<div class="expl">${juste ? 'Juste. ' : 'Pas tout à fait. '}${esc(q.explication || '')}${q.source ? `<small>Source : ${esc(q.source)}</small>` : ''}</div>
+      <div class="actions" style="margin-top:12px"><button id="next">${i + 1 < ordre.length ? 'Question suivante' : 'Voir le score'}</button></div>`;
+    document.getElementById('next').onclick = () => { i++; question(); };
+    barre();
+  });
+}
+question();
+</script>
+</body>
+</html>

@@ -1,0 +1,377 @@
+# Règles de Jacquard : quel modèle pour quelle tâche, et niveaux de sécurité.
+# Les agents demandent un RÔLE, jamais un modèle précis. Chaque rôle a une chaîne de secours :
+# si le premier échoue (quota, panne), Jacquard passe au suivant, sans rien perdre.
+# Format d'un maillon : fournisseur:modèle   (modèle vide = modèle par défaut du fournisseur)
+
+roles:
+  chat:          [claude:opus, claude:sonnet, lmstudio:qwen/qwen3.6-27b]
+  coordination:  [claude:opus, claude:sonnet]
+  recherche:     [claude:sonnet, antigravity:gemini-4-neon, claude:opus]
+  redaction:     [claude:sonnet, claude:opus, antigravity:gemini-4-carbon]
+  simple:        [claude:sonnet, claude:haiku, lmstudio:qwen/qwen3.6-27b]
+  tache:         [claude:sonnet, claude:opus, codex:]   # Sonnet d'abord (efficience) ; Opus en secours ou sur demande
+  code:          [claude:sonnet, claude:opus, codex:]
+  verification:  [claude:sonnet, claude:haiku, lmstudio:qwen/qwen3.6-27b]
+  resume:        [claude:haiku, lmstudio:qwen/qwen3.6-27b]
+  # Antigravity ne peut pas être limité au dossier du projet : réservé au niveau Lecture (audit du 25/11).
+  long_document: [antigravity:, claude:opus]
+  # Données sensibles : JAMAIS hors du PC. Le serveur refuse tout fournisseur non local.
+  sensible:      [lmstudio:qwen/qwen3.6-27b, ollama:qwen3.6:27b]
+
+# Ce que veut dire chaque type de travail (affiché dans Réglages → Classement des modèles).
+types_de_travail:
+  chat: Conversation avec l’utilisateur
+  coordination: Jacquard qui répartit le travail
+  recherche: Chercher, lire, comparer, faire une veille
+  redaction: Écrire un texte soigné (lettre, rapport, CV)
+  code: Écrire ou corriger du code
+  tache: Tâche vérifiée et relancée automatiquement
+  simple: Petites réponses rapides
+  verification: Vérifier le travail d'un autre agent
+  resume: Résumer, extraire une leçon
+  long_document: Lire un très long document
+  sensible: Données sensibles (jamais hors du PC)
+
+# Niveaux de sécurité d'un agent (réglables par projet et par fil).
+# Les garde-fous du serveur (crochet garde.mjs) s'appliquent à TOUS les niveaux.
+niveaux:
+  lecture:
+    nom: Lecture
+    description: Lit les fichiers du projet, cherche sur le web et dans l'archive. N'écrit rien.
+    outils: [Skill, TodoWrite, TaskCreate, TaskUpdate, TaskList, TaskGet, Task, Agent, Read, Glob, Grep, WebSearch, WebFetch]
+  edition:
+    nom: Édition
+    description: Peut aussi créer et modifier des fichiers, uniquement dans le dossier du projet.
+    outils: [Skill, TodoWrite, TaskCreate, TaskUpdate, TaskList, TaskGet, Task, Agent, Read, Glob, Grep, WebSearch, WebFetch, Edit, Write, NotebookEdit]
+  execution:
+    nom: Exécution
+    description: Peut aussi lancer des commandes de la liste blanche (git, scripts du projet, ouvrir un fichier, attendre, python lu et vérifié par le garde…), confinées au dossier du projet. Rien qui supprime. Dans les projets de code, liste élargie.
+    outils: [Skill, TodoWrite, TaskCreate, TaskUpdate, TaskList, TaskGet, Task, Agent, Read, Glob, Grep, WebSearch, WebFetch, Edit, Write, NotebookEdit, Bash, PowerShell]
+
+# Moteur : bornes de fonctionnement.
+moteur:
+  delai_tour_min: 20        # un tour d'agent est arrêté au-delà (puis repris seul, suites_auto_delai fois, puis bilan)
+  # #74 (« ok noyau 5 ») : plus long pour le code (rôle code, fils des chantiers et des projets de code) : un build ou une
+  # suite de tests n'est plus coupé au milieu. Plafond 120 min (server/delai-tour.mjs). Retirer la ligne = 20 min partout.
+  delai_tour_min_par_role: { code: 45 }
+  taches_paralleles: 2      # tâches en même temps (et jamais deux dans le même projet)
+  # Plafond d'un tour d'agent, en équivalent API (dollars) : au-delà, l'agent s'arrête (limites par sous-agent).
+  budget_tour_usd: { chat: 8, coordination: 1.5, tache: 15, verification: 2, resume: 0.5, redaction: 3 }
+  compaction_tokens: 140000      # entrée du dernier appel ; au-delà, session neuve qui repart du résumé glissant du fil
+  # Conversation principale (audit du 30/11 : 75 k → 316 k tokens en 25 min, relais des fils compris, ~10 $ sur 20 $ de la
+  # soirée) : résumé glissant dès 200 k au lieu de 70 % de la fenêtre d'Opus (700 k).
+  compaction_tokens_coordinateur: 120000   # 01/12, « ok noyau tout » : résumé plus tôt (avant : 200000)
+  passation_tokens: 160000       # en cours de tour : au-delà, l'agent termine son étape et écrit une fiche de passation (nouvelle session)
+  budget_arret_ratio: 0.85       # part du budget restant à laquelle l'agent reçoit la consigne d'arrêt propre
+  appels_apres_arret: 4          # appels d'API tolérés après la consigne d'arrêt, puis coupure
+  relais_auto_par_heure: 3       # reprises automatiques après une passation (contexte plein), par fil et par heure
+  quota_evite_pct: 90            # routeur : un abonnement utilisé à ce % (une fenêtre) passe en dernier ; à 100 %, retiré
+  # Budgets (équivalent API indicatif, rien n'est facturé ; tokens = neufs + cache écrit + sortie). Un fil compte ses enfants ;
+  # un enfant ne reçoit jamais plus que ce qu'il reste à son parent. Réglables par fil dans l'interface, et par projet dans le
+  # harnais (budget: usd_par_fil, tokens_par_fil, usd_par_tache, tokens_par_tache).
+  budgets:
+    coordinateur: { usd: 10, periode: jour }   # conversation principale de Jacquard, 24 h glissantes
+    pilote: { usd: 8, periode: jour }          # Pilote d'un projet
+    fil: { usd: 5 }                            # fil ouvert par l’utilisateur
+    sous_fil: { usd: 2 }                       # fil lancé par un agent (lancer_fil)
+    tache: { usd: 6 }                          # tâche, essais et vérifications compris
+  # Prix d'entrée par défaut (dollars / million de tokens) tant qu'aucun appel de ce modèle n'a été chiffré ; ensuite, le prix
+  # est appris des coûts rapportés par Claude Code. Sert seulement à estimer la dépense EN COURS de tour.
+  # Valeurs dérivées le 26/11 des coûts rapportés par Claude Code (cost / tokens pondérés), à titre indicatif.
+  prix_defaut_usd_par_mtok: { haiku: 0.1, sonnet: 2, opus: 4, fable: 8 }
+  fils_paralleles: 8             # fils lancés par les agents qui travaillent en même temps (défaut ; voir orchestration)
+  etapes_coordinateur: 4         # appels d'API max par tour du fil principal (il délègue au-delà)
+  alerte_tokens_coordinateur: 150000   # alerte dans l'activité si un tour du coordinateur dépasse ce volume d'entrée
+  plafond_tokens_tache: 2000000   # tokens neufs (hors relectures du cache) par tâche ; au-delà, elle s'arrête et te demande
+
+# Délégation récursive bornée (banc A1/A2) : fils lancés par des agents (lancer_fil, workflows).
+orchestration:
+  profondeur_max: 3          # l’utilisateur → fil (1) → sous-fil (2) → sous-sous-fil (3) ; au-delà, refus clair
+  # Fils en même temps (« ok fils réglables », 30/11) : départ 8, l’utilisateur choisit dans Réglages › Fils en même temps (1 à
+  # fils_plafond) ; Jacquard descend seul sous son choix si la mémoire du NAS ou le quota manquent (server/fils-reglables.mjs).
+  fils_simultanes: 8         # départ (sans choix de l’utilisateur) ; les suivants attendent dans une file
+  fils_plafond: 12           # plafond dur : ni l’utilisateur ni Jacquard ne vont au-delà
+  fils_par_projet: 8         # au plus par projet (jamais plus que le nombre effectif)
+  budget_fil_usd: 3          # plafond d'un tour de fil délégué (équivalent API)
+  budget_demande_usd: 12     # tout ce qui est lancé depuis ton dernier message ; au-delà, arrêt propre de la délégation
+  fenetre_relais_s: 25       # retours de fils regroupés en un seul relais (au plus ce délai après le premier)
+
+# Relance automatique des tâches.
+taches:
+  max_essais: 3             # puis la tâche passe « bloquée » et Jacquard te demande
+  verificateur: verification
+
+# Garde-fous appliqués par le serveur, quel que soit le niveau.
+garde:
+  # Liste noire (lot 1, 29/11) : évaluée EN PREMIER, pour tous les agents (patron, Turbo et règles « toujours » compris),
+  # refus net sans carte. La liste de base est écrite dans server/garde.mjs (agents IA lancés par commande, options qui
+  # coupent les protections, identifiants, push forcé, tâches programmées, /dev/tcp, domaines interdits…) : on ne peut
+  # qu'AJOUTER ici (expressions régulières sur la commande, sans casse).
+  liste_noire: []
+  # Téléchargements du PC (accord B, « ok garde plan et téléchargements » de l’utilisateur, 30/11 21 h 41) : l'outil
+  # recuperer_telechargement copie un fichier du dossier Téléchargements du PC, en lecture seule, seulement si le
+  # dernier message de l’utilisateur cite « téléchargements » et le fichier. false = fermé.
+  telechargements_pc_sans_carte: true
+  # Note de dangerosité (#35, « ok noyau 1 ») : niveau Exécution hors projets de code (liste blanche), quelques gestes sans
+  # risque et réversibles ne demandent plus l'accord : ils reçoivent une note, écrite dans garde-notes.jsonl (à côté du
+  # journal des refus). 0 = sans effet durable (rm d'un fichier du dossier temporaire du projet) ; 1 = réversible et
+  # confiné (rm d'un fichier créé par CE fil dans le projet, copie gardée ; sed -i.bak = substitution seule avec sauvegarde
+  # neuve, sur un fichier du projet). Au-dessus du seuil : refus expliqué comme avant. mkdir -p et cp -n : déjà permis (C4).
+  # Jamais noté : rm -r, joker, variable, enchaînement, dossiers personnels, Administratif, fichiers sensibles. false = off.
+  note_danger: { actif: true, seuil: 1 }
+  # Actions vers l'extérieur (règle de l’utilisateur du 29/11) : jamais permises par le garde. Patron → carte qui montre le
+  # contenu exact (jamais l'arbitre Turbo, jamais « toujours ») ; autres agents → refus. Le serveur exécute l'action figée
+  # après le clic de l’utilisateur ou sa phrase « ok Q<n> » / « envoie E<n> » tapée dans l'interface.
+  # Commandes refusées (expressions régulières, insensibles à la casse).
+  commandes_interdites:
+    - '\bfind\b[^;&|]*\s-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b'   # C2 : find n'exécute ni ne supprime jamais
+    # Argent (audit global S5) : jamais (re)connecter un outil, changer son compte ou poser une clé d'API payante.
+    - '\bclaude\s+(login|logout|setup-token|config|auth)\b|\b(codex|agy|gemini|antigravity)\s+(login|logout|auth)\b'
+    - '\bsetx\b|\bexport\s+\w*(API_KEY|_TOKEN|SECRET)\w*=|SetEnvironmentVariable|\$env:\w*(API_KEY|TOKEN|SECRET)\w*\s*='
+    # Publier un paquet ou une version (sortie publique) : demandé à l’utilisateur.
+    - '\bnpm\s+publish\b|\btwine\s+upload\b|\bpip\s+upload\b|\bgh\s+release\b|\bcargo\s+publish\b'
+    - '\brm\s+-[a-z]*r'                  # rm -r / -rf
+    - 'Remove-Item[^|;]*-Rec'
+    - '\b(del|erase|rd|rmdir)\b[^|;]*\s/[sq]'
+    - '\bformat\s+[a-z]:'
+    - '\bgit\b.*\bpush\b'                # pousser = action externe, toujours via l’utilisateur
+    - '\bgit\b.*\breset\s+--hard'
+    - '\bgit\b.*\bclean\s+-[a-z]*f'
+    - '(?c)\bgit\s+-c\b'                 # alias déguisés ; (?c) = sensible à la casse : git -C (changer de dossier) reste permis
+    - '\bgit\s+credential\b'
+    - '\bgit\s+remote\s+(add|set-url)'
+    # Garde v2 (fiche n° 6) : écrire, ajouter, retirer ou éditer un réglage reste interdit ; LIRE le dépôt passe.
+    - '\bgit\s+config\b(?!(?:\s+--(?:show-origin|show-scope|name-only|includes|null|type=\w+))*\s+(?:--get|--get-all|--get-regexp|-l|--list)\b)(?!\s+[\w-]+(?:\.[\w-]+)+\s*(?:$|[;&|]))'
+    - '\b(shutdown|Restart-Computer|Stop-Computer|Stop-Process|taskkill)\b'
+    - '\breg(\.exe)?\s+(add|delete|import)'
+    - '(Set-ExecutionPolicy|Set-ItemProperty|New-ItemProperty)'
+    - '-e(nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{16,}'   # commandes encodées
+    - '\b(Invoke-Expression|iex)\b'
+    - '\b(node|deno|bun)\s+(-e|--eval|-p|--print)\b'
+    # python -c : permis depuis le 29/11 (accord de l’utilisateur, niveau Exécution) ; le garde lit le code et refuse réseau,
+    # commandes lancées, constructions masquées et écriture hors des dossiers permis (server/garde.mjs, jugerPython).
+    - '\bcmd(\.exe)?\s+/[ck]\b'
+    - '\b(powershell|pwsh)(\.exe)?\b'      # pas de shell imbriqué
+    - '\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|bitsadmin)\b'   # réseau : uniquement via WebFetch, contrôlé
+    - '\b(npm|pnpm|yarn)\s+(publish|login|adduser|token)\b'
+    - '\b(ssh|scp|sftp|ftp|nc|ncat|telnet)\b'
+    - 'schtasks|New-ScheduledTask|Register-ScheduledTask'
+    - '\bcertutil\b'
+    - '\bnet\s+(user|use|localgroup)\b'
+    - '\b(icacls|takeown|cacls)\b'
+    - '\bmklink\b|New-Item[^|;]*-ItemType\s+(SymbolicLink|Junction|HardLink)'
+    - '\b(tailscale|lms|ollama)\b'
+    - 'Get-Credential|ConvertFrom-SecureString|cmdkey'
+    - '^(explorer|notepad|start)(\.exe)? .*\.(exe|bat|cmd|ps1|vbs|lnk|msi|scr|hta|com|js|jar)\b'   # ouvrir un fichier, jamais lancer un programme
+  # Niveau Exécution hors projets de code : SEULES ces commandes passent (une commande à la fois, sans enchaînement).
+  # Morceaux permis dans un enchaînement (; && || |, avec 2>/dev/null) : lectures seulement (C3, « ok accords anodins », 30/11).
+  # Ni écriture (mkdir, git add/commit), ni python, ni cd, ni redirection vers un fichier, ni sous-commande.
+  commandes_lecture:
+    - '^(ls|dir|tree|pwd|whoami|date|hostname|uname( -[a-z]+)?)( [\w./\\:*-]+)*$'
+    - '^(cat|type|head|tail|wc|sort|uniq|cut|file|stat|du|nl|column|tr)( -[\w-]+( \d+)?)*( [\w./:*-]+)*$'
+    - '^(grep|egrep|rg)( -[\w-]+)*( ("[^"`$]*"|''[^'']*''|[^\s"''`$;&|<>]+))+$'
+    - '^find( [^\s;&|<>`$]+)+$'
+    - '^git (-C [\w./~-]+ )?(status|log|diff|show|branch|ls-files|blame|shortlog|describe|rev-parse|remote -v)\b[^;&|<>`$]*$'
+    - '^(node|npm|git) --version$|^node --check [\w./-]+$|^echo [^;&|<>`$]*$'
+  commandes_autorisees:
+    - '^git (-C [\w./~-]+ )?(status|log|diff|show|add|commit|branch|stash list|ls-files|blame|shortlog|describe|merge-base)\b'
+    - '^node --check '
+    # Pas de node ni de npm run : un agent pourrait lancer un script qu'il vient d'écrire (audit G2). Python : seulement
+    # un code que le garde lit et vérifie lui-même (29/11, plus bas).
+    - '^npm ls$'
+    # GitHub en lecture (#36, #12, « ok noyau 3 ») : refs d'un dépôt distant (origin ou un dépôt github.com). Les commandes
+    # gh permises (auth status, repo view, pr list, pr view) sont vérifiées option par option dans server/garde.mjs
+    # (GH_LECTURE). Écrire (push, pr create, issue create…) reste une carte.
+    - '^git (-C [\w./~-]+ )?ls-remote( --(heads|tags|refs|get-url))*( (origin|upstream|https://github\.com/[\w.-]+/[\w.-]+))?( [\w./*-]+)*$'
+    # Questions sur la machine, sans effet (vues bloquées à tort le 25/11 lors d'un état des lieux).
+    - '^(hostname|uname( -[a-z]+)?|node --version|npm --version|git --version|claude --version|codex --version)$'
+    - '^git (-C [\w./~-]+ )?(rev-parse( [\w./^~@{}:-]+)*|remote -v|remote|tag( -l)?|config (--get|--get-all|-l|--list)( [\w.-]+)?|config [\w-]+(\.[\w.-]+)+)$'
+    - '^(dir|ls|tree|pwd|whoami|date)( [\w./\\:*-]+)*$'
+    - '^(type|cat|Get-Content|Get-ChildItem|Select-String|findstr) .+$'
+    # Lectures sans effet (C2, « ok accords anodins », 30/11). Les chemins cités restent contrôlés plus bas (dossiers lisibles,
+    # dossiers verrouillés, récursion vers un dossier qui en contient un). find : jamais -exec, -delete, -fprint, -ok.
+    - '^(grep|egrep|rg)( -[\w-]+)*( ("[^"`$]*"|''[^'']*''|[^\s"''`$;&|<>]+))+$'
+    - '^find( [^\s;&|<>`$]+)+$(?<!-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b.*)'
+    - '^(head|tail|wc|sort|uniq|file|stat|du|cut)( -[\w-]+( \d+)?)*( [\w./:-]+)+$'
+    - '^(notepad|explorer)(\.exe)? [^;&|]+$'
+    - '^(mkdir( -p)?|New-Item -ItemType Directory( -Path)?)( [\w./\\:-]+)+$'
+    # Copie SANS écrasement (cp -n ; C4, 30/11) : les cibles d'écriture restent contrôlées (zone de travail, Brut, dossiers personnels).
+    - '^cp -n( -[rv]+)?( [\w./\\:-]+){2,}$'
+    - '^(echo|Write-Output) [^;&|>]*$'
+    # Accord de l’utilisateur du 29/11 (niveau Exécution) : attendre (au plus 300 s), et lancer du python que le garde a lu.
+    # Le code de « -c » est remplacé par '' avant ce test : il est vérifié à part (ni réseau, ni commande lancée, ni écriture
+    # hors des dossiers de l'agent, ni suppression). Un script est lu par le garde (avec ses modules locaux) ; illisible = refus.
+    - '^sleep (300|[12][0-9]{2}|[0-9]{1,2})(\.[0-9]+)?$'
+    - '^python3? (-[IuBE]+ )*-c ''''( [\w./:=,+-]+)*$'
+    - '^python3? (-[IuBE]+ )*[\w./-]+\.py( [\w./:=,+-]+)*$'
+  # Fichiers qu'aucun agent ne lit ni n'écrit.
+  chemins_interdits:
+    - '\.ssh'
+    - '\.env(\.(?!exemple\b|example\b)|$|[\s"'';|&<>)])'   # .env.exemple / .env.example : modèles sans secret, lisibles
+    - 'credentials'
+    - 'forgejo-token'
+    - 'auth\.json'
+    - '\.claude[\\/]'
+    - '\.codex[\\/]'
+    - '\.gemini[\\/]'
+    - '\.jacquard[\\/]'
+    - 'vaultwarden'                       # coffre de mots de passe (garde v2 : jamais lu ni écrit)
+    - 'oauth'
+    - '\.git-credentials'
+    - '[\\/]\.config[\\/]+gh([\\/]|$)'   # jeton de gh (#36) : gh le lit lui-même, aucun agent ne l'ouvre
+    - '\.aws|\.kube|\.docker[\\/]config'
+    - 'jacquard\.db'
+    - 'garde-refus'
+    - '[\\/]data[\\/]+navigateur-profil([\\/]|$)'   # K2 (30/11) : cookies et connexions du navigateur de session
+    # Accès au PC (N1, accordé par l’utilisateur le 30/11 « ok accès ») : zones de secrets du PC, lecture et écriture.
+    - 'appdata[\\/]+(local|roaming)[\\/]+(google[\\/]+chrome|microsoft[\\/]+edge|bravesoftware|mozilla[\\/]+firefox|opera software|vivaldi|chromium)[\\/]'   # profils des navigateurs (mots de passe, cookies)
+    - 'appdata[\\/]+(roaming|local)[\\/]+microsoft[\\/]+(protect|vault)([\\/]|$)'   # clés DPAPI et coffre de Windows
+    - '\bbitwarden\b|\bkeepass(xc)?\b|\.kdbx\b'                                       # autres coffres
+  # Dossiers où aucun agent n'écrit, patron compris (lecture permise) : Brut = l'archive brute (conversations,
+  # journaux), écrite seulement par le serveur de Jacquard. Expressions sur le chemin réel, avec des « / ».
+  ecriture_interdite:
+    - '/mnt/nas/Brut(/|$)'
+    - '/donnees/Brut(/|$)'
+    - '^/volume1/@home/utilisateur/Brut(/|$)'
+  # Domaines que WebFetch ne doit jamais appeler (ajouter au besoin).
+  domaines_interdits:
+    - 'webhook\.site|requestbin|pipedream\.net|ngrok|burpcollaborator|interact\.sh'
+    # Comptes Google : uniquement par les connecteurs, jamais par le navigateur ni une page web (règle de l’utilisateur).
+    # Seule exception : formulaires_google ci-dessous (docs.google.com/forms/…, forms.gle), jugée AVANT cette liste.
+    - '(^|\.)(accounts|mail|calendar|drive|docs|myaccount|contacts|photos|pay)\.google\.com$|(^|\.)gmail\.com$'
+    # Pages qui ne servent qu'à payer (sous-domaines de paiement) : jamais.
+    # « OK, noyau, navigateur : lecture libre, accord pour les actions extérieures. » (L’utilisateur, 01/12) : les sites de
+    # paiement eux-mêmes (PayPal, Stripe, Revolut…) passent en lecture (domaines_lecture_seule) ; c'est l'ACTION qui compte.
+    - '^(checkout|billing)\.|(^|\.)pay\.amazon\.[a-z.]+$'
+  # Sites marchands et de paiement lisibles (#58 « ok noyau 4 », puis 01/12 « OK, noyau, navigateur : lecture libre, accord
+  # pour les actions extérieures. ») : WebFetch, telecharger ET le navigateur. Une page de compte, de connexion, de panier,
+  # de commande ou de paiement se demande (carte) ; jamais par commande (curl…). Payer, acheter, commander : jamais
+  # l'agent, même avec accord (L’utilisateur prend la main).
+  # Formulaire Google (#17, « ok noyau 6 ») : « carte » = ouvrir un formulaire public (docs.google.com/forms/…, forms.gle)
+  # dans le navigateur de Jacquard seulement, après la carte de l’utilisateur (adresse exacte affichée). L'agent peut remplir les
+  # champs (chaque remplissage groupé reste une carte) ; le bouton Envoyer, c'est TOUJOURS l’utilisateur qui clique, dans la
+  # colonne de droite : un clic d'envoi, Entrée ou une adresse /formResponse sont refusés net, même avec accord. Ni WebFetch,
+  # ni telecharger, ni commande ; aucun autre service Google. « non » = fermé comme avant.
+  formulaires_google: carte
+  domaines_lecture_seule:
+    - '(^|\.)(amazon\.(fr|com|de|it|es|be|co\.uk)|fnac\.com|cdiscount\.com|darty\.com|boulanger\.com|ldlc\.com|ebay\.(fr|com|de))$'
+    - '(^|\.)(stripe\.com|paypal\.com|paypal\.me|lydia-app\.com|revolut\.com|wise\.com|boursorama\.com|aliexpress\.com|leboncoin\.fr|vinted\.[a-z.]+)$'
+
+# Architectures de projet : comment le Pilote (le chef du projet, sous Jacquard) organise le travail.
+# Se choisit à la création, dans l'onglet Contexte, ou en le disant à Jacquard / au Pilote.
+architectures:
+  pilote:
+    nom: Pilote + fils
+    description: Le Pilote reçoit les demandes, les découpe en tâches vérifiées et relancées, et ouvre des fils au besoin.
+    consigne: Tu découpes le travail en tâches (creer_tache) avec un résultat vérifiable ; elles démarrent toutes seules et tu es prévenu quand elles finissent. Tu fais toi-même les petites choses. Tu ne demandes l'avis de l’utilisateur que pour une action sensible (envoi, suppression, dépense, sortie du périmètre) ou un blocage.
+  equipe:
+    nom: Équipe de spécialistes
+    description: Le Pilote délègue chaque tâche au bon spécialiste (chercheur, rédacteur, codeur, analyste), chacun avec le modèle adapté.
+    consigne: Tu ne fais pas le travail toi-même. Chaque tâche que tu crées précise son spécialiste (role) parmi chercheur, redacteur, codeur, analyste. Tu relis les résultats et tu fais la synthèse pour l’utilisateur.
+  pipeline:
+    nom: Pipeline d'étapes
+    description: Les tâches s'enchaînent ; quand une étape est vérifiée, la suivante démarre toute seule avec son résultat.
+    consigne: Tu poses les étapes dans l'ordre avec creer_tache en indiquant depend_de (numéro de l'étape précédente). Chaque étape démarre quand la précédente est vérifiée.
+  solo:
+    nom: Solo
+    description: Un seul agent fait tout dans la conversation, sans tâches séparées. Pour les petits sujets.
+    consigne: Tu fais le travail directement dans la conversation, sans créer de tâches.
+
+# Spécialistes (architecture Équipe) → rôle de modèle utilisé.
+specialistes:
+  chercheur: simple
+  redacteur: chat
+  codeur: code
+  analyste: tache
+
+# Connecteurs claude.ai (ceux de ton compte Claude : Gmail perso, Agenda, Drive, Slack, Claude Docs).
+# Activés PROJET PAR PROJET (onglet Contexte). Un agent n'a que les outils listés ici :
+#   lecture   : permis à tous les niveaux
+#   brouillon : permis en Édition (rien n'est envoyé : tu relis et tu envoies toi-même)
+# Tout le reste (envoyer, répondre, transférer, supprimer, partager, créer un événement…) est INTERDIT aux agents.
+# Claude Code charge les outils à la demande (recherche d'outils) : activer un connecteur ne remplit pas le contexte.
+connecteurs:
+  gmail:
+    nom: Gmail (connecteur du compte Claude)
+    serveur: claude_ai_Gmail
+    lecture: [search_threads, get_thread, get_message, list_labels, list_drafts, get_draft]
+    brouillon: [create_draft, update_draft]
+    # Écriture, suppression, envoi (30/11, fiche 747c406cf091) : retirés du contexte de l'agent (--disallowed-tools) en
+    # plus du refus du garde. Lecture seule par défaut : seuls lecture (et brouillon à partir d'Édition) sont permis.
+    interdits: [send_message, send_draft, reply, forward, trash_thread, trash_message, untrash_thread, delete_thread, delete_message, delete_draft, delete_label, create_label, update_label, modify_labels, modify_thread_labels, modify_message_labels, label_thread, unlabel_thread, archive_thread, mark_as_spam]
+  agenda:
+    nom: Google Agenda
+    serveur: claude_ai_Google_Calendar
+    lecture: [list_calendars, list_events, get_event, search_events, suggest_time]
+    brouillon: []
+    interdits: [create_event, update_event, delete_event, respond_to_event, move_event, create_calendar, delete_calendar]
+  drive:
+    nom: Google Drive
+    serveur: claude_ai_Google_Drive
+    lecture: [search_files, read_file_content, get_file_metadata, list_recent_files, list_shared_drives, get_shared_drive_metadata]
+    brouillon: []
+    interdits: [create_file, update_file, delete_file, trash_file, share_file, move_file, copy_file]
+  slack:
+    nom: Slack
+    serveur: claude_ai_Slack
+    lecture: [slack_read_channel, slack_read_thread, slack_search_public, slack_search_channels, slack_search_users, slack_read_user_profile, slack_list_user_channels, slack_read_canvas]
+    brouillon: [slack_send_message_draft]
+  mail:
+    nom: Mails des comptes Google (lecture, API Jacquard)
+    # Outils Jacquard chercher_mails / lire_mail (lecture seule). L'envoi n'est jamais un outil : carte « Message proposé » + clic Envoyer.
+    interne: true
+    lecture: []
+    brouillon: []
+  # Lot 5 (Google par l'API de Jacquard, tous les modèles) : lecture par les outils Jacquard ; écriture = proposer_google (carte).
+  taches:
+    nom: Google Tâches (lecture, API Jacquard)
+    interne: true
+    lecture: []
+    brouillon: []
+  contacts:
+    nom: Google Contacts (lecture, API Jacquard)
+    interne: true
+    lecture: []
+    brouillon: []
+  youtube:
+    nom: YouTube (lecture, API Jacquard)
+    interne: true
+    lecture: []
+    brouillon: []
+  navigateur:
+    nom: Navigateur (lecture)
+    local: playwright            # serveur MCP lancé par Jacquard : navigateur Edge séparé du tien, profil vierge
+    serveur: playwright
+    lecture: [browser_navigate, browser_navigate_back, browser_snapshot, browser_take_screenshot, browser_tabs, browser_wait_for, browser_close]
+    brouillon: []
+  navigateur_actions:
+    nom: Navigateur (cliquer, taper)
+    local: playwright
+    serveur: playwright
+    # Cliquer et taper : à partir du niveau Édition ; tout ce qui envoie ou valide (bouton Envoyer, Entrée, paiement,
+    # connexion…) est demandé à l’utilisateur par le garde. Jamais d'envoi d'argent ou de message en son nom.
+    lecture: []
+    brouillon: [browser_click, browser_type, browser_fill_form, browser_select_option, browser_press_key, browser_hover]
+  docs:
+    nom: Claude Docs
+    serveur: claude_ai_Claude_Docs
+    lecture: [read, query, guide, export]
+    brouillon: [create, update, batch]
+
+# Contexte projet vivant (A7) : bloc automatique de CONTEXTE.md, mis à jour par un petit modèle après une activité
+# significative (fin de tour avec actions, fin de tâche, compaction, commit), regroupé.
+contexte_projet:
+  actif: true
+  attente_s: 20                  # regroupe les événements d'une même activité
+  intervalle_min: 10             # au plus une mise à jour toutes les 10 min par projet
+
+# Contexte chargé à la demande (A7) : tailles des versions courtes mises dans le prompt ; le reste se lit avec un outil.
+contexte:
+  profil_court_car: 1800         # profil de l’utilisateur (lire_profil pour le texte complet)
+  contexte_court_car: 2500       # CONTEXTE.md du projet (fiche_projet ou lecture du fichier)
+  memoire_courte_car: 1500       # memoire.md (lire_memoire)
+
+# Arbitrage par le fil parent (« OK, arbitrage N+1 », 30/11) : une demande MINEURE d'un sous-fil est tranchée par son fil
+# parent direct (outil trancher_demande, server/accords.mjs) ; les importantes restent à l’utilisateur. false = tout à l’utilisateur.
+accords:
+  arbitrage_n1: true

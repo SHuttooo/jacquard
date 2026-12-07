@@ -1,0 +1,45 @@
+{
+ "guild": {
+  "id": "555",
+  "name": "Serveur Test"
+ },
+ "channel": {
+  "id": "222",
+  "type": "GuildTextChat",
+  "category": "Texte",
+  "name": "général"
+ },
+ "messages": [
+  {
+   "id": "3000000000000000010",
+   "type": "Default",
+   "timestamp": "2026-06-02T10:00:00+00:00",
+   "content": "Bonjour à tous",
+   "author": {
+    "id": "900000000000000001",
+    "name": "proprio_v",
+    "nickname": "L’utilisateur",
+    "isBot": false
+   },
+   "attachments": [],
+   "embeds": []
+  },
+  {
+   "id": "3000000000000000011",
+   "type": "Default",
+   "timestamp": "2026-06-02T10:01:00+00:00",
+   "content": "Salut l’utilisateur !",
+   "author": {
+    "id": "900000000000000099",
+    "name": "ami",
+    "nickname": "Ami",
+    "isBot": false
+   },
+   "attachments": [],
+   "embeds": [],
+   "reference": {
+    "messageId": "3000000000000000010"
+   }
+  }
+ ]
+}

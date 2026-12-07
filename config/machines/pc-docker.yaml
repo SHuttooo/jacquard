@@ -1,0 +1,18 @@
+# Profil de machine : instance d'essai sur le PC dans Docker Desktop (chemins VUS DANS LE CONTENEUR).
+# Le dossier de l'instance ({cible}) est monté en /app, ses comptes en /home/node, ses racines en /mnt/racines.
+# Non testé ici (Docker Desktop absent du PC le 25/11/2026) : voir docs/portabilite.md.
+nom: pc-docker
+description: PC Windows, Docker Desktop, copie locale complète
+windows: false
+racines:
+  code: /app
+  etat: /app/data
+  comptes: /home/node
+  Projets: /mnt/racines/Projets
+  Projets/jacquard: /mnt/racines/Projets/jacquard
+  Suivi: /mnt/racines/Suivi
+  Travail: /mnt/racines/Travail
+  Cours: /mnt/racines/Cours
+  Etudes: /mnt/racines/Etudes
+  Brut: /mnt/racines/Brut
+  Administratif: /mnt/racines/Administratif

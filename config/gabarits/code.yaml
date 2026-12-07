@@ -1,0 +1,6 @@
+# Gabarit « code » : un projet de développement.
+gabarit: code
+description: Projet de code (dépôt, tests, exécution dans le bac à sable).
+niveau_max: execution
+reseau: lecture          # docs et recherche ; pas de navigateur qui agit
+budget: { usd_par_tour: 15 }

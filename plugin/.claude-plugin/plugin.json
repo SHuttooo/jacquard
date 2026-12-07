@@ -1,0 +1,5 @@
+{
+  "name": "jacquard",
+  "version": "0.2.0",
+  "description": "Skills communs à tous les agents de Jacquard (méthode, preuves, style, leçons apprises). Chargés à la demande, pas dans chaque prompt."
+}

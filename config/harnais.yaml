@@ -1,0 +1,18 @@
+# Harnais RACINE de Jacquard : le plafond de tout projet et de tout sous-harnais (server/sous-harnais.mjs).
+# Un sous-harnais ne reçoit que l'INTERSECTION de ces droits (restreints par les harnais.yaml des projets) et de ce
+# qu'il demande ; toute demande au-delà est refusée à la création. Le noyau (pas de docker.sock, pas de root, pas de
+# privilèges, aucun secret, aucun ordre de bourse ni envoi) est dans le code et ne se règle pas ici.
+droits:
+  niveau_max: execution
+  reseau: libre
+  outils: [lister_fichiers, lire_fichier, chercher, lire_portefeuille, historique_cours, ecrire_fichier, executer]
+  montages:
+    - { source: '{racine:Projets/jacquard}', mode: rw }
+    - { source: '{racine:Projets}', mode: ro }
+    - { source: '{racine:Suivi}', mode: rw }
+    - { source: '{racine:Travail}', mode: rw }
+    - { source: '{racine:Cours}', mode: ro }
+    - { source: '{racine:Etudes}', mode: ro }
+    - { source: '{racine:Brut}', mode: ro }
+  secrets: []
+  ressources: { memoire_mo: 2048, cpus: 2, pids: 256 }

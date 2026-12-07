@@ -1,0 +1,116 @@
+# Fournisseurs de modèles de Jacquard.
+# Règle : abonnements uniquement (outils officiels connectés à ton compte) + modèles locaux.
+# Jamais de clé API payante. Ajouter / retirer un abonnement = modifier ce fichier.
+#
+# type :
+#   openai-local  serveur local compatible OpenAI (LM Studio, Ollama)
+#   claude-cli    Claude Code en mode automatique (claude -p), abonnement Claude
+#   codex-cli     Codex CLI (codex exec), abonnement ChatGPT
+#   agy-cli       Antigravity CLI (agy -p), abonnement Google AI
+#
+# local: true  => les données « sensibles » ont le droit d'y aller (rien ne sort du PC).
+
+fournisseurs:
+  - id: lmstudio
+    nom: LM Studio (local)
+    type: openai-local
+    local: true
+    url: http://localhost:1234/v1
+    demarrage: lms server start # lancé automatiquement si le serveur est éteint
+    # Éteint, c'est normal (Qwen n'est lancé que quand l’utilisateur le veut) : affiché en gris avec ce geste, jamais en rouge.
+    allumer: "Sur le PC : ouvre LM Studio, onglet Developer, « Start Server » (ou tape lms server start)."
+    modele_defaut: qwen/qwen3.8-27b  # absent de LM Studio : le modèle chargé est pris à la place (lot 3)
+    # Réflexion envoyée à LM Studio quand le modèle a des outils : off | low | medium | high | xhigh | serveur (défaut du
+    # serveur : xhigh pour Qwen3.8). « low » : mesuré le 29/11, aussi juste et plus rapide sur les tâches d'outils.
+    reflexion: low
+    # fenetre: 32768                # seulement si LM Studio ne la rend pas (sinon lue à chaque tour : /api/v0/models)
+    max_appels_outils: 12           # appels de modèle avec outils par tour, puis bilan forcé
+
+  - id: ollama
+    nom: Ollama (local)
+    type: openai-local
+    local: true
+    url: http://localhost:11434/v1
+    modele_defaut: qwen3.6:27b
+    optionnel: true                 # pas utilisé par l’utilisateur : n'apparaît dans l'interface que s'il répond
+    allumer: "Sur le PC : lance Ollama (ollama serve)."
+
+  - id: claude
+    nom: Claude (abonnement)
+    type: claude-cli
+    local: false
+    commande: claude
+    modeles: [ opus, sonnet, haiku, fable ]
+    modele_defaut: opus
+    # Outils autorisés pour le chat Jacquard (lecture seule pour le MVP).
+    outils: [ Read, Glob, Grep, WebSearch, WebFetch ]
+
+  - id: codex
+    nom: ChatGPT / Codex (abonnement)
+    type: codex-cli
+    local: false
+    commande: auto # auto = binaire livré avec l'appli Codex
+    modeles: [] # vide = modèles proposés à ton compte (~/.codex/models_cache.json)
+    modele_defaut: gpt-6.2-sol # relevé en réel le 02/12 avec le compte ChatGPT (gpt-5.5 y est refusé) ; Codex ne part jamais sans -m
+    bac_a_sable: read-only
+
+  # Mistral (02/12) : CLI officiel Mistral Vibe, abonnement Le Chat Pro. Inutilisable tant que l’utilisateur ne l'a pas installé
+  # et connecté (état « non connecté » dans les Réglages) ; jamais dans une chaîne automatique. Connexion : « vibe --setup »
+  # dans le conteneur (navigateur, ou clé « plan » de Le Chat › Code › Vibe CLI ; JAMAIS une clé de la console).
+  # Installation : uv tool install --python 3.12 mistral-vibe (server/providers/mistral-vibe.mjs, INSTALL_VIBE).
+  - id: mistral
+    nom: Mistral / Le Chat (abonnement)
+    type: mistral-vibe
+    local: false
+    commande: vibe
+    modeles: [ mistral-medium-3.5 ]
+    modele_defaut: mistral-medium-3.5
+
+  # Protection du compte Google (#82, server/agy-protection.mjs) : réglable dans config/local.yaml, par exemple
+  #   fournisseurs: { antigravity: { protection: { par_minute: 4, par_heure: 40, paralleles: 2, pause_limite_min: 30, pause_compte_h: 24 } } }
+  # (valeurs par défaut ci-dessus ; une erreur 429, « suspended », « abuse » ou « verify your account » met agy en pause
+  # et dépose un geste « Vérifier le compte Google » dans En attente de toi).
+  - id: antigravity
+    nom: Google / Antigravity (abonnement)
+    type: agy-cli
+    local: false
+    commande: agy
+    modeles: []
+    modele_defaut: ""
+
+# Fournisseur choisi à l'ouverture d'un nouveau fil.
+defaut: claude
+
+# Abonnements : plan de l utilisateur et fenêtres de quota à suivre (server/quota.mjs).
+# Aucune clé API : quotas lus via les outils officiels (codex app-server, statusline, événements rate_limit).
+abonnements:
+  claude:
+    plan: ultra
+    prix_mensuel_eur: null # à renseigner : prix de ton abonnement, pour l'équivalent en euros
+    fenetres: [ five_hour, seven_day, seven_day_fable ] # Ultra : 5 h + hebdo tous modèles + hebdo Fable
+    # Estimation de repli (confiance estime) sans mesure récente : budgets en tokens (entrée + sortie) par fenêtre.
+    # Vide = pas d estimation. Exemple : budgets: { five_hour: 2000000, seven_day: 20000000 }
+    budgets: {}
+  codex:
+    plan: plus
+    prix_mensuel_eur: null
+    fenetres: [ primary, secondary ]
+  antigravity:
+    plan: ai-pro
+    prix_mensuel_eur: null
+    fenetres: [] # groupes de modèles lus dans le statusline
+
+# Images (server/images.mjs) : générées par les abonnements, jamais par une API payante.
+#   antigravity = Gemini « Nano Banana » (abonnement Google AI Pro) ; codex = ChatGPT gpt-image (abonnement ChatGPT).
+# Codex doit être connecté au compte ChatGPT sur la machine (sur le NAS : « codex login --device-auth » une fois, puis
+# retirer « codex: actif: false » de config/local.yaml).
+images:
+  ordre: [ antigravity, codex ]   # « auto » essaie dans cet ordre ; un abonnement à 90 % de quota passe en dernier
+  quota_evite_pct: 90
+  delai_s: 480                    # une génération prend 30 s à quelques minutes
+  antigravity:
+    modele: ""                    # vide = modèle par défaut d'Antigravity (il choisit Nano Banana pour l'outil d'image)
+    args: [ --sandbox ]           # options passées à « agy -p » ; à ajuster si Antigravity refuse l'outil d'image
+  codex:
+    modele: ""                    # vide = modèle par défaut du compte ChatGPT
+# dossier : voir « dossier_images » dans jacquard.yaml / local.yaml (défaut : dossier « images » à côté des projets de Jacquard)

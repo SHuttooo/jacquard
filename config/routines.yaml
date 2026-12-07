@@ -1,0 +1,165 @@
+# Routines : ce que Jacquard fait tout seul, à heure fixe (heure de Paris), quand le PC est allumé.
+# Chaque routine crée une tâche dans un projet : elle est faite, vérifiée, et tu la vois dans « À valider ».
+# Rien n'est envoyé ni modifié hors du projet. Désactiver : actif: false.
+# Installation neuve : seules les routines sans modèle (zéro jeton) sont actives ; celles qui appellent un modèle
+# (veille, résumé, audit, suivi, faits, rangement) sont à activer ici ou dans Réglages quand tu le souhaites.
+# quand : « tous les jours HH:MM » ou « <jour> HH:MM » (lundi … dimanche).
+
+routines:
+  - id: point-du-matin
+    nom: Point du matin
+    actif: true
+    quand: tous les jours 08:00
+    type: point_du_matin      # aucun modèle appelé : Jacquard liste ce qui attend ton avis dans sa conversation principale
+
+  - id: veille-anthropic
+    nom: Veille Anthropic et outils IA
+    actif: false
+    quand: lundi 09:00
+    projet: veille
+    role: chercheur
+    consigne: |
+      Fais la veille de la semaine passée sur les outils que Jacquard utilise :
+      - Claude Code : changelog (github.com/anthropics/claude-code, fichier CHANGELOG.md), docs code.claude.com (hooks, skills, sous-agents, plugins, mode -p).
+      - Blog d'ingénierie d'Anthropic (anthropic.com/engineering) et nouveautés des modèles.
+      - Codex CLI (developers.openai.com/codex) et Antigravity CLI (antigravity.google/docs/cli).
+      - Nouveaux skills ou plugins utiles (dépôts officiels anthropics/skills, anthropics/claude-plugins-official).
+      Écris le rapport dans veille/AAAA-MM-JJ.md : pour chaque nouveauté, ce qui change, la source (URL), et une proposition concrète pour Jacquard (fichier à modifier, skill à ajouter, réglage), classée par intérêt. Ne modifie rien d'autre.
+
+  - id: veille-harnais
+    nom: Veille et banc face aux autres harnais
+    actif: true
+    quand: lundi 10:00
+    type: veille_harnais      # aucun modèle ni agent : lit, sans rien installer, les nouveautés de Claude Code, Codex et
+                              # Antigravity (rapport de la veille de 09:00, pages publiques) et des harnais clonés
+                              # (dossier harnais-opensource de tes projets) ; au plus 3 idées → fiches de la boîte Retours (Jacquard Évolution)
+
+  - id: resume-du-soir
+    nom: Résumé de la journée
+    actif: false
+    quand: tous les jours 21:30
+    projet: jacquard
+    role: resume
+    activite_du_jour: true
+    consigne: |
+      Écris le résumé de la journée de l’utilisateur avec Jacquard, à partir de l'activité ci-dessous : ce qui a été fait, ce qui attend sa validation, ce qui est bloqué, et les incohérences repérées. 10 lignes maximum, dans resumes/AAAA-MM-JJ.md.
+
+  - id: audit-permissions
+    nom: Audit des permissions et des accès
+    actif: false
+    quand: dimanche 10:00
+    projet: veille
+    role: chercheur
+    donnees_securite: true
+    consigne: |
+      Audit hebdomadaire en LECTURE SEULE de la sécurité de Jacquard. Ne modifie rien.
+      À partir des faits fournis plus bas, vérifie et compare à la semaine précédente (fichiers audits/ du projet) :
+      - les projets dont le niveau est Exécution, ceux qui ont des connecteurs activés, ceux qui ne sont plus « sensibles » ;
+      - les refus du garde de la semaine et ce qu'ils révèlent (agent qui insiste, injection probable) ;
+      - les tâches créées par des agents, les messages entre projets inhabituels ;
+      - les nouveautés des outils (Claude Code, Codex, Antigravity) qui changent la sécurité.
+      Écris audits/AAAA-MM-JJ.md : 5 lignes de résumé, puis les points à corriger classés par gravité, avec la correction proposée.
+
+  - id: archiver
+    nom: Archiver dans Brut
+    actif: true
+    quand: tous les jours 02:30
+    type: archiver            # aucun modèle appelé : sessions Claude Code du NAS → Brut/conversations/claude-code/nas,
+                              # instantanés → Brut/logs/jacquard/instantanes (le journal du serveur y est déjà écrit au fil de l'eau)
+
+  - id: suivi
+    nom: Suivi de l’utilisateur
+    actif: false
+    quand: tous les jours 02:45
+    type: suivi               # aucun modèle appelé s'il n'y a rien de nouveau dans Brut
+    projet: jacquard
+    role: resume
+    consigne: |
+      Tiens le journal de Suivi de l’utilisateur à partir des nouveautés de Brut listées plus bas (conversations avec Jacquard,
+      sessions Claude Code du PC, notes vocales). Suivi est aussi son journal de vie : le hors-travail en fait partie.
+      NIVEAUX (règle de l’utilisateur : on garde TOUT, avec des niveaux de sécurité). Chaque fait reçoit un niveau :
+        N1 = pro, libre ; N2 = perso ; N3 = privé : intimité, santé (la sienne ou celle d'autres personnes), politique,
+        montants précis, conflits familiaux, contenu de conversations privées. En cas de doute, le niveau le plus haut.
+        Argent et bourse = N2 visible, montant précis = N3 : le sujet ou la décision en N2 sans chiffre, le montant exact
+        dans un fait N3 à part (dans _prive) ; jamais de somme en euros ou autre devise dans un fichier N1/N2.
+      Rien n'est jamais jeté parce que c'est privé. Les faits N1/N2 vont dans le journal et les propositions indiqués plus
+      bas, chaque ligne préfixée [N1 libre] ou [N2 perso]. Les faits N3 vont UNIQUEMENT dans Suivi/_prive/, par l'outil
+      ranger_fait_prive (un appel par fait, une phrase avec sa source) : jamais d'Edit ni de Write dans _prive. Un fait N3 n'est jamais recopié, résumé, paraphrasé ni cité dans un
+      fichier N1/N2, ni dans ta ligne finale, ni dans un message : on dit seulement « N faits privés rangés dans _prive ».
+      Lis-les, puis AJOUTE au journal du mois (chemin plus bas) une ligne par fait marquant sur l’utilisateur, pro ou perso :
+      travail (projet avancé, candidature, décision, compétence pratiquée, contact), vie perso et quotidien, relations
+      (personnes, liens, événements), argent et bourse (décisions, positions, intentions), santé (ce qu'il en dit, N3),
+      personnalité et valeurs (seulement ses propres mots, entre guillemets), journal de vie (événements marquants),
+      au format exact :
+        [N1 libre|N2 perso|N3 privé] <date du fait, ex. 2026-11-25> · <fait en une phrase courte> · source : <chemin du fichier>#L<numéro de ligne>
+      Règles : seulement des faits vérifiables dans la source ; pas de citation longue (10 mots au plus) ; pas
+      d'interprétation ni de jugement (aucune interprétation psychologique) ; JAMAIS de numéro de compte, IBAN, numéro de
+      carte, identifiant, mot de passe ni code, et aucune ligne qui contient [SECRET:…] ; pas de doublon avec les
+      lignes déjà présentes. Si le fichier du mois n'existe pas, crée-le avec le titre « # Journal — AAAA-MM ». Utilise Edit
+      pour ajouter en bas, n'écrase rien.
+      Si un fait change ce que dit Suivi/profil.md (nouvelle compétence, nouveau poste, projet terminé), ne modifie PAS
+      profil.md : écris la proposition (texte proposé + source) dans le fichier de propositions indiqué plus bas.
+      Rien à retenir : n'écris rien. Termine par une ligne : nombre de faits N1/N2 ajoutés, nombre de propositions,
+      puis « N faits privés rangés dans _prive » (sans rien en dire d'autre).
+  # ---- Suivi des conversations (docs/archives-conversations.md › Capture continue) ----
+  - id: capter-conversations
+    nom: Capter les conversations du NAS
+    actif: true
+    quand: toutes les heures :05
+    type: capter_conversations  # aucun modèle appelé : sessions Claude Code / Codex du NAS et archive de Jacquard → fils
+                                # normalisés (ajout seul), titres et rattachements dans l'index, index de recherche
+                                # (data/conversations-recherche.db). Le PC envoie les siennes par scripts/synchro-conversations.mjs.
+  - id: sante-archives
+    nom: Santé de l'archive des conversations
+    actif: false
+    quand: tous les jours 07:30
+    type: sante_archives       # aucun modèle appelé : Brut/logs/archives/sante-AAAA-MM-JJ.json ; alerte si une source
+    seuil_heures: 48           # active n'a rien capté depuis plus de 48 h
+  - id: ranger-memoires
+    nom: Rangement des mémoires de projets
+    actif: false
+    quand: tous les jours 04:00
+    type: ranger_memoires     # petit modèle (claude:haiku), sans outil : regroupe les doublons des memoire.md, retire le
+                              # périmé, garde tout ce qui est vrai. Fichier protégé (projets/jacquard/memoire.md) : jamais
+                              # réécrit, proposition memoire.propose.md + ligne au point du matin. Autres : copie gardée
+                              # (data/memoire-rangement/versions), écrit seulement si toutes les décisions restent.
+                              # Projets sensibles exclus. Réglages : jacquard.yaml › memoire_rangement.
+  - id: extraire-faits
+    nom: Faits des conversations du jour
+    actif: false
+    quand: tous les jours 04:15
+    type: extraire_faits       # conversations pas encore lues ou qui ont reçu des messages depuis (jamais selon la date
+    plafond: 15                # de mise à jour de l'index) ; 15 au plus par nuit, le reste la nuit suivante
+    # exclusions: { etats: [data/extraction-nuit/etat.json], sauf_messages_apres: '2026-01-01T00:00:00Z', fils: [chemin.jsonl] }
+    projet: jacquard
+    role: resume
+    consigne: |
+      Applique la skill « extraire-faits-conversation » aux conversations listées plus bas (et à elles seules) : lis les
+      messages de l’utilisateur, garde TOUS les faits sur lui, pro et perso (pro, décisions, projets, compétences,
+      contacts, préférences, vie perso et quotidien, relations, argent et bourse, santé, personnalité et
+      valeurs en ses propres mots cités, journal de vie), chacun daté et avec sa source chemin#Ln, sans interprétation.
+      JAMAIS de numéro de compte, IBAN, numéro de carte, identifiant, mot de passe ni code (masqués, jamais écrits).
+      NIVEAUX (règle de l’utilisateur : on garde TOUT, avec des niveaux de sécurité). Chaque fait reçoit un niveau :
+        N1 = pro, libre ; N2 = perso ; N3 = privé : intimité, santé (la sienne ou celle d'autres personnes), politique,
+        montants précis, conflits familiaux, contenu de conversations privées. En cas de doute, le niveau le plus haut.
+        Argent et bourse = N2 visible, montant précis = N3 : le sujet ou la décision en N2 sans chiffre, le montant exact
+        dans un fait N3 à part (dans _prive) ; jamais de somme en euros ou autre devise dans un fichier N1/N2.
+      Rien n'est jamais jeté parce que c'est privé. Les faits N1/N2 vont dans le journal et les propositions indiqués plus
+      bas, chaque ligne préfixée [N1 libre] ou [N2 perso]. Les faits N3 vont UNIQUEMENT dans Suivi/_prive/, par l'outil
+      ranger_fait_prive (un appel par fait, une phrase avec sa source) : jamais d'Edit ni de Write dans _prive. Un fait N3 n'est jamais recopié, résumé, paraphrasé ni cité dans un
+      fichier N1/N2, ni dans ta ligne finale, ni dans un message : on dit seulement « N faits privés rangés dans _prive ».
+      Écris les PROPOSITIONS dans les fichiers indiqués plus bas (rien n'est appliqué au profil). Ignore les essais, bancs
+      de test et messages automatiques. Rien à retenir : n'écris rien.
+      Termine par une ligne : conversations lues, faits N1/N2 proposés, « N faits privés rangés dans _prive ».
+  - id: rappel-exports
+    nom: Rappel des exports de conversations
+    actif: false
+    quand: le 1 10:00
+    type: rappel_exports       # ChatGPT, Claude.ai, Gemini, Discord : à exporter à la main, déposer dans Brut/_depot
+
+  - id: importer-depot
+    nom: Importer les exports de conversations déposés
+    actif: true
+    quand: tous les jours 03:30
+    type: importer_depot      # aucun modèle appelé : le serveur importe ce qui est dans Brut/_depot (exports ChatGPT, Claude, Takeout, Discord…),
+                              # puis le déplace vers Brut/_depot/_traites/AAAA-MM-JJ/ (jamais effacé). Voir docs/archives-conversations.md.

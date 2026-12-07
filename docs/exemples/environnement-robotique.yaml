@@ -1,0 +1,31 @@
+# Exemple de fiche d'environnement pour un projet de robotique (à copier en environnement.yaml à la racine du projet,
+# ex. Projets/hamanoide/). Jacquard la LIT (jamais ne l'écrit) : choix de l'exécutant (Windows ou Ubuntu du même PC)
+# et résumé donné à l'agent au début de chaque fil.
+os: ubuntu                 # windows | ubuntu | indifferent  (ici : exigé, ROS 2 ne tourne que sous Ubuntu)
+os_prefere: ubuntu         # si os: indifferent, celui à essayer d'abord
+ros:
+  distribution: jazzy
+  ubuntu: '24.04'
+toolchain:
+  python: '3.12'
+  cmake: '>=3.28'
+  colcon: latest
+  cuda: '12.4'             # entraînement / simulation sur la carte graphique
+capacites: [ros2, gpu]     # exigées de l'exécutant (config/executeurs.yaml)
+installer:
+  ubuntu:
+    - sudo apt-get install -y ros-jazzy-desktop python3-colcon-common-extensions
+    - rosdep install --from-paths src --ignore-src -y
+  windows:
+    - pip install -r requirements-sim.txt          # la partie simulation MuJoCo marche aussi sous Windows
+compiler:
+  ubuntu: source /opt/ros/jazzy/setup.bash && colcon build --symlink-install
+tester:
+  ubuntu: source install/setup.bash && colcon test && colcon test-result --verbose
+  windows: python -m pytest sim/tests
+lancer:
+  ubuntu: source install/setup.bash && ros2 launch hamanoide bringup.launch.py
+variables:
+  ROS_DOMAIN_ID: '7'
+  RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
+notes: Le code est partagé sur le NAS (Projets/hamanoide) ; compiler dans un dossier de build LOCAL à chaque système (pas de build/ partagé entre Windows et Ubuntu).

@@ -1,0 +1,75 @@
+# Atelier de fichiers et de médias (lots A à D du 30/11/2026) : conteneurs du NAS sans Internet, appelés par Jacquard.
+# Passerelle des médias : /volume1/docker/apps/atelier-medias (docker-compose.yml), réseau nas_bac, jeton ci-dessous
+# (fichier dans comptes/.jacquard, que le bac à sable des agents ne voit pas). Code : server/atelier-medias.mjs, server/mcp-atelier.mjs.
+# Atelier « documents » (lot A, convertir_document) : server/bureautique.mjs, conteneur atelier-documents (sa propre config).
+medias:
+  url: http://atelier-medias:8790
+  jeton: ~/.jacquard/atelier-jeton.txt
+  # Un appel attend au plus ce temps ; au-delà, le travail continue et ses fichiers sont rangés dans le projet à la fin.
+  attente_s: 540
+  entree_max_mo: 2048
+
+# CATALOGUE DES CAPACITÉS : une ligne par capacité, donnée à chaque agent dans son prompt (socle stable, en cache).
+# Le mode d'emploi détaillé reste à la demande : chercher_outil (paramètres, exemples) et la skill indiquée (méthode).
+# roles = rôles de la bibliothèque à qui cette capacité sert d'abord (bibliotheque › outils, lancer_fil role).
+capacites:
+  - quoi: "convertir des documents (Markdown, Typst, Word, PowerPoint, Excel, ODF, HTML, PDF) et faire un PDF ou un docx d'un texte"
+    outil: convertir_document
+    roles: [redacteur, documentaliste, analyste-donnees]
+    mots: [pdf, docx, word, pptx, excel, xlsx, odt, convertir, document, typst, markdown]
+  - quoi: "faire une présentation PowerPoint soignée (thème, mises en page dessinées, chiffres clés, figures, notes de l'oral), contrôlée diapo par diapo sur une planche"
+    outil: convertir_document
+    skill: presentation-soignee
+    roles: [designer, redacteur]
+    mots: [presentation, diapos, slides, powerpoint, pptx, oral, soutenance, keynote, deck, expose]
+  - quoi: "relire un fichier reçu (docx, doc, odt, xlsx, xls, ods, pptx, pdf) en format de travail (md, classeur, diapos.md)"
+    outil: convertir_document
+    roles: [redacteur, documentaliste, analyste-donnees, resumeur]
+    mots: [lire, relire, docx, xlsx, pptx, pdf, recu, piece jointe, markdown]
+  - quoi: "vérifier un fichier produit (image de la 1re page, recalcul des formules) : fait d'office par convertir_document"
+    outil: convertir_document
+    roles: [redacteur, analyste-donnees, relecteur]
+    mots: [verifier, apercu, formules, recalcul]
+  - quoi: "Google Doc, Sheet ou Slides depuis un fichier du projet, ou export d'un fichier Google en docx, xlsx, pptx, pdf (proposition, puis clic de l’utilisateur)"
+    outil: proposer_google (drive_importer, drive_exporter)
+    roles: [redacteur, documentaliste]
+    mots: [google, drive, docs, sheets, slides, importer, exporter]
+  - quoi: "montrer un fichier à l’utilisateur (tableau à onglets, page, diapos, PDF, image, vidéo)"
+    outil: afficher_fichier
+    roles: [redacteur, designer, analyste-donnees, documentaliste]
+    mots: [montrer, afficher, apercu, voir]
+  - quoi: "éditer des PDF existants : fusionner, découper, extraire ou supprimer des pages, compresser, pivoter, filigrane, numéroter, OCR d'un scan, PDF ↔ images"
+    outil: pdf_operation
+    skill: atelier-pdf-diagrammes
+    roles: [redacteur, documentaliste, assistant-mails]
+    mots: [pdf, fusionner, decouper, ocr, scan, compresser, pages, filigrane]
+  - quoi: "faire des schémas et diagrammes (architecture, organigramme, Gantt, séquence, états) en Mermaid, D2, Graphviz ou PlantUML"
+    outil: diagramme
+    skill: atelier-pdf-diagrammes
+    roles: [architecte, analyste-donnees, redacteur, designer, documentaliste]
+    mots: [schema, diagramme, mermaid, architecture, organigramme, gantt, graphe, d2, plantuml]
+  - quoi: "monter des vidéos : couper, assembler, convertir (mp4, gif, webm), compresser, enlever les silences, accélérer, texte, musique, vignette"
+    outil: video_monter
+    skill: atelier-video
+    roles: [designer]
+    mots: [video, montage, couper, assembler, gif, mp4, silences, ffmpeg]
+  - quoi: "sous-titrer ou transcrire une vidéo ou un audio (srt, vtt, texte ; sous-titres gravés)"
+    outil: sous_titrer
+    skill: atelier-video
+    roles: [designer, resumeur, redacteur]
+    mots: [sous-titres, sous-titrer, transcrire, transcription, whisper, srt, audio]
+  - quoi: "traiter des images : retirer le fond, redimensionner, recadrer, convertir, compresser, filigrane, mosaïque (créer une image neuve : generer_image)"
+    outil: image_traiter
+    skill: atelier-images
+    roles: [designer]
+    mots: [image, photo, fond, detourer, redimensionner, recadrer, webp, png, jpg, logo]
+  - quoi: "faire du motion design : titre animé, courte animation React (Remotion), animation explicative scientifique (Manim)"
+    outil: animation_rendre
+    skill: motion-design
+    roles: [designer]
+    mots: [animation, motion, titre anime, remotion, manim, intro, generique]
+  - quoi: "faire de la 3D et de la CAO : pièces par le code (build123d, CadQuery, OpenSCAD → STL, STEP), scène Blender, rendu d'aperçu"
+    outil: modele_3d
+    skill: blender-3d
+    roles: [designer, architecte]
+    mots: [3d, cao, stl, step, blender, piece, impression 3d, modele, rendu, openscad]

@@ -1,0 +1,22 @@
+# Bourse de Jacquard (v2, 29/11) : tout est gratuit, aucune clé payante, aucun ordre réel n'est jamais passé.
+# Portefeuille : Ghostfolio (open source, auto-hébergé sur le NAS, /volume1/docker/apps/ghostfolio).
+#   url          : adresse vue depuis le conteneur Jacquard (réseau Docker nas_default)
+#   url_publique : adresse que l’utilisateur ouvre (Tailscale seulement)
+#   jeton        : fichier qui garde le jeton de connexion Ghostfolio (droits 600, jamais dans le dépôt ni dans la base)
+# Vide « url » pour revenir au carnet local seul.
+ghostfolio:
+  url: http://ghostfolio:3333
+  url_publique: http://100.64.0.10:3333
+  jeton: ~/.jacquard/ghostfolio-jeton.txt
+
+# Mises à jour automatiques (rien à cliquer) : cours des titres suivis et détenus, radar IPO et places de marché.
+actualisation:
+  cotations_minutes: 15     # cours « en direct » (Yahoo Finance, différé de quelques minutes)
+  radar_heures: 6           # calendrier IPO de Nasdaq
+  places_jours: 365         # « nouvelle place » = créée dans la liste ISO 10383 depuis moins de N jours (relue chaque semaine)
+
+# Conseils IA de la semaine : une tâche dans le projet Bourse, à partir des poids (%), convictions et radar. Jamais de montant.
+conseils_hebdo:
+  actif: true
+  jour: dimanche
+  heure: '18:00'

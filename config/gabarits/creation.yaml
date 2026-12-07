@@ -1,0 +1,7 @@
+# Gabarit « création » : images et visuels (Atelier), rendus gardés dans le projet.
+gabarit: creation
+description: Création d'images et de visuels.
+niveau_max: edition
+reseau: lecture
+protege_en_plus: ['/donnees/favoris(/|$)']
+budget: { usd_par_tour: 5 }

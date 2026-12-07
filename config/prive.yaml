@@ -1,0 +1,77 @@
+# Sujets privés (N3) : règle de l’utilisateur du 2026-11-26 (« TOUT TOUT GARDER », avec des niveaux de sécurité).
+# Sert à la recherche dans les conversations (outil chercher_conversations) : un extrait (ou un titre) qui touche un de
+# ces sujets est masqué pour les agents, sauf pour les routines « suivi » et « extraire-faits » (option tout_voir).
+# Relu à chaud. Hors noyau : l’utilisateur (ou un agent avec son accord) peut compléter la liste.
+#   mots   : début de mot, sans tenir compte des accents ni de la casse (« medecin » attrape « médecins »)
+#   motifs : expressions régulières (sans casse), sur le texte tel quel
+masque: '[extrait privé masqué]'
+masque_titre: '[titre privé masqué]'
+mots:
+  # santé (la sienne ou celle d'autres personnes)
+  - santé
+  - malade
+  - maladie
+  - médecin
+  - docteur
+  - hôpital
+  - hospitalis
+  - urgences
+  - médicament
+  - ordonnance
+  - symptôme
+  - diagnostic
+  - psychologue
+  - psychiatr
+  - thérapeute
+  - thérapie
+  - dépression
+  - déprim
+  - anxiété
+  - burn-out
+  - burnout
+  - enceinte
+  - grossesse
+  - cancer
+  - opération chirurgicale
+  - chirurgie
+  # intimité
+  - intime
+  - intimité
+  - sexe
+  - sexuel
+  - copine
+  - copain
+  - petite amie
+  - petit ami
+  - rupture
+  - tinder
+  # politique (pas le mot seul : en robot learning, une « politique » est une policy)
+  - opinion politique
+  - homme politique
+  - femme politique
+  - vie politique
+  - politicien
+  - élection
+  - voter
+  - vote pour
+  - parti politique
+  - manifestation
+  # montants précis, argent personnel
+  - salaire
+  - solde
+  - impôt
+  - dette
+  - héritage
+  - prêt immobilier
+  - prêt étudiant
+  - découvert
+  # famille, conflits
+  - dispute
+  - conflit familial
+  - divorce
+  - engueul
+  - avocat
+  - procès
+motifs:
+  - '\d[\d  .,]*\s?(€|k€|euros?\b|eur\b|\$)'   # montant chiffré
+  - '(€|\$)\s?\d'

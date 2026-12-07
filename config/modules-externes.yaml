@@ -1,0 +1,22 @@
+# Modules externes : applications à côté de Jacquard, affichées dans le menu « Plus » et ouvertes en plein cadre.
+# Une entrée par module :
+#   id          minuscules, chiffres, tirets ; unique
+#   nom         libellé dans le menu
+#   icone       nom d'icône de Jacquard (ex. trend, monitor, chart, server ; monitor par défaut)
+#   url         http(s) seulement, sans identifiant dedans
+#   description une ligne
+#   groupe      travail | echanges | perso | pro  (perso par défaut)
+#   masque_menu true = pas dans « Plus » (l'entrée sert ailleurs, ex. Wealthfolio dans Bourse › Portefeuille)
+#   url_apart   facultatif : adresse de « ouvrir à part » si l'url est un relais habillé pour le cadre de Jacquard
+# Jacquard peut ajouter une entrée lui-même (« Ajouter un module… » dans le menu Plus) après avoir lancé le conteneur
+# (docker_nas, conteneur jacquard-lab-*, ports 18000-18999). Relu à chaque ouverture du menu, sans redémarrage.
+
+- id: wealthfolio
+  nom: "Bourse (Wealthfolio)"
+  icone: trend
+  url: "https://nas.exemple.ts.net:8446"
+  description: "Portefeuille, affiché dans Bourse › Portefeuille"
+  groupe: perso
+  masque_menu: true
+  # :8446 = relais habillé pour Jacquard (sans barre latérale, deploy/nas/wealthfolio-cadre) ; à part = Wealthfolio d'origine
+  url_apart: "http://100.64.0.10:8088"

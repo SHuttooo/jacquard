@@ -1,0 +1,172 @@
+/* Lot 4 (29/11/2026) : restauration, diff commentable, plan commentable, questions à côté, sous-fils (web/tours.js). */
+
+/* Point de restauration : à gauche de la bulle de l’utilisateur, visible au survol (comme le menu ⋯). */
+.m-user-wrap > .l4-rest { position: absolute; left: -30px; bottom: 6px; width: 24px; height: 24px; border-radius: 6px; border: 0; background: none; color: var(--o-muted); font-size: 15px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .15s; display: inline-flex; align-items: center; justify-content: center; }
+.m-user-wrap:hover > .l4-rest, .m-user-wrap > .l4-rest:focus-visible { opacity: 1; }
+.m-user-wrap > .l4-rest:hover { background: var(--o-surface-2); color: var(--o-text); }
+@media (hover: none) { .m-user-wrap > .l4-rest { opacity: .55; } }
+.l4-mode-tag { margin-top: 4px; font-size: var(--o-fs-xs); color: var(--o-muted); border: 1px solid var(--o-line-2); border-radius: 999px; padding: 1px 8px; }
+
+/* « N fichiers modifiés · voir les changements » sous une réponse. */
+.l4-modifs { display: inline-flex; align-items: center; gap: 7px; margin: 8px 0 2px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--o-line-2); background: var(--o-surface); color: var(--o-text-2); font-size: var(--o-fs-sm); cursor: pointer; }
+.l4-modifs i svg { width: 14px; height: 14px; }
+.l4-modifs .l4-voir { color: var(--o-accent); }
+.l4-modifs:hover { border-color: var(--o-accent-line); color: var(--o-text); }
+
+/* Fenêtre des changements (diff par fichier). */
+.dialog.l4-diff { width: min(1100px, calc(100vw - 32px)); max-height: calc(100vh - 12vh - 24px); display: flex; flex-direction: column; overflow: hidden; }
+#modal:has(.l4-diff) { padding-top: 6vh; }
+.l4-diff-h { display: flex; align-items: center; gap: 10px; padding: 12px 14px 10px; border-bottom: 1px solid var(--o-line); }
+.l4-diff-h .muted { font-size: var(--o-fs-sm); }
+.l4-diff-b { overflow: auto; flex: 1; min-height: 0; padding: 6px 0 8px; }
+.l4-diff-f { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--o-line); flex-wrap: wrap; }
+.l4-f { margin: 6px 12px; border: 1px solid var(--o-line-2); border-radius: 10px; overflow: hidden; background: var(--o-bg); }
+.l4-f > summary { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; background: var(--o-surface); font-size: var(--o-fs-sm); list-style: none; }
+.l4-f > summary::-webkit-details-marker { display: none; }
+.l4-f-nom { font-family: var(--o-f-mono); color: var(--o-text); overflow-wrap: anywhere; }
+.l4-pm { font-family: var(--o-f-mono); }
+.l4-pm .aj { color: var(--o-ok); } .l4-pm .re { color: var(--o-bad); }
+.l4-f-etat { margin-left: auto; font-size: var(--o-fs-xs); }
+.l4-f-note { padding: 8px 12px; margin: 0; font-size: var(--o-fs-sm); }
+.l4-t { width: 100%; border-collapse: collapse; font-family: var(--o-f-mono); font-size: 12px; line-height: 1.55; }
+.l4-t td { padding: 0 6px; vertical-align: top; }
+.l4-t .l4-na, .l4-t .l4-nb { width: 1%; min-width: 34px; text-align: right; color: var(--o-muted); user-select: none; }
+.l4-t .l4-sg { width: 1%; user-select: none; color: var(--o-muted); }
+.l4-t .l4-code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--o-text-2); }
+.l4-l { cursor: pointer; }
+.l4-l:hover td { background: var(--o-surface-2); }
+.l4-l.aj td { background: rgba(121,224,181,.09); } .l4-l.aj .l4-sg, .l4-l.aj .l4-code { color: var(--o-ok); }
+.l4-l.re td { background: rgba(255,123,138,.09); } .l4-l.re .l4-sg, .l4-l.re .l4-code { color: var(--o-bad); }
+.l4-l.aj:hover td, .l4-l.re:hover td { filter: brightness(1.25); }
+.l4-l.commentee .l4-nb, .l4-l.commentee .l4-na { color: var(--o-accent); font-weight: 600; }
+.l4-l.commentee .l4-sg::after { content: '●'; color: var(--o-accent); margin-left: 2px; }
+.l4-sep td { text-align: center; color: var(--o-muted); background: var(--o-surface); }
+.l4-cbox td { padding: 6px 10px 8px 80px; background: var(--o-surface); }
+.l4-cbox-i { display: flex; flex-direction: column; gap: 6px; font-family: var(--o-f-body); }
+.l4-cbox textarea, .l4-boite textarea { width: 100%; box-sizing: border-box; resize: vertical; background: var(--o-bg); color: var(--o-text); border: 1px solid var(--o-line-2); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: var(--o-fs-md); }
+.l4-cbox textarea:focus, .l4-boite textarea:focus { outline: none; border-color: var(--o-accent-line); }
+.l4-cbox-b { display: flex; justify-content: flex-end; gap: 6px; }
+.l4-comms { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.l4-chip { font-family: var(--o-f-mono); font-size: var(--o-fs-xs); background: var(--o-accent-soft); color: var(--o-text); border-radius: 999px; padding: 2px 4px 2px 9px; display: inline-flex; align-items: center; gap: 2px; }
+.l4-chip .x { border: 0; background: none; color: var(--o-muted); cursor: pointer; font-size: 14px; padding: 0 4px; }
+.l4-chip .x:hover { color: var(--o-text); }
+
+/* Petites fenêtres (commenter une étape, revenir avant un message). */
+.l4-boite .l4-sous { color: var(--o-text-2); font-size: var(--o-fs-sm); margin-bottom: 8px; }
+.l4-boite .dialog-f .grow { flex: 1; }
+.l4-case { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; }
+.l4-rliste { margin: 4px 0 6px; padding-left: 20px; font-size: var(--o-fs-sm); max-height: 200px; overflow: auto; }
+.l4-rliste code { font-family: var(--o-f-mono); font-size: 12px; }
+
+/* Plan commentable. */
+.l4-plan { margin: 8px 0 4px; border: 1px solid var(--o-line-2); border-radius: 12px; background: var(--o-surface); overflow: hidden; }
+.l4-plan-h { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--o-line); }
+.l4-plan-h i svg { width: 15px; height: 15px; }
+.l4-plan-h .muted { font-size: var(--o-fs-sm); margin-left: 4px; }
+.l4-etapes { list-style: none; margin: 0; padding: 4px 0; }
+.l4-etape { display: grid; grid-template-columns: 28px 1fr auto; gap: 8px; align-items: start; padding: 8px 14px; border-bottom: 1px solid var(--o-line); }
+.l4-etape:last-child { border-bottom: 0; }
+.l4-etape.commentee { background: var(--o-accent-soft); }
+.l4-num { width: 22px; height: 22px; border-radius: 50%; background: var(--o-surface-2); color: var(--o-text-2); font-size: var(--o-fs-xs); display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+.l4-et-t { min-width: 0; }
+.l4-et-t > p:first-child { margin-top: 0; } .l4-et-t > p:last-child { margin-bottom: 0; }
+.l4-et-b { opacity: .75; }
+.l4-etape:hover .l4-et-b { opacity: 1; }
+.l4-comm { margin-top: 6px; font-size: var(--o-fs-sm); color: var(--o-text); border-left: 2px solid var(--o-accent); padding-left: 8px; }
+.l4-plan-f { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--o-line); background: var(--o-bg-2); }
+.l4-plan-f .muted { font-size: var(--o-fs-sm); }
+.l4-plan-f .grow { flex: 1; }
+
+/* Panneau « À côté » (/side). */
+#l4-cote { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); z-index: 35; background: var(--o-bg-2); border-left: 1px solid var(--o-line-2); box-shadow: -18px 0 40px rgba(0,0,0,.35); display: flex; flex-direction: column; transform: translateX(105%); transition: transform .18s ease; visibility: hidden; }
+#l4-cote.ouvert { transform: none; visibility: visible; }
+.l4-cote-h { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 16px; border-bottom: 1px solid var(--o-line); }
+.l4-cote-h .muted { font-size: var(--o-fs-xs); }
+.l4-cote-liste select { margin: 8px 12px 0; width: calc(100% - 24px); background: var(--o-surface); color: var(--o-text); border: 1px solid var(--o-line-2); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: var(--o-fs-sm); }
+.l4-cote-b { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.l4-cote-vide { font-size: var(--o-fs-sm); }
+.l4-cq { align-self: flex-end; max-width: 90%; background: var(--o-surface); border: 1px solid var(--o-line); border-radius: 10px; padding: 7px 11px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--o-fs-md); }
+.l4-cr { font-size: var(--o-fs-md); }
+.l4-cr .m-body { overflow-wrap: anywhere; }
+.l4-cr .btn { margin-top: 4px; }
+.l4-cote-f { display: flex; gap: 8px; align-items: flex-end; padding: 10px 12px 12px; border-top: 1px solid var(--o-line); }
+.l4-cote-f textarea { flex: 1; resize: none; background: var(--o-surface); color: var(--o-text); border: 1px solid var(--o-line-2); border-radius: 10px; padding: 8px 10px; font: inherit; font-size: var(--o-fs-md); min-height: 40px; max-height: 160px; }
+.l4-cote-f textarea:focus { outline: none; border-color: var(--o-accent-line); }
+.l4-cote-chip span { white-space: nowrap; }
+/* Téléphone : la barre de saisie est déjà pleine ; Question et Plan restent sur ordinateur (et /side partout). */
+@media (max-width: 760px) { .l4-cote-chip { display: none; } #mode [data-mode="question"]:not(.on), #mode [data-mode="plan"]:not(.on) { display: none; } }
+
+/* Sous-fils de ce fil (onglet « En dessous »). */
+.l4-sf { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 6px; }
+.l4-sf-l { display: flex; flex-direction: column; gap: 2px; text-align: left; width: 100%; padding: 7px 9px 7px calc(9px + var(--niv, 0) * 12px); border: 1px solid var(--o-line); border-radius: 8px; background: var(--o-surface); color: var(--o-text); font: inherit; }
+button.l4-sf-l { cursor: pointer; }
+button.l4-sf-l:hover { border-color: var(--o-line-2); background: var(--o-surface-2); }
+.l4-sf-1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.l4-sf-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--o-fs-sm); }
+.l4-sf-2 { display: flex; flex-direction: column; font-size: var(--o-fs-xs); color: var(--o-muted); }
+.l4-sf-d { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.l4-sf-l.e-en_cours { border-color: var(--o-accent-line); }
+.l4-sf-l.e-attend { border-color: var(--o-attn-line); }
+.l4-sf-l.e-echec { border-color: var(--o-bad-line); }
+.l4-sf-liens { font-size: var(--o-fs-xs); color: var(--o-muted); margin-bottom: 8px; }
+.l4-sf-liens .lien-btn { background: none; border: 0; color: var(--o-accent); cursor: pointer; padding: 0; font: inherit; }
+
+/* ---------- Idées T3 Code (30/11) : modifs du fil, repère de bascule, remontée des demandes (web/modifs-fil.js) ---------- */
+.modifs-btn { width: auto; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; font-size: var(--o-fs-sm); }
+.modifs-btn .mf-pm { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
+.modifs-btn .aj, .mf-tot .aj, .mf-dlg .l4-pm .aj { color: var(--o-ok); }
+.modifs-btn .re, .mf-tot .re, .mf-dlg .l4-pm .re { color: var(--o-bad); }
+.mf-tot { font-variant-numeric: tabular-nums; font-size: var(--o-fs-sm); }
+.mf-note { padding: 6px 16px; margin: 0; }
+.mf-commits { margin: 10px 14px; font-size: var(--o-fs-sm); }
+.mf-commits ul { margin: 6px 0 0; padding-left: 18px; }
+.mf-f-bas { align-items: flex-end; }
+.mf-msg { display: flex; flex-direction: column; gap: 4px; flex: 1 1 320px; font-size: var(--o-fs-sm); }
+.mf-msg textarea, .mf-pr textarea, .mf-pr input { width: 100%; font: inherit; padding: 6px 8px; border: 1px solid var(--o-line-2); border-radius: 8px; background: var(--o-bg); color: inherit; }
+.mf-pr { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; flex: 1 1 100%; padding-top: 8px; border-top: 1px dashed var(--o-line); }
+.mf-pr label { display: flex; flex-direction: column; gap: 3px; flex: 1 1 260px; font-size: var(--o-fs-sm); }
+.mf-pr-note { flex: 1 1 100%; font-size: var(--o-fs-sm); }
+.m-ev.mf-bascule b { font-weight: 600; letter-spacing: .01em; }
+.mf-remontees { margin: 10px 0 6px; padding: 10px 12px; border: 1px solid var(--o-line-2); border-left: 3px solid var(--o-warn, #c98a00); border-radius: 10px; background: var(--o-surface); }
+.mf-rem-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; font-size: var(--o-fs-sm); }
+.mf-rem { margin-top: 8px; }
+.mf-rem-o { font-size: var(--o-fs-sm); margin-bottom: 4px; }
+.mf-rem .aq { margin: 0; }
+/* Demandes d'accord de ce fil, en bas de la conversation (01/12) : même carte que « T'attend », accent plus doux. */
+.dq-fil { border-left-color: var(--o-accent, var(--accent)); }
+.dq-fil .dq { margin: 8px 0 0; }
+.aq-pr { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.aq-pr-corps { max-height: 160px; overflow: auto; }
+
+/* Plan du fil (web/plan-fil.js), comme Claude (01/12) : une carte dans le fil, en bas ; cercle coché + texte barré (fait),
+   cercle qui tourne (en cours), cercle pointillé (à faire) ; « Afficher N de plus ». */
+.plan-fil { margin: 6px 0 12px; padding: 10px 14px 8px; border: 1px solid var(--o-line-2); border-radius: 12px; background: var(--o-surface); }
+.pf-l { margin: 0; padding: 0; list-style: none; font-size: var(--o-fs-sm, 14px); }
+.pf-i { display: flex; gap: 10px; padding: 5px 0; align-items: flex-start; line-height: 1.4; }
+.pf-c { flex: none; width: 15px; height: 15px; margin-top: 2px; border-radius: 50%; box-sizing: border-box; }
+.pf-a_faire .pf-c { border: 1.5px dashed var(--o-muted); }
+.pf-en_cours .pf-c { border: 1.5px solid var(--o-line-2); border-top-color: var(--o-text); animation: pf-tourne 1s linear infinite; }
+.pf-fait .pf-c { background: var(--o-muted) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2 7 10.6l4.6-5' fill='none' stroke='%23111' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 11px no-repeat; }
+@keyframes pf-tourne { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pf-en_cours .pf-c { animation: none; border-color: var(--o-text); border-right-color: transparent; } }
+.pf-fait { color: var(--o-muted); }
+.pf-fait .pf-t { text-decoration: line-through; }
+.pf-resume .pf-t { text-decoration: none; }
+.pf-en_cours { color: var(--o-text); }
+.pf-a_faire { color: var(--o-text-2, var(--o-text)); }
+.pf-plus { margin: 2px 0 0 25px; padding: 4px 0; border: 0; background: none; color: var(--o-muted); font: inherit; font-size: var(--o-fs-sm, 14px); cursor: pointer; }
+.pf-plus:hover { color: var(--o-text); }
+.pf-i .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.dq-fil [data-goto-thread] { display: none; }
+
+/* Aperçu du plan au survol d'un fil (web/plan-survol.js, 01/12), comme Claude : carte flottante, même dessin que le plan. */
+.plan-survol { position: fixed; z-index: 900; width: min(380px, calc(100vw - 16px)); max-height: min(420px, calc(100vh - 16px)); overflow: auto;
+  padding: 8px 14px 6px; border: 1px solid var(--o-line-2); border-radius: 12px; background: var(--o-surface, var(--o-bg));
+  box-shadow: 0 8px 28px rgb(0 0 0 / .28); pointer-events: auto; animation: ps-entre .12s ease-out; }
+.plan-survol[hidden] { display: none; }
+.plan-survol .plan-fil { margin: 0; padding: 0; border: 0; background: none; }
+.ps-h { display: flex; gap: 8px; align-items: baseline; padding: 2px 0 6px; margin-bottom: 4px; border-bottom: 1px solid var(--o-line-2); font-size: var(--o-fs-sm, 14px); }
+.ps-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--o-text); }
+.ps-n { color: var(--o-muted); font-variant-numeric: tabular-nums; }
+@keyframes ps-entre { from { opacity: 0; transform: translateY(2px); } }
+@media (prefers-reduced-motion: reduce) { .plan-survol { animation: none; } }

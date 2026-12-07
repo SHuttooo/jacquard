@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fiches</title>
+<!-- Gabarit Jacquard « fiches de révision » (modeles/pages/fiches.page.html) : copie ce fichier et remplace SEULEMENT le bloc
+     JSON « donnees ». Chaque fiche : recto (question, notion), verso (réponse courte), source. -->
+<script type="application/json" id="donnees">
+{
+  "titre": "Fiches d'exemple",
+  "fiches": [
+    { "recto": "Fonction de transfert d'un moteur à courant continu (vitesse)", "verso": "H(p) = K / (1 + τp) : premier ordre, gain K, constante de temps τ.", "source": "exemple" },
+    { "recto": "Rôle d'un correcteur intégral", "verso": "Annuler l'erreur statique, au prix d'un dépassement et d'une réponse plus lente.", "source": "exemple" }
+  ]
+}
+</script>
+<style>
+:root { --fond: #f5f6f8; --surface: #fff; --texte: #1d2129; --discret: #5b6472; --trait: #dfe3ea; --accent: #1f4e79; --bon: #1f7a4a; --faux: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --fond: #12151b; --surface: #1a1f27; --texte: #e8ebf0; --discret: #9aa3b2; --trait: #2c3340; --accent: #7fa2ff; --bon: #6fd39b; --faux: #ff8f86; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--fond); color: var(--texte); font: 16px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; padding: 20px max(16px, 4vw) 40px; }
+main { max-width: 640px; margin: 0 auto; display: grid; gap: 16px; }
+h1 { margin: 0; font-size: 1.5rem; }
+.etat { display: flex; gap: 14px; color: var(--discret); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.etat b { color: var(--texte); }
+.fiche { perspective: 1200px; min-height: 240px; cursor: pointer; }
+.int { position: relative; min-height: 240px; transition: transform .45s; transform-style: preserve-3d; }
+.fiche.tournee .int { transform: rotateY(180deg); }
+.face { position: absolute; inset: 0; display: grid; align-content: center; gap: 10px; padding: 24px; background: var(--surface); border: 1px solid var(--trait); border-radius: 14px; backface-visibility: hidden; text-align: center; }
+.face.verso { transform: rotateY(180deg); }
+.face .t { font-size: 1.25rem; font-weight: 600; }
+.face small { color: var(--discret); }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.actions button { font: inherit; border: 1px solid var(--trait); border-radius: 8px; padding: 8px 14px; background: var(--surface); color: inherit; cursor: pointer; }
+.actions button.sais { border-color: var(--bon); color: var(--bon); }
+.actions button.revoir { border-color: var(--faux); color: var(--faux); }
+.actions button:focus-visible, .fiche:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .int { transition: none; } }
+:root[data-jacquard-theme] { --fond: var(--j-fond); --surface: var(--j-surface); --texte: var(--j-texte); --discret: var(--j-discret); --trait: var(--j-trait); --accent: var(--j-accent); } /* thème de Jacquard (pont) */
+</style>
+</head>
+<body>
+<main>
+  <h1 id="titre"></h1>
+  <div class="etat"><span>Fiche <b id="pos"></b></span><span>Je sais <b id="nsais">0</b></span><span>À revoir <b id="nrevoir">0</b></span></div>
+  <div class="fiche" id="fiche" tabindex="0" role="button" aria-label="Retourner la fiche"><div class="int"><div class="face recto"><div class="t" id="recto"></div><small>Clique pour voir la réponse</small></div><div class="face verso"><div class="t" id="verso"></div><small id="source"></small></div></div></div>
+  <div class="actions"><button class="revoir" id="b-revoir">À revoir</button><button class="sais" id="b-sais">Je sais</button><button id="b-melanger">Mélanger</button><button id="b-rates">Revoir les ratées</button></div>
+</main>
+<script>
+const D = JSON.parse(document.getElementById('donnees').textContent);
+let paquet = D.fiches.map((_, i) => i), i = 0; const sais = new Set(), revoir = new Set();
+document.getElementById('titre').textContent = D.titre || 'Fiches';
+const f = document.getElementById('fiche');
+function montrer() {
+  if (!paquet.length) { paquet = D.fiches.map((_, k) => k); }
+  i = (i + paquet.length) % paquet.length;
+  const x = D.fiches[paquet[i]];
+  f.classList.remove('tournee');
+  document.getElementById('recto').textContent = x.recto;
+  document.getElementById('verso').textContent = x.verso;
+  document.getElementById('source').textContent = x.source ? `Source : ${x.source}` : '';
+  document.getElementById('pos').textContent = `${i + 1} / ${paquet.length}`;
+  document.getElementById('nsais').textContent = sais.size; document.getElementById('nrevoir').textContent = revoir.size;
+}
+f.onclick = () => f.classList.toggle('tournee');
+f.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f.classList.toggle('tournee'); } };
+document.getElementById('b-sais').onclick = () => { sais.add(paquet[i]); revoir.delete(paquet[i]); i++; montrer(); };
+document.getElementById('b-revoir').onclick = () => { revoir.add(paquet[i]); sais.delete(paquet[i]); i++; montrer(); };
+document.getElementById('b-melanger').onclick = () => { for (let k = paquet.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [paquet[k], paquet[j]] = [paquet[j], paquet[k]]; } i = 0; montrer(); };
+document.getElementById('b-rates').onclick = () => { if (revoir.size) { paquet = [...revoir]; i = 0; montrer(); } };
+montrer();
+</script>
+</body>
+</html>

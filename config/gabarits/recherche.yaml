@@ -1,0 +1,7 @@
+# Gabarit « recherche » : lire, chercher, rédiger une synthèse.
+gabarit: recherche
+description: Recherche et synthèse, sans exécution.
+niveau_max: edition
+reseau: lecture
+outils_retires: [Bash, PowerShell]
+budget: { usd_par_tour: 5 }

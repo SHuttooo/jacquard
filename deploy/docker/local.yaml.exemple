@@ -1,0 +1,28 @@
+# Copied to config/local.yaml by scripts/installer.sh (never committed). Overrides config/jacquard.yaml.
+# Paths as seen INSIDE the container: /app = code, /app/data = state, /mnt/donnees = DOSSIER_DONNEES from deploy/docker/.env.
+jacquard:
+  langue: en                    # interface and agent replies: en | fr
+  moteur_principal: auto        # engine used first: auto | claude | codex | antigravity | mistral | lmstudio | ollama (Settings › General)
+  hote: 0.0.0.0                 # inside the container; Docker only publishes the port on 127.0.0.1
+  hotes_autorises:
+    - 127.0.0.1:7777
+    - localhost:7777
+    # - my-server.my-tailnet.ts.net:8444     # Tailscale address, if you use it (docs/installation.md)
+
+  # Your folders, given to agents. droit: lecture (read) | ecriture (write) | sur_accord (names visible, reading a file needs your approval).
+  # Never any deletion or overwrite: a copy is kept before every change.
+  racines:
+    - { nom: Documents, chemin: /mnt/donnees, droit: lecture }
+    # - { nom: Projects, chemin: /mnt/donnees/Projects, droit: ecriture }
+    # - { nom: Paperwork, chemin: /mnt/donnees/Paperwork, droit: sur_accord }
+
+  # "Who I am": a few lines about you, given to agents (except in an incognito thread).
+  profil:
+    - /app/data/suivi/profil.md
+
+# Local models on a PC of your network (LM Studio, Ollama). Leave commented out if you have none.
+# fournisseurs:
+#   lmstudio: { url: 'http://192.168.1.20:1234/v1' }
+#   ollama: { url: 'http://192.168.1.20:11434/v1' }
+fournisseurs:
+  antigravity: { actif: false }   # turned on by the installer if you pick it; see README › Honest limits

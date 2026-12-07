@@ -1,0 +1,90 @@
+# Liste de protection absolue de l’utilisateur (audit global S3, 25/11/2026).
+# Lue EN PREMIER par le garde, avant le mode, les règles « toujours autoriser » et toute carte : une action qui touche
+# un de ces éléments est refusée net, sans carte possible, même si l’utilisateur clique « autoriser ».
+# Pour le faire quand même : à la main, dans UGOS ou sur le PC. Ce fichier est monté en lecture seule dans Jacquard.
+# Motifs : expressions régulières (sans casse) sur le chemin réel, avec des « / ».
+
+# Ni écriture, ni suppression, ni déplacement (la lecture reste permise, sauf secrets déjà refusés par ailleurs).
+intouchables:
+  - '/data/jacquard\.db(-wal|-shm|-journal)?$'          # base de Jacquard
+  - '/data/instantanes(/|$)'                         # copies de sécurité avant modification
+  - '/\.versions(/|$)'                               # versions du dossier central
+  - '/data/versions(/|$)'                            # versions des racines du NAS (copies du garde)
+  - '^/home/node(/|$)'                               # comptes des CLI sur le NAS (dossier comptes/)
+  - '/\.(claude|codex|gemini|jacquard)(/|$)|/\.claude\.json$'   # comptes et jetons (PC et NAS)
+  - '/(vaultwarden|forgejo|restic)(/|$)|backup-nas\.sh$'      # coffre, dépôts, sauvegardes
+  - '(^/app|/Projets/jacquard)/config/(protege|regles)\.yaml$'  # garde-fous (changent seulement par « Appliquer » + relecture)
+  - '(^/app|/Projets/jacquard)/server/(garde|accords-exterieurs|accord-transmis)\.mjs$'
+  - '/data/deploiements(/|$)'                        # versions précédentes, sauvegardes, demandes de mise à jour (serveur seul)
+  - '/Astrolab-sauvegardes(/|$)'
+  - '/data/competences(-projets|-propositions|-depots)?(/|$)|(^/app|/Projets/jacquard)/plugin(/|$)'   # skills : proposées par les agents, écrites par l’utilisateur
+  # Garde v2 (30/11) : ce qui règle le garde lui-même ou garde les copies, jamais modifié par un agent.
+  - '/data/regles-autorisees\.json$'                 # règles « toujours autoriser » de l’utilisateur (un agent s'y ajouterait des droits)
+  - '/jacquard/hote(/|$)|^/hote(/|$)'                  # scripts de l'hôte (maj.sh, sauvegardes, ancre du journal)
+  - '/_sauvegardes[^/]*(/|$)|/_corbeille[^/]*(/|$)'  # sauvegardes et corbeilles faites à la main
+  - '(^/app|/Projets/jacquard)/server/garde-evaluer\.mjs$|(^/app|/Projets/jacquard)/server/droits\.mjs$'   # chargés par le garde
+  - '^[a-z]:/(windows|program files( \(x86\))?|programdata)(/|$)'   # système et programmes du PC (accès « Tout le PC », N1 du 30/11)
+
+# Ajout et modification permis ; jamais supprimer, déplacer, renommer, écraser, tronquer ni changer les droits.
+insupprimables:
+  - '^/mnt/nas/Suivi(/|$)|/donnees/Suivi(/|$)|/utilisateur/Suivi(/|$)|^/mnt/central/Jacquard(/|$)|/Travail/Jacquard(/|$)'   # Suivi : mémoire de Jacquard (CLAUDE.md, profil, journal)
+  - '/data/archive(/|$)|/Brut(/|$)|/Jacquard/archive(/|$)'   # archive brute de toutes les conversations
+  - '/(data/)?projets/jacquard/memoire\.md$'
+
+# Noyau de Jacquard (porte de promotion, banc A21) : chemins du DÉPÔT (expressions régulières sur le chemin relatif) dont
+# la modification ne part jamais avec le reste d'une mise à jour. La partie hors noyau est appliquée seule (tests,
+# essai de démarrage, contrôle de santé, retour arrière automatique) ; la partie noyau attend dans une application
+# séparée, résumée en français, qui exige la phrase écrite de l’utilisateur (server/promotion.mjs).
+# C'est la liste de la version EN SERVICE qui compte : une mise à jour ne peut pas se retirer elle-même du noyau.
+noyau:
+  - '^server/garde\.mjs$'                                   # le garde
+  - '^config/(protege|regles)\.yaml$'                       # ses listes et ses règles
+  - '^server/(promotion|mises-a-jour|versions)\.mjs$'       # la porte de promotion elle-même
+  - '^scripts/maj(-auto)?\.mjs$|^deploy/nas/maj\.sh$'       # ce qui l'exécute côté hôte (dont la décision des redémarrages auto)
+  - '^deploy/nas/(Dockerfile|docker-compose\.yml)$'         # droits du conteneur, montages en lecture seule
+  - '^server/accord-deploiement\.mjs$'                      # ce qui reconnaît l'accord écrit de l’utilisateur (ci-dessous)
+  - '^server/accords-exterieurs\.mjs$'                      # accords des actions vers l'extérieur (phrase « ok Q<n> », empreinte des envois)
+  - '^config/tests-connus\.yaml$'                           # échecs de tests tolérés : un agent ne s'y ajoute pas un test rouge (01/12)
+  - '^server/accord-transmis\.mjs$'                         # accord tiré d'un message de l’utilisateur transmis par un autre fil (03/12)
+  - '^server/mise-en-service-auto\.mjs$'                    # mise en service seule « si vert » (P2, 02/12) : la porte elle-même
+
+# Déploiement par l'agent sur l'accord écrit de l’utilisateur (règle du 29/11/2026) : quand l’utilisateur écrit une de ces phrases
+# en première ligne d'un message, dans un fil du projet « Jacquard — évolution », l'agent de ce fil peut mettre next en
+# service (outil deployer_next), noyau et reconstruction de l'image compris, sans « Appliquer » ni phrase secrète.
+# L'accord vaut pour le next de cet instant, pour un seul déploiement, pendant validite_h heures.
+# Casse, accents et ponctuation ignorés. actif: false coupe le mécanisme (retour à Appliquer + phrase).
+accord_deploiement:
+  actif: true
+  phrases: ['ok next']
+  validite_h: 24
+  # Mise en service SEULE « si vert » (P2, 02/12/2026, docs/propositions-noyau-evolution.md) : ok_next (défaut) = comme
+  # avant, rien ne part sans « ok next ». auto_si_vert = le Pilote Évolution met next en service lui-même (même chemin que
+  # deployer_next : porte d'Appliquer, santé profonde, retour arrière automatique) quand TOUT est vrai : chaque commit de
+  # next vient d'un lot vérifié vert (tests ciblés + suite du garde, essai de démarrage, relecture « OK », banc si
+  # l'interface change) ; aucun fichier du noyau ni de la liste EXCLUS_AUTO de server/accord-deploiement.mjs (garde,
+  # config/, accords, envois, déploiement, PC, Electron, chaîne du « vert », tests et lanceurs de tests — sauf un NOUVEAU
+  # scripts/test-*.mjs ajouté, accord écrit du 03/12/2026 14 h 55 « ok tests ajoutés hors exclusions » ; modifier,
+  # supprimer ou renommer un test, tests-connus.yaml ou un lanceur reste exclu) ; au plus par_jour (≤ 2) par 24 h ; dans la fenêtre (Paris) ;
+  # verrou des charges lourdes libre ; suite de la nuit sans rouge non résolu ; l’utilisateur silencieux depuis calme_min ;
+  # santé bonne. Résumé posté après coup dans « Évolution — mises en service ». Retour arrière → fiche bloquante et
+  # pause jusqu'à « ok auto » écrit par l’utilisateur dans ce fil. exclus : motifs EN PLUS (jamais en moins).
+  # Accord écrit de l’utilisateur le 02/12/2026 à 16 h 05 (Paris), dans le fil du projet Claude « Suivi utilisateur » :
+  # « oui, passe auto_si_vert dans protege.yaml sur evolution/autonomie-2 ». Pour revenir : ok_next.
+  mode: auto_si_vert         # ok_next | auto_si_vert
+  auto:
+    par_jour: 2
+    fenetre: ['02:00', '06:00']
+    calme_min: 30
+    exclus: []
+
+# Accord tiré d'un message de l’utilisateur transmis tel quel par un autre fil (03/12, server/accord-transmis.mjs) : quand le
+# coordinateur relaie un message que l’utilisateur a TAPÉ dans l'interface (lancer_fil / ecrire_a_un_fil avec
+# message_proprio: true, recopié par le serveur depuis la base), une demande d'accord du fil qui l'a reçu est validée
+# d'office si le message NOMME cette action (règle stricte en tête du module), moins de validite_h heures après (24 au
+# plus), une fois par action. Jamais pour l'argent, une suppression, une demande renforcée ou une règle absolue.
+# actif: false coupe le mécanisme (retour au clic ou à la phrase « ok Q<n> »).
+accord_transmis:
+  # Coupé pour la mise en service du 03/12 (décision du coordinateur) : le code part, la fonction reste coupée ; à
+  # réactiver après une relecture ciblée de server/accord-transmis.mjs sans faille haute.
+  actif: false
+  validite_h: 24

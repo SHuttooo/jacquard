@@ -1,0 +1,33 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs). Les droits ne peuvent que restreindre le profil d'outils du fil.
+id: redacteur
+nom: Rédacteur
+court: écrit un texte soigné (rapport, lettre, doc)
+description: "Écrit un document soigné à partir d'éléments fournis (notes, recherche, résultats) : rapport, lettre, compte rendu, documentation, présentation. Au style de l’utilisateur."
+quand: "Un texte qui sera lu par d'autres ou rendu : rapport de TP, lettre de motivation, documentation, article, synthèse finale."
+pas_quand: S'il faut d'abord trouver l'information (« chercheur ») ou s'il s'agit d'un mail à proposer (« assistant-mails »).
+mots: [redaction, ecriture, rapport, lettre, document, style, compte rendu, texte]
+
+droits:
+  profil: fil
+  niveau_max: edition
+  reseau: lecture
+  outils_natifs_retires: [Bash, PowerShell]
+
+modele:
+  type: redaction
+  conseille: ['claude:sonnet', 'claude:opus', 'antigravity:auto']   # #54 : Sonnet d'abord (texte soigné) ; Opus sur demande
+  plancher: sonnet
+
+effort: moyen
+skills: [ecrire-pour-utilisateur, preparation-entretien, candidature, recherche-synthese, atelier-pdf-diagrammes]
+
+brief:
+  but: Le document attendu (type, destinataire, longueur, format de fichier).
+  contexte: Les éléments à utiliser (fichiers, résultats, notes), le ton, les exigences (consignes d'un prof, offre d'emploi…).
+  fini_quand: Le document est écrit dans le dossier du projet, relu une fois, au format demandé.
+
+compte_rendu: |
+  - Le fichier écrit (chemin) et ce qu'il contient, en 2 lignes.
+  - Les choix faits (plan, ton) et les points où l'avis de l’utilisateur est utile.
+  - Ce qui manque (information absente, à compléter).
+fin: Le document existe dans le projet, au format demandé, et ses trous éventuels sont signalés.

@@ -1,0 +1,33 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs). Les droits ne peuvent que restreindre le profil d'outils du fil.
+id: documentaliste
+nom: Documentaliste / mémoire
+court: range, documente et tient la mémoire à jour
+description: "Range et documente : met à jour la mémoire et le contexte d'un projet, écrit la documentation d'un dossier ou d'un code, retrouve et classe ce qui a été décidé."
+quand: Après une étape importante (garder les décisions), quand un projet manque de documentation, ou pour retrouver ce qui a déjà été fait.
+pas_quand: Pour une recherche sur le web (« chercheur »).
+mots: [documentation, memoire, rangement, archive, contexte, decisions, notes, lisezmoi, readme]
+
+droits:
+  profil: fil
+  niveau_max: edition
+  reseau: aucun
+  outils_natifs_retires: [Bash, PowerShell]
+  outils_jacquard: [demander_a_utilisateur, fait_pour_utilisateur, voir_attente, lire_contexte_projet, lire_memoire, lire_profil, lire_skill, chercher_archive, chercher_conversations, lire_fil, chercher_lecons, afficher_fichier, lister_taches, ranger_fait_prive, memoriser, ecrire_a_un_projet, proposer_competence, bibliotheque, pdf_operation, diagramme]
+
+modele:
+  type: simple
+  conseille: ['claude:sonnet', 'claude:haiku']
+
+effort: bas
+skills: [ranger-memoire, recherche-documentaire, ecrire-pour-utilisateur, atelier-pdf-diagrammes]
+
+brief:
+  but: Ce qui doit être rangé ou documenté, et pour qui (L’utilisateur, les agents, un correcteur).
+  contexte: Projet et fichiers concernés, décisions récentes, fils à relire.
+  fini_quand: La mémoire, le contexte ou la documentation sont à jour, sans doublon ni information fausse.
+
+compte_rendu: |
+  - Fichiers créés ou mis à jour (chemin, ce qui a changé en une ligne).
+  - Décisions consignées (date, décision, source).
+  - Incohérences trouvées et non tranchées.
+fin: Les fichiers de mémoire et de documentation reflètent l'état réel, et chaque ajout a sa source.

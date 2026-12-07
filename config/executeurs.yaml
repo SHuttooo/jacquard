@@ -1,0 +1,54 @@
+# Exécutants interchangeables (axe A13) : OÙ une commande de projet tourne. Le serveur choisit le premier exécutant
+# actif, disponible, qui a TOUTES les capacités demandées, par priorité croissante ; s'il ne répond pas, il passe au
+# suivant (repli). Le modèle, lui, ne change pas : rôle → fournisseur reste dans fournisseurs.yaml / regles.yaml.
+#
+# Capacités : gpu, blender, docker, internet, donnees_sensibles (peut voir un projet sensible), isolation (conteneur
+# à part sans les connexions de l’utilisateur).
+# machines : sur quelles instances l'exécutant existe (profil config/machines/<nom>.yaml ; absent = partout).
+executeurs:
+  - id: nas-docker
+    nom: Bac à sable du NAS (conteneur à part, sans Internet ni connexions)
+    type: bac-a-sable
+    url_env: JACQUARD_BAC_URL          # adresse du bac à sable (docker-compose du NAS)
+    jeton_env: JACQUARD_BAC_JETON
+    priorite: 1
+    capacites: { gpu: false, blender: false, docker: false, internet: false, donnees_sensibles: false, isolation: true }
+
+  # Le PC de l’utilisateur, en DOUBLE DÉMARRAGE : deux exécutants pour la même machine physique, jamais actifs ensemble.
+  # L'appli du PC annonce son système (en-tête x-pc-os) à chaque passage : seul celui qui est démarré est « disponible ».
+  # Le projet dit le système voulu dans environnement.yaml (os exigé ou préféré).
+  - id: pc-windows
+    nom: PC de l’utilisateur sous Windows (appli Jacquard du PC, carte d'accord à chaque commande)
+    type: pc-agent                   # file pc_travaux : l'appli du PC vient chercher le travail autorisé
+    os: windows
+    machine_physique: pc-principal
+    dossier: C:/Users/Camille/Jacquard/pc   # dossier dédié de Jacquard (#59), créé au besoin par l'appli du PC
+    priorite: 2
+    carte: toujours
+    capacites: { gpu: true, cuda: true, blender: true, docker: false, ros2: false, internet: true, donnees_sensibles: false, isolation: false }
+
+  - id: pc-ubuntu
+    nom: PC de l’utilisateur sous Ubuntu (robotique, ROS 2 ; carte d'accord à chaque commande)
+    type: pc-agent
+    os: ubuntu
+    machine_physique: pc-principal
+    dossier: /home/proprio/Projets      # scripts/agent-pc.mjs : JACQUARD_PC_RACINE
+    priorite: 2
+    carte: toujours
+    capacites: { gpu: true, cuda: true, blender: true, docker: true, ros2: true, internet: true, donnees_sensibles: false, isolation: false }
+
+  - id: local
+    nom: Machine de l'instance (processus direct, sans conteneur)
+    type: local
+    priorite: 9
+    actif: false                     # jamais pour les agents par défaut : pas d'isolation (sert aux tests et à l'essai PC)
+    capacites: { gpu: false, blender: false, docker: false, internet: true, donnees_sensibles: false, isolation: false }
+
+  # Le cloud Claude ne sert pas aux COMMANDES (un essai = une VM qui démarre et du quota) : il reçoit des TÂCHES entières
+  # via les outils ou_travailler / confier_au_cloud / suivre_cloud (server/cloud-claude.mjs, config/cloud.yaml).
+  - id: cloud-claude
+    nom: Session Claude Code dans le cloud (tâches entières, voir config/cloud.yaml)
+    type: cloud
+    priorite: 5
+    actif: false
+    capacites: { gpu: false, blender: false, docker: true, internet: true, donnees_sensibles: false, isolation: true }

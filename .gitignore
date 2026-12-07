@@ -1,0 +1,36 @@
+node_modules/
+data/
+*.log
+tools/
+dist/
+build/
+config/local.yaml
+deploy/nas/.env
+
+/CONTEXTE.md
+/journal.md
+/donnees/
+/memoire.md
+comptes/
+racines/
+rapport-import.json
+test/resultats/
+
+# Fichiers des agents et de leur bac à sable dans les copies de travail (next, chantiers) : jamais dans le code.
+/.jacquard-ecartes/
+/.claude/
+/.mcp.json
+/.bashrc
+/.bash_history
+/.profile
+/.gitconfig
+/.vscode/
+/.npm/
+/.cache/
+/.config/
+
+# Installation Docker générique (scripts/installer.sh)
+deploy/docker/.env
+/journal/
+/secrets/
+/donnees/

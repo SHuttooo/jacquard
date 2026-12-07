@@ -1,0 +1,36 @@
+[
+ {
+  "header": "Gemini Apps",
+  "title": "Prompted Quels sont les horaires de la bibliothèque de l’université ?",
+  "time": "2026-04-10T08:15:00.000Z",
+  "products": [
+   "Gemini Apps"
+  ],
+  "safeHtmlItem": [
+   {
+    "html": "<p>La bibliothèque ouvre à <b>9h</b>.</p>"
+   }
+  ]
+ },
+ {
+  "header": "Gemini Apps",
+  "title": "Prompted Rédige un mail pour mon tuteur, mot de passe = {{MDP}}",
+  "time": "2026-04-10T09:00:00.000Z",
+  "products": [
+   "Gemini Apps"
+  ],
+  "safeHtmlItem": [
+   {
+    "html": "<p>Bonjour,</p><p>Voici le mail.</p>"
+   }
+  ]
+ },
+ {
+  "header": "Gemini Apps",
+  "title": "Prompted What is the capital of Australia and why was it chosen?",
+  "time": "2026-04-11T20:00:00.000Z",
+  "products": [
+   "Gemini Apps"
+  ]
+ }
+]

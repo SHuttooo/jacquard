@@ -1,0 +1,5 @@
+# Échecs déjà connus de master, tolérés par la file d'intégration et les mises à jour (scripts/tests-integration.mjs).
+# Un script listé ici peut être rouge sans bloquer ; tout AUTRE script rouge bloque. Retirer une ligne dès que le
+# test est réparé. (Liste du 26/11/2026.)
+echecs_connus:
+  - scripts/test-vitesse-coordinateur.mjs   # dépend du temps de réponse réel du NAS (consignes remises à jour le 27/11)

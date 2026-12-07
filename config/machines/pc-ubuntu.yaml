@@ -1,0 +1,21 @@
+# Profil de machine : le PC de l’utilisateur sous UBUNTU (double démarrage, robotique / ROS 2).
+# Le NAS est monté en SMB sur /mnt/nas (scripts/installer-ubuntu.sh) : mêmes racines que sous Windows.
+nom: pc-ubuntu
+description: PC Ubuntu, données du NAS montées en SMB sur /mnt/nas
+windows: false
+machine_physique: pc-principal
+os: ubuntu
+shell: bash
+outils: [node, git, ros2, gpu, cuda, docker, blender]
+racines:
+  code: '{cible}'
+  etat: '{cible}/data'
+  comptes: '{cible}/comptes'
+  Projets: /mnt/nas/Projets
+  Projets/jacquard: /mnt/nas/Projets/jacquard
+  Suivi: /mnt/nas/Suivi
+  Travail: /mnt/nas/Travail
+  Cours: /mnt/nas/Cours
+  Etudes: /mnt/nas/Etudes
+  Brut: /mnt/nas/Brut
+  Administratif: /mnt/nas/Administratif

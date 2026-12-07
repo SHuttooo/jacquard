@@ -1,0 +1,69 @@
+# Routage léger par type de demande (server/routage-leger.mjs, 03/12/2026, demande de l’utilisateur, souci 16 du test réel).
+# Les demandes simples (lire ou résumer des mails, comparatif d'achat, tri de fichiers, vérification, résumé court,
+# lecture d'une page ou d'un fichier) partent sur un modèle léger avec un effort bas, même dans la conversation
+# principale ; Opus reste pour l'analyse et les gros travaux (coordination, code multi-fichiers, audit multi-sources).
+# Reconnu sur le texte, sans appel de modèle. Non noyau : modifiable par Jacquard — évolution.
+#
+# Chaque type : « detecter » = liste d'expressions régulières (texte en minuscules, sans accents) qui doivent TOUTES
+# être trouvées ; « modele » = haiku | sonnet (Gemini : haiku → la famille légère, sonnet → Argon) ; « effort » = low |
+# medium. Le premier type reconnu, dans l'ordre du fichier, gagne.
+# Planchers gardés : le code (chantier Jacquard, rôle code) ne descend jamais sous Sonnet ; la coordination garde Opus pour
+# tout ce qui n'est pas un de ces types (déléguer, lancer des fils, plan, analyse).
+actif: true
+# Au-delà de ce score de difficulté (server/difficulte.mjs classerDifficulte), ce n'est plus un travail léger.
+score_max: 4
+# Message plus long que ça (caractères) : jamais léger (brief détaillé, gros collage).
+longueur_max: 1500
+# Signes d'un gros travail ou de coordination : la demande garde le routage habituel (Opus pour la coordination).
+bloquer:
+  - '\b(code|script|scripts|bugs?|debug\w*|refactor\w*|implement\w*|architectur\w*|securite|migr(er|ation)\w*|algorithm\w*|demontr\w*|theoreme|optimis\w*|audit\w*)\b'
+  - '\b(delegu\w*|sous-?agents?|sous-?fils?|coordonn\w*|orchestr\w*|plan de projet|chantiers?|lance[rsz]? (un|des|plusieurs|deux|trois) (fils?|agents?))\b'
+  - '\b(multi-?fichiers?|plusieurs fichiers|tous les fichiers du depot|multi-?sources?|plusieurs sources|croise\w*|recoupe\w*)\b'
+  - '\b(analyse (complete|approfondie|detaillee)|en detail|etape par etape|strategi\w*|plan (detaille|complet))\b'
+  - '```|traceback \(most recent'
+
+types:
+  mails:
+    nom: lecture ou résumé de mails
+    detecter:
+      - '\b(mails?|e-?mails?|courriels?|boite (mail|de reception)|inbox)\b'
+      - '\b(lis|lire|lit|resume\w*|trie\w*|tri|parcour\w*|regarde\w*|verifie\w*|check\w*|quoi de neuf|derniers?|dernieres?|nouveaux?|non lus?|recus?)\b'
+    modele: sonnet
+    effort: low
+  achat:
+    nom: comparatif d'achat
+    # Second audit du 03/12 (défaut 21) : intention d'ACHAT (verbe, budget, prix) + un OBJET à acheter + un choix ; un seul
+    # mot matériel (« routeur ») ou un prix cité dans un audit ne suffit plus.
+    detecter:
+      - '(\b(achats?|acheter|achete\w*|commander|m.offrir|budget|prix|promo\w*|soldes?|amazon|fnac|boulanger|ldlc|cdiscount)\b|moins de \d+ ?(€|euros?)|€)'
+      - '\b(souris|claviers?|casques?|ecouteurs?|ecrans?|moniteurs?|ordinateurs?|portables?|pc|smartphones?|telephones?|tablettes?|imprimantes?|disques?|ssd|chargeurs?|cables?|webcams?|enceintes?|routeurs?|aspirateurs?|montres?|appareils?|produits?|modeles?|articles?)\b'
+      - '\b(compar\w*|choisi\w*|lequel|laquelle|lesquel\w*|meilleur\w*|conseill\w*|recommand\w*|quel|quelle|quels|quelles|vaut|vaux|acheter|achete\w*|commander)\b'
+    modele: sonnet
+    effort: low
+  tri:
+    nom: tri ou rangement de fichiers
+    detecter:
+      - '\b(trie\w*|tri|trier|classe\w*|range\w*|ranger|renomme\w*|deplace\w*|regroupe\w*)\b'
+      - '\b(fichiers?|dossiers?|telechargements?|downloads|photos?|documents?|pdfs?|captures?)\b'
+    modele: haiku
+    effort: low
+  verification:
+    nom: vérification simple
+    detecter:
+      - '\b(verifie\w*|verifier|controle\w*|relis|relire|confirme\w*|est-ce que .{0,40} (marche|fonctionne|existe|est bon))\b'
+    modele: haiku
+    effort: low
+  resume_court:
+    nom: résumé court
+    detecter:
+      - '\b(resume\w*|en bref|tl;?dr|synthese courte|en (deux|trois|3|5|cinq) (lignes|points|phrases))\b'
+    exclure: '\b(longs?|rapport|these|livre|memoire|\d{2,} pages)\b'
+    modele: haiku
+    effort: low
+  lecture:
+    nom: lecture d'une page ou d'un fichier
+    detecter:
+      - '\b(lis|lire|lit|ouvre|regarde|parcours)\b'
+      - '\b(fichiers?|pages?|articles?|documents?|liens?|pdfs?|notes?|fiches?)\b'
+    modele: sonnet
+    effort: low

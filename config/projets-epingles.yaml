@@ -1,0 +1,24 @@
+# Projets épinglés et archives rattachées aux projets. Relu à chaud ; modifiable par l'utilisateur
+# (ou par un agent avec son accord). Rien de tout ça n'est codé en dur.
+#
+# epingles     : affichés en haut du menu, dans cet ordre. Un projet absent de Jacquard est créé (sous Jacquard) au
+#                démarrage ; un projet existant n'est ni renommé ni déplacé.
+# rattachements: projets existants qui reçoivent des archives sans être épinglés.
+# Pour chaque projet :
+#   archives : conversations importées qui lui appartiennent : source (claude-code, claude-ai, chatgpt, codex…) + projet
+#              tel que noté dans l'index (dossier de lancement pour Claude Code, nom du projet claude.ai).
+#   pc       : dossier sur le PC (sa CLAUDE.md et la mémoire Claude Code de ce dossier sont copiées par la synchro du PC).
+#   fichiers : dossiers montrés en lecture dans l'onglet Archives (vus depuis le serveur).
+# groupes      : dans la vue Conversations, des projets d'archive regroupés sous un autre nom.
+#
+# Exemple :
+# epingles:
+#   - id: mon-jeu
+#     nom: Mon jeu
+#     archives:
+#       - { source: claude-code, projet: mon-jeu }
+#     pc: C:\Users\utilisateur\Documents\Projets\mon-jeu
+#     fichiers: [/mnt/donnees/Projets/mon-jeu]
+epingles: []
+rattachements: []
+groupes: {}

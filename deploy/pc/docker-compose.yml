@@ -1,0 +1,25 @@
+# Instance Jacquard importée, sur le PC, dans Docker Desktop (profil config/machines/pc-docker.yaml).
+# Lancée par scripts\demarrer-pc.cmd depuis le dossier de l'instance : docker compose -f deploy\pc\docker-compose.yml up -d
+# Mêmes protections que sur le NAS ; publiée sur 127.0.0.1:8445 seulement. Non testé (Docker absent du PC le 25/11/2026).
+services:
+  jacquard-pc:
+    build: { context: ../nas }
+    image: jacquard:local
+    container_name: jacquard-pc-essai
+    user: "1000:1000"
+    ports: ["127.0.0.1:8445:8445"]
+    environment:
+      - TZ=Europe/Paris
+      - HOME=/home/node
+      - JACQUARD_SECRETS_DIR=/home/node/.jacquard
+    volumes:
+      - ../..:/app
+      - ../../comptes:/home/node
+      - ../../racines:/mnt/racines
+      - ../../config/protege.yaml:/app/config/protege.yaml:ro
+      - ../../server/garde.mjs:/app/server/garde.mjs:ro
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 4g
+    pids_limit: 512
+    restart: "no"

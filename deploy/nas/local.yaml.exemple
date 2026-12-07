@@ -1,0 +1,53 @@
+# À copier dans config/local.yaml du code sur le NAS (jamais versionné). Remplace les réglages de config/jacquard.yaml.
+# Chemins vus dans le conteneur (voir deploy/nas/docker-compose.yml) : /app = code, /app/data = etat,
+# /mnt/nas/<racine> = \\nas\donnees\<racine>.
+jacquard:
+  hote: 0.0.0.0                   # dans le conteneur ; le NAS ne publie le port que sur 127.0.0.1
+  hotes_autorises:
+    - nas.exemple.ts.net:8444
+    - nas.exemple.ts.net
+  # Projets de Jacquard (un dossier par projet) : aussi le seul dossier vu par le bac à sable (/projets).
+  dossier_projets: /mnt/nas/Projets/jacquard/projets
+  # Archive brute des conversations (AAAA/MM/<fil>.jsonl ; incognito et sensibles dans _prive/). Pas de seconde copie.
+  archive_locale: /mnt/nas/Brut/conversations/jacquard
+  archive_nas:
+  # Brut : conversations/ et logs/ ; journaux du garde ; sortie du serveur recopiée jour par jour.
+  brut: /mnt/nas/Brut
+  journaux_garde: /mnt/nas/Brut/logs/jacquard/garde
+  journal_serveur: /mnt/nas/Brut/logs/jacquard/serveur
+  suivi: /mnt/nas/Suivi
+  # Qui est l’utilisateur (donné aux agents, sauf incognito).
+  profil:
+    - /mnt/nas/Suivi/CLAUDE.md
+    - /mnt/nas/Suivi/profil.md
+  # Dossiers de l’utilisateur donnés aux agents de ses projets non sensibles. Jamais de suppression ni d'écrasement ;
+  # une copie est gardée dans /app/data/versions/<racine>/ avant chaque modification.
+  racines:
+    - { nom: Projets, chemin: /mnt/nas/Projets, droit: lecture }
+    - { nom: Projets Jacquard, chemin: /mnt/nas/Projets/jacquard, droit: ecriture }
+    - { nom: Suivi, chemin: /mnt/nas/Suivi, droit: ecriture }
+    - { nom: Travail, chemin: /mnt/nas/Travail, droit: ecriture }
+    - { nom: Cours, chemin: /mnt/nas/Cours, droit: ecriture }
+    - { nom: Etudes, chemin: /mnt/nas/Etudes, droit: ecriture }
+    - { nom: Brut, chemin: /mnt/nas/Brut, droit: lecture }                  # le garde y refuse toute écriture
+    - { nom: Administratif, chemin: /mnt/nas/Administratif, droit: sur_accord }   # noms seulement ; lire = accord
+  # Chemins enregistrés ailleurs (PC, ancien montage), traduits pour le NAS. Le plus précis d'abord.
+  chemins:
+    'C:\Users\Camille\Documents\Projets\jacquard\data\projets': /mnt/nas/Projets/jacquard/projets
+    'C:\Users\Camille\Documents\Projets\jacquard': /app
+    '/app/data/projets': /mnt/nas/Projets/jacquard/projets
+    '\\nas\donnees\Travail\Jacquard': /mnt/nas/Suivi
+    '\\nas\donnees': /mnt/nas
+    '/mnt/central/Jacquard': /mnt/nas/Suivi
+    '/mnt/central': /mnt/nas/Travail
+
+# Fournisseurs vus depuis le NAS (le PC « proprio » sur Tailscale : 100.64.0.20).
+fournisseurs:
+  lmstudio: { url: 'http://100.64.0.20:1234/v1' }   # LM Studio du PC (carte graphique)
+  ollama: { url: 'http://100.64.0.20:11434/v1' }
+  antigravity: { actif: false }                      # pas de version Linux confirmée : désactivé sur le NAS
+
+# Identités de l’utilisateur par source, pour l'import des conversations (docs/archives-conversations.md) :
+# ses messages dans un export DiscordChatExporter sont reconnus par son id ou son pseudo.
+# identites:
+#   discord: { ids: ['<son id Discord>'], pseudos: ['<son pseudo>'] }
