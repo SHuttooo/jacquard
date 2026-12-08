@@ -24,7 +24,8 @@ routines:
       - Blog d'ingénierie d'Anthropic (anthropic.com/engineering) et nouveautés des modèles.
       - Codex CLI (developers.openai.com/codex) et Antigravity CLI (antigravity.google/docs/cli).
       - Nouveaux skills ou plugins utiles (dépôts officiels anthropics/skills, anthropics/claude-plugins-official).
-      Écris le rapport dans veille/AAAA-MM-JJ.md : pour chaque nouveauté, ce qui change, la source (URL), et une proposition concrète pour Jacquard (fichier à modifier, skill à ajouter, réglage), classée par intérêt. Ne modifie rien d'autre.
+      Écris le rapport dans veille/AAAA-MM-JJ.md : pour chaque nouveauté, ce qui change, la source (URL), et une proposition concrète pour Jacquard (fichier à modifier, skill à ajouter, réglage), classée par intérêt.
+      Range les sources téléchargées dans donnees/telechargements/ et tout script de travail dans donnees/brouillons/<id du fil>/, au chemin indiqué par Jacquard.
 
   - id: veille-harnais
     nom: Veille et banc face aux autres harnais

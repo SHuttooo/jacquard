@@ -8,6 +8,34 @@
    ≥ 4.5:1 sur le fond, le panneau ET une carte ; accent ≥ 4.5:1 sur le fond et sur une carte ; texte sur bouton plein
    ≥ 4.5:1 ; vert / ambre / rouge d'état ≥ 4.5:1 sur une carte. */
 
+:root[data-palette="jacquard"], :root[data-palette="jacquard-clair"] {
+  /* Thèmes Jacquard (07/12, en option ; le défaut reste « Sombre ») : les trois teintes du logo d'origine (violet #8b7cf6,
+     bleu clair #5ca8da, turquoise #2dd4bf), ADOUCIES pour l'interface (« trop fluorescent » sinon). Le logo garde ses
+     couleurs d'origine ; l'éclat du dégradé est réservé au logo et au bouton d'envoi. Bleu = accent ; orange = ce qui
+     attend ta réponse (code couleur d'états commun à tous les thèmes, 07/12) ; violet = ce qui travaille. */
+  --jq-a: #5b53d6; --jq-b: #7f9cf5;
+}
+:root[data-palette="jacquard"] {
+  --o-bg: #15171d; --o-bg-2: #1a1d25; --o-surface: #222631; --o-surface-2: #2b303d; --o-surface-3: #353b4a;
+  --o-line: #272b36; --o-line-2: #3c4252; --o-track: #323847;
+  --o-text: #e7eaf0; --o-text-2: #bac1ce; --o-muted: #98a0b0;
+  --o-accent: #94bde0; --o-accent-hi: #b6d2ea; --o-accent-deep: #6d9cc4; --o-accent-line: rgba(148,189,224,.45); --o-accent-soft: rgba(148,189,224,.12); --o-on-accent: #0d1420;
+  --o-attn: #f0b46c; --o-attn-line: rgba(240,180,108,.42); --o-ok: #98d0a4; --o-bad: #e79ba5; --o-bad-line: rgba(231,155,165,.42);
+  --jq-btn: #7fa9cf; --jq-envoi: linear-gradient(120deg, #9b90e0, #79a9d2 55%, #62bfb0); --jq-sur-btn: #0b1220;
+}
+:root[data-palette="jacquard-clair"] {
+  --o-bg: #ffffff; --o-bg-2: #f4f6fa; --o-surface: #eef1f6; --o-surface-2: #e4e8ef; --o-surface-3: #d9dee7;
+  --o-line: #e2e6ed; --o-line-2: #cdd3dd; --o-track: #dde2ea;
+  --o-text: #171b23; --o-text-2: #404755; --o-muted: #5a6272;
+  --o-accent: #33628f; --o-accent-hi: #294f74; --o-accent-deep: #294f74; --o-accent-line: rgba(51,98,143,.42); --o-accent-soft: rgba(51,98,143,.09); --o-on-accent: #ffffff;
+  --o-attn: #8a5200; --o-attn-line: rgba(138,82,0,.38); --o-ok: #276443; --o-bad: #a8323f; --o-bad-line: rgba(168,50,63,.38);
+  --jq-btn: #33628f; --jq-envoi: linear-gradient(120deg, #6a5cc4, #3f75a6 55%, #2a7a6e); --jq-sur-btn: #ffffff;
+}
+/* Boutons principaux : bleu calme ; bouton d'envoi : le dégradé du logo, adouci. */
+:root[data-palette^="jacquard"] .btn.primary { background: var(--jq-btn); border-color: transparent; color: var(--jq-sur-btn); }
+:root[data-palette^="jacquard"] .send { background: var(--jq-envoi); border-color: transparent; color: var(--jq-sur-btn); }
+:root[data-palette^="jacquard"] .btn.primary:hover, :root[data-palette^="jacquard"] .send:hover { filter: brightness(1.06); }
+:root[data-palette^="jacquard"] .btn.primary:disabled, :root[data-palette^="jacquard"] .send:disabled { filter: saturate(.4) opacity(.6); }
 :root[data-palette="sombre"] {
   --o-bg: #1a1b1e; --o-bg-2: #212226; --o-surface: #2a2b30; --o-surface-2: #34353b; --o-surface-3: #3f4046;
   --o-line: #2f3035; --o-line-2: #45464d; --o-track: #383940;
@@ -74,12 +102,12 @@
 
 /* ---------- Galerie de thèmes (Réglages › Apparence) ---------- */
 .th-galerie { display: flex; flex-direction: column; gap: 14px; margin: 6px 0 12px; }
-.th-g-h { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; font-size: 13px; }
+.th-g-h { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; font-size: calc(13px * var(--ech, 1)); }
 .th-g-h .btn { align-self: center; }
 .th-rail { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: 10px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding: 2px 2px 8px; scrollbar-width: thin; }
 .th-case { position: relative; scroll-snap-align: start; display: flex; }
 .th-tuile { gap: 6px; width: 100%; }
-.th-suppr { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; background: var(--o-surface); border: 1px solid var(--o-line-2); color: var(--o-text-2); font-size: 14px; line-height: 1; }
+.th-suppr { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; background: var(--o-surface); border: 1px solid var(--o-line-2); color: var(--o-text-2); font-size: calc(14px * var(--ech, 1)); line-height: 1; }
 .th-suppr:hover { color: var(--o-bad); border-color: var(--o-bad); }
 .th-mini { position: relative; display: block; height: 76px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--m0); }
 .th-mini i { position: absolute; display: block; }
@@ -99,17 +127,17 @@
 /* « Créer mon thème » */
 .th-ed { border: 1px solid var(--o-line-2); border-radius: var(--o-r-card); background: var(--o-surface); padding: 12px 14px; margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
 .th-ed-h { display: flex; flex-direction: column; gap: 2px; }
-.th-ed-nom { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.th-ed-nom { display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--ech, 1)); }
 .th-ed-nom input { flex: 1; max-width: 260px; }
 .th-ed-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
-.th-ed-c { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 6px; border: 1px solid var(--o-line); border-radius: 8px; }
+.th-ed-c { display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--ech, 1)); padding: 4px 6px; border: 1px solid var(--o-line); border-radius: 8px; }
 .th-ed-c input[type=color] { width: 30px; height: 26px; padding: 0; border: 0; background: none; cursor: pointer; flex: none; }
 .th-ed-c span { flex: 1; }
-.th-ed-c code { font-size: 11px; color: var(--o-muted); }
+.th-ed-c code { font-size: calc(11px * var(--ech, 1)); color: var(--o-muted); }
 .th-ed-apercu { display: flex; align-items: center; gap: 12px; }
 .th-ed-apercu .th-mini { width: 168px; flex: none; }
-.th-ed-cr { font-size: 12.5px; color: var(--o-text-2); }
-.th-ed-alertes { list-style: none; margin: 0; padding: 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+.th-ed-cr { font-size: calc(12.5px * var(--ech, 1)); color: var(--o-text-2); }
+.th-ed-alertes { list-style: none; margin: 0; padding: 0; font-size: calc(12.5px * var(--ech, 1)); display: flex; flex-direction: column; gap: 3px; }
 .th-ed-alertes li { color: var(--o-attn); }
 .th-ed-alertes li.grave { color: var(--o-bad); font-weight: 600; }
 .th-ed-alertes li.ok { color: var(--o-ok); }
@@ -134,7 +162,7 @@
 .pc-pastille::after { content: ''; position: absolute; inset: -6px; }
 .pc-pastille.on { box-shadow: 0 0 0 2px var(--o-text); }
 .pc-pastille.pc-auto { background: conic-gradient(var(--pc-rouge), var(--pc-ambre), var(--pc-vert), var(--pc-cyan), var(--pc-bleu), var(--pc-violet), var(--pc-rose), var(--pc-rouge)); }
-.pc-pastille.pc-auto span { position: absolute; inset: 4px; border-radius: 50%; background: var(--o-surface); color: var(--o-text); font: 700 9px/16px var(--o-f-body); }
+.pc-pastille.pc-auto span { position: absolute; inset: 4px; border-radius: 50%; background: var(--o-surface); color: var(--o-text); font: 700 calc(9px * var(--ech, 1))/calc(16px * var(--ech, 1)) var(--o-f-body); }
 
 /* ---------- États : attente = ambre, en cours = bleu, échec = rouge, fini = vert (dans tous les thèmes) ---------- */
 .archi { --o-run: var(--o-encours); --o-run-line: color-mix(in srgb, var(--o-encours) 50%, transparent); --o-run-soft: color-mix(in srgb, var(--o-encours) 14%, transparent); }
@@ -187,13 +215,13 @@
 .tech-visible .m-who .time, .m-bot.tech-on .m-who .time { opacity: 1; }
 .tech-i { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0;
   border-radius: 50%; border: 1px solid var(--o-line-2); background: transparent; color: var(--o-muted);
-  font: italic 600 10px/1 Georgia, "Times New Roman", serif; cursor: pointer; opacity: 0; transition: opacity var(--o-t-fast, 120ms); position: relative; }
+  font: italic 600 calc(10px * var(--ech, 1))/1 Georgia, "Times New Roman", serif; cursor: pointer; opacity: 0; transition: opacity var(--o-t-fast, 120ms); position: relative; }
 .tech-i::after { content: ''; position: absolute; inset: -8px; } /* zone de toucher ≥ 32 px */
 .m-bot:hover .tech-i, .ag-l:hover .tech-i, .tech-i:focus-visible, .tech-on .tech-i { opacity: 1; }
 .tech-i:hover, .tech-on .tech-i { color: var(--o-accent); border-color: var(--o-accent-line); background: var(--o-accent-soft); }
 .tech-visible .tech-i { display: none; }
 .ag-m .tech-i { margin-left: 6px; vertical-align: 1px; }
-@media (hover: none) { .tech-i { opacity: .8; width: 20px; height: 20px; font-size: 11px; } }
+@media (hover: none) { .tech-i { opacity: .8; width: 20px; height: 20px; font-size: calc(11px * var(--ech, 1)); } }
 @media (max-width: 760px) {
   .tech-visible .m-who .time, .m-bot.tech-on .m-who .time { display: inline; }
   .m-bot.tech-on .m-who { flex-wrap: wrap; }

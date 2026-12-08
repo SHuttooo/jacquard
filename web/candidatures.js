@@ -4,7 +4,7 @@
 // jamais rien. « Préparer avec Jacquard » donne la consigne (skill et gabarit « candidature ») à coller dans un fil.
 // Liens : #/candidatures/<id>, #/candidatures/nouvelle.
 const E = { etat: '', q: '', liste: [], etats: {}, reglages: {}, ouverte: null };
-const court = d => d ? new Date(`${d}T12:00:00`).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const court = d => d ? new Date(`${d}T12:00:00`).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
 function style() {
   if (document.getElementById('cd-style')) return;

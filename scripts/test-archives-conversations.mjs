@@ -45,6 +45,9 @@ const index = () => { const m = new Map(); for (const x of jsonl(join(BRUT, 'con
 
 mkdirSync(SRC, { recursive: true });
 copier(FIX, SRC);
+// Fichier de jetons d'essai créé ici, pas suivi par git (06/12) : le bac à sable de Claude Code masque tout fichier nommé
+// .credentials.json, et « git add -A » échouait dans les chantiers (« can only add regular files », code 128).
+writeFileSync(join(SRC, 'claude-code', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'NE-DOIT-JAMAIS-ETRE-COPIE' } }, null, 1) + '\n');
 const zChatgpt = zipper(join(SRC, 'chatgpt'), join(SRC, 'chatgpt-export.zip'));
 const zClaude = zipper(join(SRC, 'claude-ai'), join(SRC, 'data-claude.zip'));
 const zGemini = zipper(join(SRC, 'gemini'), join(SRC, 'takeout-gemini.zip'));
@@ -209,7 +212,7 @@ egal([R.dce.source, R.dce.conversations.mises_a_jour, R.dce.messages.nouveaux], 
   vrai(vraiImport.par_source['claude-ai'].nouveaux === 1 && vraiImport.par_source.chatgpt.conversations_nouvelles === 2 && vraiImport.corpus?.total >= 1, 'script : import réel de plusieurs exports + corpus régénéré');
   egal(cheminPermis(ROOT, join(ROOT, 'test', 'fixtures', 'conversations', 'claude-ai')).ok, true, 'chemin sous le dépôt : permis');
   egal(cheminPermis(ROOT, tmpdir()).ok, false, 'chemin hors des racines : refusé');
-  egal(cheminPermis(ROOT, join(ROOT, 'test', 'fixtures', 'conversations', 'claude-code', '.credentials.json')).ok, false, 'fichier de jetons : refusé');
+  { const r = cheminPermis(ROOT, join(SRC, 'claude-code', '.credentials.json')); egal(r.ok === false && /jetons/.test(r.raison || ''), true, 'fichier de jetons : refusé (pour son nom)'); }
   const depot = join(brut2, '_depot'); mkdirSync(depot, { recursive: true });
   copyFileSync(zGemini, join(depot, 'takeout.zip'));
   copyFileSync(zClaude, join(depot, 'claude-deja-vu.zip'));

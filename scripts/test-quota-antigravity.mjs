@@ -21,7 +21,7 @@ const fen = fenetresDepuisAgyUsage(SORTIE);
 check('4 jauges lues', fen.length === 4, JSON.stringify(fen));
 const gw = fen.find(f => f.id === 'gemini-weekly');
 check('Semaine Gemini : 0,5 % utilisé, 99,5 % restant', gw?.usedPct === 0.5 && gw?.restantPct === 99.5, JSON.stringify(gw));
-check('Nom lisible', gw?.nom === 'Semaine, Gemini' && fen.find(f => f.id === '3p-5h')?.nom === '5 heures, Claude et GPT', fen.map(f => f.nom).join(' | '));
+check('Nom lisible', gw?.nom === 'Semaine, Gemini' && fen.find(f => f.id === '3p-5h')?.nom === '5 heures, Claude et GPT via Antigravity', fen.map(f => f.nom).join(' | '));
 check('Claude/GPT semaine : 11,9 % utilisé', fen.find(f => f.id === '3p-weekly')?.usedPct === 11.9);
 check('Source et confiance', fen.every(f => f.source === 'agy -p /usage' && f.confiance === 'mesure'));
 let err = ''; try { fenetresDepuisAgyUsage('{"status":"ERROR","error":"not signed in"}'); } catch (e) { err = e.message; }

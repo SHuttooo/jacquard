@@ -7,6 +7,7 @@ import { generateKeyPairSync, createSign, createECDH, createHmac, createCipheriv
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { creerSilence } from './notifs-silence.mjs';
 
 const b64u = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const deb64u = s => Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64');
@@ -68,7 +69,14 @@ export function createPush({ db }) {
     return `${h}.${p}.${b64u(sig)}`;
   }
   // n : { type, titre, corps, url, tag, thread_id, demande, perm, envoi }. Sans n : message vide (ancien comportement).
+  // Interrupteur global « silencieux » (06/12, server/notifs-silence.mjs) : rien ne part vers les appareils ; la ligne
+  // reste au journal (type, titre) pour que la cloche les montre ensuite.
+  const silence = creerSilence(db.raw);
   async function envoyer(userId, n = null) {
+    if (silence.actif(userId)) {
+      try { db.raw.prepare(`INSERT INTO push_journal(user_id, type, thread_id, titre, corps, url, resultats, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(userId, n?.type || 'vide', n?.thread_id || null, n ? nettoyer(n.titre, 80) : null, n ? nettoyer(n.corps, 160) : null, n?.url || null, JSON.stringify([{ silence: true }]), new Date().toISOString()); } catch {}
+      return [];
+    }
     const subs = db.raw.prepare(`SELECT endpoint, p256dh, auth FROM push_abonnements WHERE user_id = ?`).all(userId);
     const charge = n ? JSON.stringify({ ...n, titre: nettoyer(n.titre, 80), corps: nettoyer(n.corps, 160) }) : null;
     const resultats = await Promise.all(subs.map(async s => {
@@ -97,5 +105,5 @@ export function createPush({ db }) {
   const desabonner = (userId, endpoint) => db.raw.prepare(`DELETE FROM push_abonnements WHERE user_id = ? AND endpoint = ?`).run(userId, String(endpoint || '')).changes;
   const journal = (userId, n = 20) => db.raw.prepare(`SELECT id, type, thread_id, titre, corps, url, resultats, cree_le FROM push_journal WHERE user_id = ? ORDER BY id DESC LIMIT ?`).all(userId, n).map(x => ({ ...x, resultats: JSON.parse(x.resultats || '[]') }));
   const appareils = userId => db.raw.prepare(`SELECT endpoint, appareil, created_at FROM push_abonnements WHERE user_id = ? ORDER BY created_at DESC`).all(userId).map(x => ({ hote: (() => { try { return new URL(x.endpoint).host; } catch { return '?'; } })(), endpoint: x.endpoint, appareil: x.appareil, depuis: x.created_at }));
-  return { clePublique: k.public, envoyer, abonner, desabonner, journal, appareils, nb: userId => db.raw.prepare(`SELECT COUNT(*) n FROM push_abonnements WHERE user_id = ?`).get(userId).n };
+  return { clePublique: k.public, envoyer, silence: userId => silence.lire(userId), reglerSilence: (userId, mode) => silence.regler(userId, mode), abonner, desabonner, journal, appareils, nb: userId => db.raw.prepare(`SELECT COUNT(*) n FROM push_abonnements WHERE user_id = ?`).get(userId).n };
 }

@@ -1,6 +1,6 @@
 // Page « Images » : générer une image avec tes abonnements (Gemini « Nano Banana » via Antigravity, ChatGPT via Codex)
 // et parcourir la bibliothèque. Aucune API payante : le serveur passe par les CLI connectés à tes comptes.
-const quand = iso => new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const quand = iso => new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const duree = ms => ms == null ? '' : ms < 60e3 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60e3)} min ${Math.round((ms % 60e3) / 1000)} s`;
 
 export async function renderImages(v, { api, esc, toast, confirmer = async t => confirm(t), focus = null }) {

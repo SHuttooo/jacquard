@@ -4,8 +4,10 @@
 // Règle (hors noyau : le garde juge toujours chaque commande, le bac à sable reste sans Internet ni secrets) :
 //   - projet de code, ou Jacquard : comme avant (executer_code direct) ;
 //   - fil en Exécution : direct ;
-//   - fil en Édition : UNE carte « Exécution pour ce fil » ; validée, Jacquard lance la commande, rend le résultat au fil
-//     et passe le fil en Exécution (la suite passe sans nouvelle carte, Bash compris au tour suivant) ;
+//   - fil en Édition : direct DANS LE BAC À SABLE (07/12, Q219 : la carte « Exécution pour ce fil » bloquait un simple
+//     python3 -I resume.py ; l’utilisateur : exécuter du code dans le bac est permis, « ok bac atelier » du 01/12). Le fil
+//     n'est PAS passé en Exécution (pas de Bash) ; le garde juge toujours la commande, une suppression ou ce qu'il
+//     demanderait reste une carte, un exécutant hors bac (le PC) aussi ;
 //   - fil en Lecture, projet sensible : refus.
 
 export const RAISON_CARTE_EXECUTION = 'ce fil est en Édition dans un projet qui n’est pas « code » : lancer ses tests demande l’Exécution pour ce fil (bac à sable sans Internet ni secrets, dossier du projet, garde actif)';
@@ -18,7 +20,7 @@ export function accesExecution({ projet, niveau = null } = {}) {
   if (projet.sensible) return { refus: 'projet sensible : pas d’exécution' };
   if (estCode(projet)) return { ok: true };
   if (niveau === 'execution') return { ok: true };
-  if (niveau === 'edition') return { carte: true };
+  if (niveau === 'edition') return { ok: true, bac_seul: true }; // bac à sable seulement : hors bac → carte (routes-agents)
   return { refus: 'ce fil est en Lecture : pas d’exécution. Donne à l’utilisateur la commande exacte à lancer (ou demande-lui l’Édition pour ce fil).' };
 }
 

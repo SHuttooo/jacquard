@@ -97,7 +97,7 @@ try {
   const nh = {}; // evolution.noyau_hebdo (modifiable par le test)
   const executes = [], auditTasks = [];
   const P = createPiloteEvolution({ db, runner, autoAm, retours, attente, root, chantiers, dossierEvolution: () => evoDir, dossierBanc: () => join(dir, 'banc'),
-    reglages: () => ({ plafond_jour: 20, par_passage: 3, par_passage_nuit: 3, simultanes: 4, max_echecs: 2, noyau_hebdo: nh }), maintenant: () => maintenant,
+    reglages: () => ({ plafond_jour: 20, par_passage: 3, par_passage_nuit: 3, simultanes: 4, simultanes_max: 4, max_echecs: 2, noyau_hebdo: nh, preuve_avant_correctif: false }) /* preuve testée à part (test-lot-base-preuve) */, maintenant: () => maintenant,
     executer: (cmd, args, o = {}) => { if (!o.base) executes.push(args.at(-1)); return { code: 0, sortie: 'ok' }; },
     essaiDemarrage: async () => ({ ok: true, sante: true, secondes: 1 }),
     lancerAudit: async o => { const th = db.createThread({ project_id: 'jacquard-next', title: 'Auditeur', kind: 'fil' }); const t = db.createTask({ project_id: 'jacquard-next', thread_id: th.id, titre: 'Relecture', consigne: o.consigne_en_plus, role: 'analyste' }); const rapport = join(dir, `audit-${t.id}.md`); auditTasks.push({ t, rapport, o }); return { ok: true, task_id: t.id, rapport }; } });

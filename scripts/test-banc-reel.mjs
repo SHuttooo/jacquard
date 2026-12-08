@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, cpSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import YAML from 'yaml';
@@ -110,7 +110,9 @@ try {
   const app = join(dir, 'app'); mkdirSync(app);
   for (const d of ['server', 'web', 'prompts', 'plugin', 'scripts', 'config']) cpSync(join(ROOT, d), join(app, d), { recursive: true, filter: s => !s.endsWith('local.yaml') });
   cpSync(join(ROOT, 'package.json'), join(app, 'package.json'));
-  symlinkSync(join(ROOT, 'node_modules'), join(app, 'node_modules'), 'junction');
+  // Un chantier peut résoudre les dépendances depuis le dépôt parent, sans node_modules local.
+  const dependances = dirname(dirname(fileURLToPath(import.meta.resolve('yaml/package.json'))));
+  symlinkSync(dependances, join(app, 'node_modules'), 'junction');
   writeFileSync(join(app, 'config', 'local.yaml'), YAML.stringify({ fournisseurs: { lmstudio: { url: `http://127.0.0.1:${lm.address().port}/v1`, demarrage: '', modele_defaut: 'faux-lent' }, ollama: { actif: false }, codex: { actif: false }, antigravity: { actif: false }, claude: { actif: false } } }));
   srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(app, 'server', 'index.mjs')], { env: { ...process.env, JACQUARD_TEST_DIR: join(dir, 'data'), JACQUARD_PORT: PORT, JACQUARD_TEST_TOKEN: 'jeton-banc-reel', JACQUARD_ATTENTE_AUTO: '0' }, stdio: ['ignore', 'ignore', 'pipe'] });
   await attendreServeur(B + '/api/login/etat');

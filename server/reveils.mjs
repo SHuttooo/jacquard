@@ -10,6 +10,63 @@
 import { statutFinTour } from './statut-tour.mjs';
 
 export const DELAI_MAX_ATTENTE_J = 30;
+// Réveil de secours sur un sous-fil (fiche 9, 07/12) : court (15 min par défaut, 20 min au plus), jamais plusieurs heures.
+export const DELAI_SECOURS_FIL_DEFAUT_MIN = 15;
+export const DELAI_SECOURS_FIL_MAX_MIN = 20;
+const RE_SECOURS_FIL = /\b(secours|sous[- ]?fil|relecture|retour|relance|attend(?:re|s)?|v[ée]rifi(?:er|e)\s+(?:le\s+|l['’])?(?:fil|sous[- ]?fil|retour|[ée]tat)|si\s+(?:rien|pas\s+de\s+retour|muet)|[ée]tat\s+du\s+(?:sous[- ]?)?fil)\b/i;
+
+function filCiteDansTexte(R, texte, th) {
+  const s = String(texte || '');
+  const matches = s.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b/gi) || [];
+  for (const m of matches) {
+    const c = m.toLowerCase();
+    try {
+      const f = c.length >= 32
+        ? R.prepare(`SELECT id, title, parent_thread_id FROM threads WHERE LOWER(id) = ? AND archive = 0 LIMIT 1`).get(c)
+        : R.prepare(`SELECT id, title, parent_thread_id FROM threads WHERE LOWER(id) LIKE ? AND archive = 0 LIMIT 2`).all(`${c}%`);
+      const t = Array.isArray(f) ? (f.length === 1 ? f[0] : null) : f;
+      if (t && t.id !== th) return t;
+    } catch {}
+  }
+  return null;
+}
+
+function sousFilsActifsDe(R, runner, th) {
+  if (!th) return [];
+  try {
+    const enfants = R.prepare(`SELECT id, title, etat_orch FROM threads WHERE parent_thread_id = ? AND archive = 0 AND COALESCE(etat_orch, '') != 'arrete'`).all(th);
+    const file = new Set(R.prepare(`SELECT thread_id FROM orch_file`).all().map(x => x.thread_id));
+    return enfants.filter(e => runner?.running?.has?.(e.id) || file.has(e.id));
+  } catch { return []; }
+}
+
+/** Résumé factuel de l'état réel d'un fil (lu par le serveur au moment d'un réveil de secours). */
+export function decrireEtatFil(id, { db, runner, now = Date.now() }) {
+  const R = db.raw;
+  let t = null; try { t = db.getThread(id); } catch {}
+  if (!t) return 'introuvable';
+  const mins = ms => Math.max(0, Math.round(ms / 60e3));
+  let accord = null; try { accord = R.prepare(`SELECT id, titre FROM demandes WHERE thread_id = ? AND statut = 'ouverte' ORDER BY id DESC LIMIT 1`).get(t.id); } catch {}
+  let enFile = false; try { enFile = !!R.prepare(`SELECT 1 FROM orch_file WHERE thread_id = ? LIMIT 1`).get(t.id); } catch {}
+  const der = (() => { try { return R.prepare(`SELECT role, author, content, meta, created_at FROM messages WHERE thread_id = ? AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT 1`).get(t.id); } catch { return null; } })();
+  if (runner?.running?.has?.(t.id)) {
+    const vie = runner.signesDeVie?.get?.(t.id) || (der ? Date.parse(der.created_at) : now);
+    const outil = (runner.outilsEnCours?.get?.(t.id) || []).some(o => o.result === undefined && o.error === undefined);
+    const d = [
+      `dernier signe de vie il y a ${mins(now - vie)} min`,
+      outil ? 'un outil est en cours' : null,
+      accord ? `attend l’utilisateur sur Q${accord.id} (« ${String(accord.titre || '').slice(0, 60)} »)` : 'aucun accord ouvert',
+    ].filter(Boolean).join(' ; ');
+    return `en cours (${d})`;
+  }
+  if (enFile) return `en file d'attente (pas encore démarré)`;
+  if (t.etat_orch === 'arrete') return 'arrêté';
+  if (accord) return `au repos, attend l’utilisateur sur Q${accord.id} (« ${String(accord.titre || '').slice(0, 60)} »)`;
+  if (!der) return 'au repos, aucun message';
+  const age = mins(now - (Date.parse(der.created_at) || now));
+  if (der.role === 'user') return `au repos sans réponse depuis ${age} min (dernier message : ${der.author || 'user'})`;
+  return `au repos (dernière réponse il y a ${age} min : ${statutFinTour(der).titre.toLowerCase()})`;
+}
 
 export function initReveils(db) {
   db.raw.exec(`CREATE TABLE IF NOT EXISTS rappels (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, thread_id TEXT NOT NULL, quand TEXT NOT NULL, texte TEXT NOT NULL, agir INTEGER NOT NULL DEFAULT 0, fait INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`);
@@ -87,28 +144,48 @@ export function programmerReveil({ db, runner, b = {}, proprio = 'proprio', th =
   if (b.annuler) { R.prepare(`UPDATE rappels SET fait = 2 WHERE id = ? AND owner = ?`).run(Number(b.annuler), proprio); return { status: 200, corps: { ok: true } }; }
   if (b.lister) return { status: 200, corps: R.prepare(`SELECT id, quand, texte, agir, condition, de_cote FROM rappels WHERE fait = 0 AND owner = ? ORDER BY quand`).all(proprio).map(r => ({ ...r, condition: r.condition ? JSON.parse(r.condition) : undefined })) };
   if (!th) return { status: 400, corps: { error: 'pas de fil : un réveil se programme depuis un fil' } };
-  const att = lireAttente(b.attendre);
+  let att = lireAttente(b.attendre);
   if (att.error) return { status: 400, corps: { error: att.error } };
   let quand = lireQuand(b.quand, now);
   if (b.quand && !quand) return { status: 400, corps: { error: 'heure invalide : donne une date ISO (ex. 2026-11-26T08:00, heure de Paris) ou « dans 2 heures », « dans 3 jours »' } };
-  if (att.condition && !quand) quand = new Date(now + DELAI_MAX_ATTENTE_J * 86400e3); // délai maximal d'attente
+  const deCote = !!b.de_cote;
+  // Réveil de secours d'un pilote qui attend un sous-fil (fiche 9, 07/12) : toujours court (15-20 min max), jamais 3 h.
+  const texteBrut = String(b.texte || '');
+  let estSecoursFil = !!att.condition?.fil;
+  if (!deCote && !att.condition && RE_SECOURS_FIL.test(texteBrut)) {
+    const cite = filCiteDansTexte(R, texteBrut, th);
+    if (cite) {
+      att = { condition: { fil: cite.id } };
+      estSecoursFil = true;
+    } else if (sousFilsActifsDe(R, runner, th).length > 0) {
+      estSecoursFil = true;
+    }
+  }
+  let plafonne = false;
+  if (estSecoursFil) {
+    if (!quand) quand = new Date(now + DELAI_SECOURS_FIL_DEFAUT_MIN * 60e3);
+    const maxSecours = now + DELAI_SECOURS_FIL_MAX_MIN * 60e3;
+    if (quand.getTime() > maxSecours) { quand = new Date(maxSecours); plafonne = true; }
+  } else if (att.condition && !quand) {
+    quand = new Date(now + DELAI_MAX_ATTENTE_J * 86400e3); // délai maximal d'attente (Q ou tâche)
+  }
   if (!quand) return { status: 400, corps: { error: 'il faut « quand » (heure ou « dans 3 jours ») ou « attendre » (une condition)' } };
   if (quand < now - 60e3) return { status: 400, corps: { error: 'cette heure est déjà passée' } };
   if (att.condition?.fil && att.condition.fil === th) return { status: 400, corps: { error: 'attendre.fil : un autre fil que celui-ci' } };
-  const deCote = !!b.de_cote;
-  const agir = att.condition ? 1 : b.agir ? 1 : 0; // une attente par condition réveille toujours le fil (il a une suite à faire)
+  const agir = (att.condition || estSecoursFil) ? 1 : b.agir ? 1 : 0; // une attente / réveil de secours réveille toujours le fil
   const texte = String(b.texte || (deCote ? 'Reprendre ce fil mis de côté' : att.condition ? `Suite après ${decrireCondition(att.condition)}` : '')).slice(0, 1000);
   if (!texte) return { status: 400, corps: { error: 'texte : le rappel (ou l’action à faire)' } };
   const r = R.prepare(`INSERT INTO rappels(owner, thread_id, quand, texte, agir, fait, created_at, condition, de_cote) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`)
     .run(proprio, th, quand.toISOString(), texte, agir, new Date(now).toISOString(), att.condition ? JSON.stringify(att.condition) : null, deCote ? 1 : 0);
   const t = db.getThread(th);
   if (deCote) { R.prepare(`UPDATE threads SET de_cote_jusqua = ? WHERE id = ?`).run(quand.toISOString(), th); runner.emit?.({ type: 'thread', thread: db.getThread(th) }); }
-  const quoi = att.condition ? `Attente de ${decrireCondition(att.condition)} (au plus jusqu'au ${heureParis(quand)})` : deCote ? `Fil mis de côté jusqu'au ${heureParis(quand)}` : `Réveil programmé pour ${heureParis(quand)}`;
+  const quoi = att.condition ? `Attente de ${decrireCondition(att.condition)} (secours au plus ${heureParis(quand)})` : deCote ? `Fil mis de côté jusqu'au ${heureParis(quand)}` : `Réveil programmé pour ${heureParis(quand)}`;
   runner.logActivity?.({ project_id: from || t?.project_id, thread_id: th, agent: 'jacquard', texte: `${quoi} : ${texte.slice(0, 80)}` });
-  const info = att.condition ? `Termine ton tour maintenant (ne boucle pas, ne sonde pas) : Jacquard te réveillera dans ce fil dès ${decrireCondition(att.condition)}.`
+  const notePlafond = plafonne ? ` (délai de secours borné à ${DELAI_SECOURS_FIL_MAX_MIN} min pour vérifier l’état du sous-fil, jamais plusieurs heures)` : '';
+  const info = att.condition ? `Termine ton tour maintenant (ne boucle pas, ne sonde pas) : Jacquard te réveillera dans ce fil dès ${decrireCondition(att.condition)}${notePlafond}.`
     : deCote ? 'Fil mis de côté : termine ton tour en une ligne ; l’utilisateur sera rappelé ici à l’heure dite.'
-      : agir ? 'Termine ton tour : à l’heure dite, tu seras relancé dans ce fil pour faire l’action.' : 'Rappel noté.';
-  return { status: 200, corps: { ok: true, id: Number(r.lastInsertRowid), quand: heureParis(quand), ...(att.condition ? { attendre: att.condition } : {}), ...(deCote ? { de_cote: true } : {}), info } };
+      : agir ? `Termine ton tour : à l’heure dite, tu seras relancé dans ce fil pour faire l’action${notePlafond}.` : 'Rappel noté.';
+  return { status: 200, corps: { ok: true, id: Number(r.lastInsertRowid), quand: heureParis(quand), quand_iso: quand.toISOString(), ...(att.condition ? { attendre: att.condition } : {}), ...(plafonne ? { plafonne: true, delai_max_min: DELAI_SECOURS_FIL_MAX_MIN } : {}), ...(deCote ? { de_cote: true } : {}), info } };
 }
 
 /**
@@ -127,17 +204,25 @@ export function verifierReveils({ db, runner, notifier = () => {}, titreFil = ()
     if (!R.prepare(`UPDATE rappels SET fait = 1 WHERE id = ? AND fait = 0`).run(r.id).changes) continue; // un seul gagnant
     const t = db.getThread(r.thread_id); if (!t) continue;
     if (r.de_cote) { R.prepare(`UPDATE threads SET de_cote_jusqua = NULL WHERE id = ?`).run(t.id); runner.emit({ type: 'thread', thread: db.getThread(t.id) }); }
+    let etatCible = null;
+    if (cond?.fil && !remplie && du) etatCible = decrireEtatFil(cond.fil, { db, runner, now });
+    let blocSousFils = '';
+    if (!cond && r.agir) {
+      const actifs = sousFilsActifsDe(R, runner, t.id);
+      if (actifs.length) blocSousFils = `\nÉtat de tes sous-fils : ${actifs.map(sf => `« ${sf.title} » (${sf.id}) : ${decrireEtatFil(sf.id, { db, runner, now })}`).join(' ; ')}.`;
+    }
+    const cibleFil = cond?.fil ? (() => { try { return db.getThread(cond.fil); } catch { return null; } })() : null;
     const texte = cond
       ? (remplie ? `⏰ Réveil : ${remplie}\n(Tu attendais ${decrireCondition(cond)} : ${r.texte}. Fais la suite, puis rends le résultat.)`
-        : `⏰ Réveil : délai d'attente atteint, ${decrireCondition(cond)} n'est toujours pas arrivée.\n(${r.texte}. Décide de la suite : relancer, prévenir l’utilisateur, ou arrêter.)`)
-      : `⏰ Rappel : ${r.texte}`;
+        : `⏰ Réveil de secours : délai d'attente atteint, ${decrireCondition(cond)}${cibleFil ? ` (« ${cibleFil.title} »)` : ''} n'est toujours pas arrivée.${etatCible ? `\nÉtat réel du sous-fil : ${etatCible}.` : ''}\n(${r.texte}. Regarde son état avec lire_fil, puis décide de la suite : relancer, prévenir l’utilisateur, ou arrêter.)`)
+      : `⏰ Rappel : ${r.texte}${blocSousFils}`;
     if (r.agir) {
       if (runner.running.has(t.id)) runner.enqueue(t, texte, 'auto', 'jacquard');
-      else runner.runTurn({ thread: t, sel: 'auto', author: 'jacquard', text: cond ? texte : `${texte}\n(Réveil programmé : fais ce qui était prévu, puis rends compte en quelques lignes.)` }).catch(() => {});
+      else runner.runTurn({ thread: t, sel: 'auto', author: 'jacquard', text: cond ? texte : `${texte}\n(Réveil programmé : fais ce qui était prévu${blocSousFils ? ', regarde l’état des sous-fils avec lire_fil' : ''}, puis rends compte en quelques lignes.)` }).catch(() => {});
     } else { const m = db.addMessage({ thread_id: t.id, role: 'user', author: 'jacquard', content: texte }); runner.emit({ type: 'message', thread_id: t.id, project_id: t.project_id, message: m }); }
     try { notifier(r.owner || 'proprio', { type: 'rappel', titre: `${cond ? 'Réveil' : 'Rappel'} · ${titreFil(t.id)}`, corps: cond ? (remplie || 'délai d’attente atteint') : r.texte, url: lienFil(t.project_id, t.id), tag: `fil-${t.id}`, thread_id: t.id }); } catch {}
     runner.logActivity?.({ project_id: t.project_id, thread_id: t.id, agent: 'jacquard', texte: texte.split('\n')[0].slice(0, 200) });
-    faits.push({ id: r.id, fil: t.id, condition: cond, remplie: !!remplie, du });
+    faits.push({ id: r.id, fil: t.id, condition: cond, remplie: !!remplie, du, ...(etatCible ? { etat_cible: etatCible } : {}) });
   }
   return faits;
 }

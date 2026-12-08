@@ -22,7 +22,10 @@ export function retirerReaction(meta, emoji, par = 'jacquard') {
  * Branche sur le bus du runner : 👀 sur le dernier message de l’utilisateur quand un tour dure plus de `delaiMs`, retirée à la
  * fin du tour. deps : { db, bus, emit, delaiMs }
  */
-export function brancherReactions({ db, bus, emit, delaiMs = 6000 }) {
+// Fiche 13 (07/12) : deux états distincts. DÈS LA RÉCEPTION (début du tour, délai 0) 👀 = « vu, je m'y mets » ; à la fin
+// d'un tour réussi ✅ = « fait » (libellés dans web/accuse.js). Seul le message qui a lancé le tour est marqué : si le
+// dernier message « user » du fil n'est pas de l’utilisateur (réveil automatique, relais), rien n'est posé.
+export function brancherReactions({ db, bus, emit, delaiMs = 0 }) {
   const minuteurs = new Map(), poses = new Map();
   const lire = id => db.raw.prepare(`SELECT id, meta FROM messages WHERE id = ?`).get(id);
   const ecrire = (id, meta) => db.raw.prepare(`UPDATE messages SET meta = ? WHERE id = ?`).run(JSON.stringify(meta), id);
@@ -35,8 +38,9 @@ export function brancherReactions({ db, bus, emit, delaiMs = 6000 }) {
       minuteurs.set(th, setTimeout(() => {
         minuteurs.delete(th);
         try {
-          const m = db.raw.prepare(`SELECT id, meta FROM messages WHERE thread_id = ? AND role = 'user' AND author = 'proprio' ORDER BY id DESC LIMIT 1`).get(th);
-          if (!m) return;
+          const dernier = db.raw.prepare(`SELECT id, author, meta FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`).get(th);
+          if (!dernier || dernier.author !== 'proprio') return;
+          const m = dernier;
           ecrire(m.id, poserReaction(metaDe(m), EMOJI_TRAVAIL)); poses.set(th, m.id);
           emit({ type: 'message_maj', thread_id: th, project_id: ev.project_id, id: m.id });
         } catch {}

@@ -4,7 +4,7 @@
 // changement de comportement ; la route a répondu quand les en-têtes sont partis.
 
 
-export function createRoutesTelephone({ push, notifPrefs, appareilDe, securite, db, owns, titreFil, ordreBarre, json, readBody }) {
+export function createRoutesTelephone({ push, notifPrefs, appareilDe, securite, db, owns, titreFil, ordreBarre, absence = null, runner = null, json, readBody }) {
   /** Rend true si la route a répondu (la réponse est partie), false sinon (route suivante dans server/index.mjs). */
   return async function routesTelephone(req, res, { p, q, U }) {
     let m;
@@ -16,6 +16,26 @@ export function createRoutesTelephone({ push, notifPrefs, appareilDe, securite, 
       const r = await push.envoyer(req.user.id, { type: 'test', titre: 'Jacquard · notification de test', corps: `Envoyée depuis ${appareilDe(req)} à ${new Date().toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' })}`, url: '/#/attente', tag: 'test' });
       return json(res, 200, { ok: r.some(x => x.statut >= 200 && x.statut < 300), resultats: r });
     }
+    // Mode absent (« je suis absent jusqu'à … », fiche 11) : même état sur téléphone et PC.
+    if (p === '/api/absence' && req.method === 'GET' && absence) return json(res, 200, absence.lire(req.user.id));
+    if (p === '/api/absence' && req.method === 'PUT' && absence) {
+      const b = await readBody(req);
+      try {
+        if (b.actif === false || b.mode === 'off') {
+          const r = absence.terminer(req.user.id, { auto: false });
+          runner?.emit({ type: 'absence', user_id: req.user.id, ...r });
+          securite.audit(req, { action: 'absence-fin', mises_de_cote: r.mises_de_cote.length });
+          return json(res, 200, r);
+        }
+        const r = absence.activer(req.user.id, { mode: b.mode ?? null, jusqu: b.jusqu ?? null, duree_min: b.duree_min ?? null, raison: b.raison ?? null, source: 'reglage' });
+        runner?.emit({ type: 'absence', user_id: req.user.id, ...r });
+        securite.audit(req, { action: 'absence-debut', jusqu: r.jusqu || 'retour' });
+        return json(res, 200, r);
+      } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    // Interrupteur global « Notifications : marche / silencieux » (06/12) : même état sur le téléphone et le PC.
+    if (p === '/api/push/silence' && req.method === 'GET') return json(res, 200, push.silence(req.user.id));
+    if (p === '/api/push/silence' && req.method === 'PUT') { const b = await readBody(req); try { const r = push.reglerSilence(req.user.id, b.mode ?? null); securite.audit(req, { action: 'push-silence', mode: b.mode ?? 'off' }); return json(res, 200, r); } catch (e) { return json(res, 400, { error: e.message }); } }
     if (p === '/api/push/journal' && req.method === 'GET') return json(res, 200, push.journal(req.user.id, Math.min(100, Number(q('n')) || 20)));
     // « Reprendre là où j'étais » : dernier fil ouvert, gardé côté serveur (le même sur le PC et le téléphone).
     if (p === '/api/moi/dernier' && req.method === 'GET') { const r = db.raw.prepare(`SELECT project_id, thread_id, appareil, at FROM dernier_fil WHERE user_id = ?`).get(U.id); const t = r && db.getThread(r.thread_id); return json(res, 200, t && owns(U, t.project_id) ? { ...r, titre: titreFil(t.id) } : {}); }

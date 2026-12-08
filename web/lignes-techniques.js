@@ -19,6 +19,7 @@ const vide = v => v == null || (typeof v === 'string' && !v.trim()) || (typeof v
 /** Détail d'une étape (entrée puis « → sortie ») ; '' quand il n'y a rien à montrer (pas de bloc de code vide). */
 export function detailEtape(t = {}) {
   const entree = vide(t.input) ? '' : JSON.stringify(t.input, null, 1);
-  const sortie = nettoyerSortieOutil(t.result).trim();
+  // Blocs de code vides (« ``` ``` ») et puces vides retirés : rien à lire (07/12).
+  const sortie = nettoyerSortieOutil(t.result).replace(/```\w*\s*```/g, '').replace(/^\s*[-*•]\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   return [entree, sortie ? `→ ${sortie}` : ''].filter(Boolean).join('\n');
 }

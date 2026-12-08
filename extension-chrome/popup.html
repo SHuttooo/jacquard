@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Jacquard</title>
+<style>
+body{font:13px system-ui,sans-serif;width:300px;margin:0;padding:14px;background:#14161c;color:#e6e6ea}
+h1{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}h1 img{width:20px;height:20px}
+label{display:block;margin:8px 0 3px;color:#a9adb8}input[type=text]{width:100%;box-sizing:border-box;padding:6px 8px;border-radius:6px;border:1px solid #333845;background:#1c1f27;color:#e6e6ea}
+button{margin-top:10px;width:100%;padding:7px;border:0;border-radius:6px;background:linear-gradient(90deg,#8b7cf6,#2dd4bf);color:#fff;font-weight:600;cursor:pointer}
+.ligne{display:flex;justify-content:space-between;align-items:center;margin:8px 0}.muted{color:#8d92a0;font-size:12px;line-height:1.4}.err{color:#f59e9e}
+.bascule{position:relative;width:38px;height:22px}.bascule input{opacity:0;width:0;height:0}.bascule span{position:absolute;inset:0;border-radius:11px;background:#3a3f4b;cursor:pointer;transition:.2s}
+.bascule span:before{content:"";position:absolute;width:16px;height:16px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.2s}.bascule input:checked+span{background:#2dd4bf}.bascule input:checked+span:before{transform:translateX(16px)}
+a{color:#94bde0}
+</style></head><body>
+<h1><img src="icone-48.png" alt="">Jacquard</h1>
+<div id="relie" hidden>
+  <div class="ligne"><b>Les agents peuvent agir</b><label class="bascule"><input type="checkbox" id="actif"><span></span></label></div>
+  <div class="muted" id="etat"></div>
+  <p class="muted">Seulement dans le groupe d’onglets « Jacquard ». Jamais de compte Google, de paiement ni de mot de passe ; un bouton qui envoie ou publie te demande une carte dans Jacquard.</p>
+  <button id="delier" style="background:#2a2e38">Délier ce Chrome</button>
+</div>
+<div id="nonrelie" hidden>
+  <p class="muted">Dans Jacquard › Réglages › PC › Chrome du PC, clique « Afficher un code », puis colle-le ici.</p>
+  <label for="serveur">Adresse de Jacquard</label><input type="text" id="serveur" placeholder="https://…:8444">
+  <label for="code">Code</label><input type="text" id="code" placeholder="ABCD-EFGH" autocomplete="off">
+  <button id="relier">Relier</button>
+  <p class="err" id="err"></p>
+</div>
+<script src="popup.js" type="module"></script>
+</body></html>

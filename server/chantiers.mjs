@@ -26,7 +26,8 @@ export const idCourt = threadId => String(threadId || '').replace(/[^\w-]/g, '')
 export const brancheDe = threadId => `chantier/${idCourt(threadId)}`;
 
 // demandeDe(threadId) → texte de la demande du fil (périmètre strict à la livraison, #16) ; null = pas de contrôle.
-export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-next'), dossier = join(root, 'data', 'chantiers'), demandeDe = null }) {
+// sansResynchro(threadId) → true : chantier jamais remis à jour sur next à la reprise (chantiers du Pilote Évolution, 07/12).
+export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-next'), dossier = join(root, 'data', 'chantiers'), demandeDe = null, sansResynchro = () => false }) {
   const env = { ...process.env, ...ID_SERVEUR, GIT_TERMINAL_PROMPT: '0' };
   const git = (args, cwd = root) => execFileSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 }).trim();
   const tryGit = (args, cwd) => { try { return git(args, cwd); } catch { return null; } };
@@ -48,7 +49,11 @@ export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-n
       if (tryGit(['rev-parse', '--verify', '--quiet', br])) git(['worktree', 'add', dir, br]);
       else git(['worktree', 'add', '-b', br, dir, BRANCHE_BASE]);
     }
-    resynchroniser(threadId, dir);
+    // Chantier d'un lot du Pilote (07/12, lot 12) : PAS de remise à jour sur next. Fusionner next à la reprise embarquait des
+    // commits pas encore en service (groupe en test) : le lot semblait « toucher le noyau », la relecture lisait le mauvais
+    // périmètre, et sa livraison aurait emporté ces commits. Le Pilote le vérifie sur sa base et le recale lui-même.
+    let fige = false; try { fige = !!sansResynchro(threadId); } catch {}
+    if (!fige) resynchroniser(threadId, dir);
     const admin = adminDe(dir), c = commun();
     // Le journal des refs de la branche doit exister avant le lancement (le bac à sable n'ouvre que des chemins existants).
     for (const d of [join(c, 'refs', 'heads', 'chantier'), join(c, 'logs', 'refs', 'heads', 'chantier')]) { try { mkdirSync(d, { recursive: true }); } catch {} }

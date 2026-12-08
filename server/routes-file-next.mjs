@@ -36,7 +36,7 @@ export function fileNextDe({ db, runner = null, prevenir = null, maxVerts = null
  * Une seule ligne dans « En attente de toi » tant que la file next est pleine (accord du 03/12) ; écartée d'elle-même quand
  * la file redescend. attente : server/attente.mjs (dépôt interne, aucun bouton Exécuter). Rend l'état.
  */
-export function createAlerteFilePleine({ db, fileNext, attente, journal = () => {} }) {
+export function createAlerteFilePleine({ db, fileNext, attente, journal = () => {}, demande = true }) {
   const ouverte = () => { try { return db.raw.prepare(`SELECT id, titre FROM demandes WHERE cle LIKE 'file-next-pleine:%' AND statut = 'ouverte' ORDER BY id DESC LIMIT 1`).get() || null; } catch { return null; } };
   // Dernière demande « file pleine » fermée, quelle qu'en soit la raison (06/12 : Q154 écartée puis recréée en Q157 pour les
   // MÊMES lots). Signature = ids des lots, gardée dans la clé.
@@ -48,6 +48,9 @@ export function createAlerteFilePleine({ db, fileNext, attente, journal = () => 
       const d = derniere(), sig = signature(p);
       // Écartée par l’utilisateur (pas par la file redescendue) pour les mêmes lots : on ne la redemande pas.
       if (d && d.statut !== 'ouverte' && String(d.cle).startsWith(`file-next-pleine:${sig}:`) && !/redescendue|déjà en service/.test(String(d.reponse || ''))) return { pleine: true, deja_ecartee: d.id };
+      // Panneau fluide (07/12, Q231) : demande: false → plus de « écris ok next » demandé à l’utilisateur (un lot vert passe par
+      // l'intégration groupée) ; la file pleine est seulement notée au journal. Rien n'est déposé.
+      if (!demande) { journal(`File next pleine (${p.n}/${p.max}) : notée, aucune demande à l’utilisateur (intégration groupée)`); return { pleine: true, depose: null, note: true }; }
       const r = attente.deposer({ type: 'geste', interne: true, cle: `file-next-pleine:${sig}:${Date.now()}`, from: 'jacquard-next',
         titre: `File de déploiement pleine : ${p.n} lots verts attendent ta mise en service (« ok next »)`,
         detail: `Le Pilote Évolution ne prend plus de nouvelle fiche tant que la file next a ${p.max} lots ou plus. Lots : ${p.lots.map(l => `${l.id} « ${l.titre} » (${l.branche})`).join(' ; ')}. Écris « ok next » dans le fil du lot en tête, ou retire un lot (Réglages › Évolution).` });

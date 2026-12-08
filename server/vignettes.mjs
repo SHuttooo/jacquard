@@ -17,6 +17,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
+import zlib from 'node:zlib';
 
 const TYPES_OK = /^image\/(png|jpe?g|webp|gif|avif)$/i;
 const MAX_PAGE = 800 * 1024, MAX_IMAGE = 3 * 1024 * 1024, DELAI = 6000, ECHEC_TTL = 24 * 3600 * 1000;
@@ -87,24 +88,106 @@ export function adresseValide(u) {
   return x;
 }
 
-/** Image principale d'une page HTML (adresse absolue) ou null. */
-export function imageDePage(html, base) {
+// Ordre des candidats (07/12, « les images étaient toutes les mêmes ») : la photo du PRODUIT d'abord (JSON-LD Product,
+// image Amazon, microdonnée itemprop=image), puis seulement l'image de partage (og:image, twitter:image) : sur un
+// comparateur ou un agrégateur (GPU PRIX…), l'og:image est une bannière du site, la même pour toutes les fiches.
+const JSONLD_RE = /<script[^>]+type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+const decodeEntites = s => String(s || '').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+function imagesJsonLd(h) {
+  const out = []; let m; JSONLD_RE.lastIndex = 0;
+  while ((m = JSONLD_RE.exec(h)) && out.length < 6) {
+    const brut = m[1].trim().replace(/^<!--|-->$/g, '');
+    let j; try { j = JSON.parse(brut); } catch { try { j = JSON.parse(decodeEntites(brut)); } catch { continue; } }
+    const pile = [j];
+    for (let n = 0; pile.length && n < 300; n++) {
+      const x = pile.pop();
+      if (Array.isArray(x)) { pile.push(...x); continue; }
+      if (!x || typeof x !== 'object') continue;
+      const t = [].concat(x['@type'] || []).map(String);
+      if (t.some(v => /^(Product|ProductGroup|IndividualProduct)$/.test(v)) && x.image) {
+        for (const i of [].concat(x.image)) { const u = typeof i === 'string' ? i : i?.url || i?.contentUrl; if (u) out.push(String(u)); }
+      }
+      if (x['@graph']) pile.push(x['@graph']);
+      if (x.mainEntity) pile.push(x.mainEntity);
+    }
+  }
+  return out;
+}
+
+/** Images candidates d'une page HTML, de la plus sûre à la moins sûre : [{ url, origine }] (adresses absolues). */
+export function imagesDePage(html, base) {
   const h = String(html);
   const meta = (attr, val) => {
     const re = new RegExp(`<meta[^>]+${attr}\\s*=\\s*["']${val}["'][^>]*>`, 'i'); const m = h.match(re); if (!m) return null;
     return m[0].match(/content\s*=\s*["']([^"']+)["']/i)?.[1] || null;
   };
+  const srcsetMax = v => String(v || '').split(',').map(x => x.trim().split(/\s+/)[0]).filter(u => u && !/^data:/i.test(u)).pop() || null;
+  const imgItemprop = h.match(/<img\b[^>]+itemprop\s*=\s*["']image["'][^>]*>/i)?.[0] || '';
+  const attrImg = (tag, noms) => { for (const a of noms) { const v = tag.match(new RegExp(`\\b${a}\\s*=\\s*["']([^"']+)["']`, 'i'))?.[1]; if (v && !/^data:/i.test(v)) return a.includes('srcset') ? srcsetMax(v) : v; } return null; };
+  // Galeries / lazy-load marchands (LDLC, Materiel.net, Prestashop, Magento…) : data-zoom-image, data-src sur CDN produits, preload LCP.
+  const preloadImg = h.match(/<link\b[^>]+rel\s*=\s*["']preload["'][^>]+as\s*=\s*["']image["'][^>]*>/i)?.[0]
+    || h.match(/<link\b[^>]+as\s*=\s*["']image["'][^>]+rel\s*=\s*["']preload["'][^>]*>/i)?.[0] || '';
+  const zoomProduit = h.match(/<(?:img|a|source)\b[^>]+(?:data-zoom-image|data-large-image|data-full-image|data-hires)\s*=\s*["']([^"']+)["']/i)?.[1] || null;
+  const lazyProduit = h.match(/<img\b[^>]+(?:data-src|data-lazy-src|data-original)\s*=\s*["'](https?:\/\/[^"']+\/(?:products?|produits?|media)\/[^"']+\.(?:jpe?g|png|webp|avif)[^"']*)["']/i)?.[1]
+    || h.match(/<img\b[^>]+src\s*=\s*["'](https?:\/\/media\.(?:ldlc\.com|materiel\.net)\/[^"']+\/products\/[^"']+\.(?:jpe?g|png|webp|avif)[^"']*)["']/i)?.[1]
+    || null;
   const cands = [
-    meta('property', 'og:image:secure_url'), meta('property', 'og:image'), meta('name', 'og:image'),
-    meta('name', 'twitter:image'), meta('property', 'twitter:image'), meta('itemprop', 'image'),
-    h.match(/<link[^>]+rel=["']image_src["'][^>]*href=["']([^"']+)["']/i)?.[1],
-    h.match(/data-old-hires=["'](https?:[^"']+)["']/i)?.[1],                       // Amazon
-    h.match(/"hiRes"\s*:\s*"(https?:[^"]+)"/)?.[1], h.match(/"large"\s*:\s*"(https?:[^"]+\.jpg)"/)?.[1],
-    h.match(/<img[^>]+id=["']landingImage["'][^>]*src=["'](https?:[^"']+)["']/i)?.[1],
-    h.match(/"image"\s*:\s*"(https?:[^"]+\.(?:jpe?g|png|webp)[^"]*)"/i)?.[1],     // JSON-LD Product
-  ].filter(Boolean);
-  for (const c of cands) { try { const u = new URL(c.replace(/&amp;/g, '&'), base); if (/^https?:$/.test(u.protocol)) return u.href; } catch {} }
+    ...imagesJsonLd(h).map(u => [u, 'produit']),
+    [h.match(/data-old-hires=["'](https?:[^"']+)["']/i)?.[1], 'produit'],                       // Amazon
+    [h.match(/"hiRes"\s*:\s*"(https?:[^"]+)"/)?.[1], 'produit'], [h.match(/"large"\s*:\s*"(https?:[^"]+\.jpg)"/)?.[1], 'produit'],
+    [h.match(/<img[^>]+id=["']landingImage["'][^>]*src=["'](https?:[^"']+)["']/i)?.[1], 'produit'],
+    [zoomProduit, 'produit'],
+    [attrImg(imgItemprop, ['data-zoom-image', 'data-src', 'data-lazy-src', 'data-original', 'data-srcset', 'srcset', 'src']), 'produit'],
+    [meta('itemprop', 'image'), 'produit'],
+    [lazyProduit, 'produit'],
+    [preloadImg ? attrImg(preloadImg, ['href', 'imagesrcset']) : null, 'produit'],
+    [h.match(/"image"\s*:\s*"(https?:[^"]+\.(?:jpe?g|png|webp|avif)[^"]*)"/i)?.[1], 'produit'],     // JSON-LD mal formé
+    [meta('property', 'og:image:secure_url'), 'partage'], [meta('property', 'og:image'), 'partage'], [meta('name', 'og:image'), 'partage'],
+    [meta('name', 'twitter:image'), 'partage'], [meta('property', 'twitter:image'), 'partage'],
+    [h.match(/<link[^>]+rel=["']image_src["'][^>]*href=["']([^"']+)["']/i)?.[1], 'partage'],
+  ];
+  const vus = new Set(), out = [];
+  for (const [c, origine] of cands) {
+    if (!c) continue;
+    try { const u = new URL(c.replace(/&amp;/g, '&').replace(/\\\//g, '/'), base); if (/^https?:$/.test(u.protocol) && !vus.has(u.href)) { vus.add(u.href); out.push({ url: u.href, origine }); } } catch {}
+  }
+  return out;
+}
+/** Image principale d'une page HTML (adresse absolue) ou null. */
+export function imageDePage(html, base) { return imagesDePage(html, base)[0]?.url || null; }
+
+/** Largeur et hauteur d'une image png, jpeg, gif ou webp (en-tête seulement), ou null. */
+export function dimensions(b) {
+  try {
+    if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { l: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+    if (b.length > 10 && b.toString('latin1', 0, 3) === 'GIF') return { l: b.readUInt16LE(6), h: b.readUInt16LE(8) };
+    if (b.length > 30 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') {
+      const k = b.toString('latin1', 12, 16);
+      if (k === 'VP8X') return { l: 1 + b.readUIntLE(24, 3), h: 1 + b.readUIntLE(27, 3) };
+      if (k === 'VP8 ') return { l: b.readUInt16LE(26) & 0x3fff, h: b.readUInt16LE(28) & 0x3fff };
+      if (k === 'VP8L') { const v = b.readUInt32LE(21); return { l: (v & 0x3fff) + 1, h: ((v >> 14) & 0x3fff) + 1 }; }
+    }
+    if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < b.length) {
+        if (b[i] !== 0xff) { i++; continue; }
+        const m = b[i + 1];
+        if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { l: b.readUInt16BE(i + 7), h: b.readUInt16BE(i + 5) };
+        if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+        i += 2 + b.readUInt16BE(i + 2);
+      }
+    }
+  } catch {}
   return null;
+}
+
+/** Raison pour laquelle une image ne montre sans doute PAS le produit (logo, bannière de partage, pixel), ou ''. */
+export function imageDouteuse(adresse, dim, origine = 'partage') {
+  if (/(^|[\/_.-])(logo|favicon|sprite|placeholder|no[-_]?image|blank|spacer|pixel|transparent|default[-_]?(og|share|image))([\/_.-]|$)/i.test(String(adresse))) return 'logo ou image par défaut';
+  if (dim && (dim.l < 64 || dim.h < 64)) return 'trop petite';
+  // Bannière de partage (Open Graph 1200×630, Twitter 2:1) : un texte sur fond, pas une photo de produit.
+  if (dim && origine === 'partage' && dim.l / dim.h >= 1.85 && dim.l / dim.h <= 2.05) return 'bannière de partage du site';
+  return '';
 }
 
 /** Résolution DNS pour http(s).request : refuse si UNE des adresses n'est pas publique ; la connexion utilise
@@ -140,49 +223,101 @@ export function requeteSure(lookup = dnsLookup) {
   });
 }
 
-export function createVignettes({ dataDir, fetch, lookup = dnsLookup } = {}) {
+function createObtention({ fetch, lookup = dnsLookup, verifierAdresse } = {}) {
   // Par défaut : requête Node épinglée sur l'IP vérifiée (anti DNS rebinding). Un « fetch » donné ne sert qu'aux tests.
   const f = fetch || requeteSure(lookup);
-  const dossier = join(dataDir, 'vignettes'); mkdirSync(dossier, { recursive: true });
-  const enCours = new Map();
 
   async function verifierHote(x) {
     const h = x.hostname.replace(/^\[|\]$/g, '');
     const ips = net.isIP(h) ? [{ address: h }] : await lookup(h, { all: true });
     if (!ips.length || !ips.every(i => ipPublique(i.address))) throw new Error('adresse non publique');
   }
-  // Requête sûre : chaque saut (redirection) revérifié ; corps lu jusqu'à max octets.
+  // Requête sûre : chaque saut (redirection) revérifié ; corps lu jusqu'à max octets (décompressé si gzip, br, deflate :
+  // Amazon répond compressé même sans le demander, 07/12).
   async function obtenir(u, max, accept) {
     let x = adresseValide(u); if (!x) throw new Error('adresse refusée');
     for (let saut = 0; saut < 4; saut++) {
+      verifierAdresse?.(x);
       await verifierHote(x);
       const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), DELAI);
       try {
-        const r = await f(x.href, { redirect: 'manual', signal: ctl.signal, headers: { 'user-agent': UA, accept, 'accept-language': 'fr-FR,fr;q=0.9,en;q=0.5' } });
+        const r = await f(x.href, { redirect: 'manual', signal: ctl.signal, headers: { 'user-agent': UA, accept, 'accept-language': 'fr-FR,fr;q=0.9,en;q=0.5', 'accept-encoding': 'gzip, deflate, br' } });
         if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { try { r.body?.destroy?.(); } catch {} x = adresseValide(new URL(r.headers.get('location'), x).href); if (!x) throw new Error('redirection refusée'); continue; }
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) {
+          r.body?.destroy?.();
+          throw new Error(`HTTP ${r.status}`);
+        }
         const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const enc = (r.headers.get('content-encoding') || '').trim().toLowerCase();
         const morceaux = []; let n = 0;
         try { for await (const c of r.body) { n += c.length; if (n > max) { if (TYPES_OK.test(type)) throw new Error('image trop lourde'); break; } morceaux.push(c); } }
         finally { try { r.body?.destroy?.(); } catch {} }
-        return { type, corps: Buffer.concat(morceaux), url: x.href };
+        let corps = Buffer.concat(morceaux);
+        if (/^(gzip|x-gzip|deflate|br)$/.test(enc)) {
+          const opts = { maxOutputLength: TYPES_OK.test(type) ? MAX_IMAGE : MAX_PAGE * 4, finishFlush: zlib.constants.Z_SYNC_FLUSH };
+          try { corps = enc === 'br' ? zlib.brotliDecompressSync(corps, { maxOutputLength: opts.maxOutputLength, finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH }) : enc === 'deflate' ? zlib.inflateSync(corps, opts) : zlib.gunzipSync(corps, opts); }
+          catch (e) { if (TYPES_OK.test(type)) throw new Error('image illisible'); corps = Buffer.alloc(0); }
+        }
+        return { type, corps, url: x.href };
       } finally { clearTimeout(t); }
     }
     throw new Error('trop de redirections');
   }
+  return obtenir;
+}
 
+export async function obtenirImagePublique(url, options) {
+  const image = await createObtention(options)(url, MAX_IMAGE, 'image/avif,image/webp,image/png,image/jpeg,image/*');
+  if (!TYPES_OK.test(image.type)) throw new Error('pas une image');
+  return image.corps;
+}
+
+export function createVignettes({ dataDir, fetch, lookup } = {}) {
+  const obtenir = createObtention({ fetch, lookup });
+  const dossier = join(dataDir, 'vignettes'); mkdirSync(dossier, { recursive: true });
+  const enCours = new Map();
+  // Image « générique » (07/12) : la MÊME image servie pour deux pages différentes d'un même site = bannière ou logo
+  // du site, pas la photo du produit. Index { site: { empreinte: page } } gardé sur le disque.
+  const fIndex = join(dossier, '_par-site.json');
+  let parSite = {}; try { parSite = JSON.parse(readFileSync(fIndex, 'utf8')); } catch {}
+
+  // Meilleure image d'une adresse : l'image elle-même, ou la photo du produit trouvée dans la page (3 essais au plus).
   async function chercher(u) {
     const r = await obtenir(u, MAX_PAGE, 'text/html,image/avif,image/webp,image/*;q=0.9,*/*;q=0.5');
-    if (TYPES_OK.test(r.type)) return r;
+    if (TYPES_OK.test(r.type)) return { ...r, douteuse: imageDouteuse(r.url, dimensions(r.corps), 'produit') };
     if (!/html/.test(r.type)) throw new Error('ni page ni image');
-    const im = imageDePage(r.corps.toString('utf8'), r.url);
-    if (!im) throw new Error('pas d\'image sur la page');
-    const i = await obtenir(im, MAX_IMAGE, 'image/avif,image/webp,image/png,image/jpeg,image/*');
-    if (!TYPES_OK.test(i.type)) throw new Error('pas une image');
-    return i;
+    const cands = imagesDePage(r.corps.toString('utf8'), r.url).slice(0, 4);
+    if (!cands.length) throw new Error('pas d\'image sur la page');
+    let secours = null, essais = 0;
+    for (const c of cands) {
+      if (imageDouteuse(c.url, null, c.origine)) continue;
+      if (++essais > 3) break;
+      let i; try { i = await obtenir(c.url, MAX_IMAGE, 'image/avif,image/webp,image/png,image/jpeg,image/*'); } catch { continue; }
+      if (!TYPES_OK.test(i.type)) continue;
+      const d = imageDouteuse(i.url, dimensions(i.corps), c.origine);
+      if (!d) return { ...i, douteuse: '' };
+      secours ||= { ...i, douteuse: d };
+    }
+    if (secours) return secours;
+    throw new Error('pas de photo du produit sur la page');
   }
 
-  /** { type, corps } ou null (échec gardé 24 h en cache pour ne pas réessayer en boucle). */
+  function noterSite(source, corps, cle) {
+    let site, chemin; try { const x = new URL(source); site = x.hostname.replace(/^www\./, ''); chemin = x.pathname.replace(/\/+$/, ''); } catch { return false; }
+    const e = createHash('sha1').update(corps).digest('hex').slice(0, 16);
+    const s = (parSite[site] ||= {});
+    const deja = s[e];
+    if (!deja) { s[e] = { page: chemin, cle }; if (Object.keys(s).length > 300) delete s[Object.keys(s)[0]]; }
+    else if (deja.page !== chemin) {
+      // Même image pour deux pages : générique. On le note aussi sur la première page (elle était déjà en cache).
+      try { const fj = join(dossier, deja.cle + '.json'); const m = JSON.parse(readFileSync(fj, 'utf8')); if (m.ok && !m.generique) writeFileSync(fj, JSON.stringify({ ...m, generique: true })); } catch {}
+    }
+    try { writeFileSync(fIndex, JSON.stringify(parSite)); } catch {}
+    return !!deja && deja.page !== chemin;
+  }
+
+  /** { type, corps, faible } ou null (échec gardé 24 h en cache pour ne pas réessayer en boucle).
+   *  faible : l'image ne montre sans doute pas le produit (bannière du site, logo, même image que d'autres pages). */
   async function vignette(u) {
     if (!adresseValide(u)) return null;
     const cle = createHash('sha1').update(String(u)).digest('hex');
@@ -190,20 +325,37 @@ export function createVignettes({ dataDir, fetch, lookup = dnsLookup } = {}) {
     if (existsSync(fj)) {
       try {
         const m = JSON.parse(readFileSync(fj, 'utf8'));
-        if (m.ok && existsSync(fi)) return { type: m.type, corps: readFileSync(fi) };
+        if (m.ok && existsSync(fi)) return { type: m.type, corps: readFileSync(fi), faible: !!(m.douteuse || m.generique) };
         if (!m.ok && Date.now() - statSync(fj).mtimeMs < ECHEC_TTL) return null;
       } catch {}
     }
     if (enCours.has(cle)) return enCours.get(cle);
-    const p = chercher(u).then(r => { writeFileSync(fi, r.corps); writeFileSync(fj, JSON.stringify({ ok: true, type: r.type, source: u, image: r.url })); return { type: r.type, corps: r.corps }; })
+    const p = chercher(u).then(r => {
+      const generique = noterSite(u, r.corps, cle);
+      writeFileSync(fi, r.corps); writeFileSync(fj, JSON.stringify({ ok: true, type: r.type, source: u, image: r.url, ...(r.douteuse ? { douteuse: r.douteuse } : {}), ...(generique ? { generique: true } : {}) }));
+      return { type: r.type, corps: r.corps, faible: !!(r.douteuse || generique) };
+    })
       .catch(e => { try { writeFileSync(fj, JSON.stringify({ ok: false, source: u, erreur: String(e?.message || e).slice(0, 200) })); } catch {} return null; })
       .finally(() => enCours.delete(cle));
     enCours.set(cle, p);
     return p;
   }
 
+  // GET /api/vignette?u=<image>&u=<page>[&p=1] : adresses essayées dans l'ordre. p=1 (carte produit) : une image
+  // « faible » (bannière, logo, image commune à tout le site) est refusée → la carte montre sa vignette propre.
   async function route(req, res, { q }) {
-    const r = await vignette(q('u') || '');
+    let adresses = [];
+    try { adresses = new URL(req.url, 'http://x').searchParams.getAll('u'); } catch {}
+    if (!adresses.length && q) adresses = [q('u') || ''];
+    const produit = (() => { try { return new URL(req.url, 'http://x').searchParams.get('p') === '1'; } catch { return false; } })();
+    let r = null, faible = null;
+    for (const u of adresses.slice(0, 3)) {
+      const x = await vignette(u);
+      if (!x) continue;
+      if (!x.faible) { r = x; break; }
+      faible ||= x;
+    }
+    if (!r && faible && !produit) r = faible;
     if (!r) { res.writeHead(404, { 'cache-control': 'private, max-age=3600' }); return res.end(); }
     res.writeHead(200, { 'content-type': r.type, 'cache-control': 'private, max-age=604800', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" });
     return res.end(r.corps);

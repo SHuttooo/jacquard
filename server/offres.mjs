@@ -110,6 +110,58 @@ export function offreDePage(html, adresse = '') {
  * Page de résultats (recherche d'une marketplace, liste d'un comparateur) : chaque produit publié en données structurées
  * (ItemList / plusieurs Product) → [{ nom, prix, devise, lien, image, note, nb_avis, vendeur, disponibilite }], ou [].
  */
+// Extraction HTML de secours pour les pages de recherche marchandes sans JSON-LD (LDLC, Materiel.net…) :
+// tuiles <li> ou <article> contenant un lien vers une fiche produit, un prix (dont « 289€95 » / « 289€<sup>95</sup> ») et une photo.
+function produitsDeTuilesHtml(html, adresse = '') {
+  const h = String(html || '');
+  const sansBalises = t => decode(String(t || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  const abs = u => { try { const x = new URL(decode(u), adresse || undefined); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+  const fauxImg = u => !u || /^data:/i.test(u) || /(lazy|placeholder|blank|spacer|transparent|loader|loading|pixel|1x1|no[-_]?image|logo|picto|icon|badge|star)/i.test(u);
+  const prixDeBloc = b => {
+    const t = sansBalises(b);
+    const mEurSup = t.match(/(\d{1,3}(?:[ \u00a0\u202f.]\d{3})*)\s?€\s?(\d{2})(?!\d)/);
+    if (mEurSup) return Number(`${mEurSup[1].replace(/[\s\u00a0\u202f.]/g, '')}.${mEurSup[2]}`);
+    const mStd = t.match(/(\d{1,3}(?:[ \u00a0\u202f.]\d{3})*(?:[.,]\d{1,2})?)\s?€/);
+    if (mStd) return nombre(mStd[1]);
+    return null;
+  };
+  const vus = new Set(), out = [];
+  const blocs = [...h.matchAll(/<(li|article)\b[^>]*class=["'][^"']*(?:pdt-item|product|item|card)[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi)];
+  for (const m of blocs) {
+    const b = m[2];
+    const mLien = b.match(/<a\b[^>]+href=["']([^"'#]+(?:\/fiche\/|\/produit\/|\/product\/|\/dp\/)[^"'#]*)["'][^>]*>([\s\S]*?)<\/a>/i)
+      || b.match(/<h[234][^>]*>\s*<a\b[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!mLien) continue;
+    const lien = abs(mLien[1]);
+    if (!lien || vus.has(lien)) continue;
+    const prix = prixDeBloc(b);
+    if (prix == null || prix <= 0) continue;
+    let nom = sansBalises(mLien[2]);
+    if (nom.length < 4) {
+      const mTitre = b.match(/<h[234][^>]*>([\s\S]*?)<\/h[234]>/i) || b.match(/<img\b[^>]+alt=["']([^"']{6,200})["']/i);
+      if (mTitre) nom = sansBalises(mTitre[1]);
+    }
+    if (!nom || nom.length < 4) continue;
+    let image = null;
+    for (const im of b.matchAll(/<img\b([^>]*)>/gi)) {
+      const attrs = im[1];
+      for (const a of ['data-src', 'data-lazy-src', 'data-original', 'data-lazy', 'data-srcset', 'srcset', 'src']) {
+        const mv = attrs.match(new RegExp(`\\b${a}\\s*=\\s*["']([^"']+)["']`, 'i'));
+        if (!mv) continue;
+        const val = a.includes('srcset') ? mv[1].split(',').map(x => x.trim().split(/\s+/)[0]).filter(Boolean).pop() : mv[1];
+        const u = val ? abs(val) : null;
+        if (u && !fauxImg(u)) { image = u; break; }
+      }
+      if (image) break;
+    }
+    vus.add(lien);
+    const x = { nom: nom.slice(0, 160), prix, devise: 'EUR', lien, ...(image ? { image } : {}) };
+    out.push(x);
+    if (out.length >= 40) break;
+  }
+  return out.length >= 2 ? out : [];
+}
+
 export function produitsDeListe(html, adresse = '') {
   const vus = new Set(), out = [];
   for (const o of jsonLd(html)) {
@@ -125,7 +177,8 @@ export function produitsDeListe(html, adresse = '') {
     for (const k of Object.keys(x)) if (x[k] == null) delete x[k];
     out.push(x); if (out.length >= 40) break;
   }
-  return out.length >= 2 ? out : [];
+  if (out.length >= 2) return out;
+  return produitsDeTuilesHtml(html, adresse);
 }
 
 /** Adresses de recherche des marketplaces et comparateurs (lecture seule) : { site: url } pour une requête. */
@@ -154,15 +207,16 @@ export const RECHERCHES = {
  * vrais résultats, pas les pubs ni les menus). Rend [{ nom, prix, prix_barre?, lien, image?, vendeur?, port?, note?, avis? }].
  */
 export const TUILES_JS = `(() => {
-  const RX = /(\\d{1,3}(?:[ \\u00a0\\u202f.]\\d{3})*(?:[.,]\\d{1,2})?)\\s?€|€\\s?(\\d{1,3}(?:[ \\u00a0\\u202f.]\\d{3})*(?:[.,]\\d{1,2})?)/;
-  const num = t => { const m = String(t).match(RX); if (!m) return null; let s = (m[1] || m[2]).replace(/[\\s\\u00a0\\u202f]/g, ''); if (/,\\d{1,2}$/.test(s)) s = s.replace(/\\./g, '').replace(',', '.'); else if (/\\.\\d{3}$/.test(s)) s = s.replace(/\\./g, ''); const n = Number(s); return Number.isFinite(n) && n > 0 && n < 1e6 ? n : null; };
-  const prixEls = [...document.querySelectorAll('body *')].filter(e => { const t = e.textContent || ''; return t.length < 40 && RX.test(t) && ![...e.children].some(c => RX.test(c.textContent || '')); });
+  const RX = /(\\d{1,3}(?:[ \\u00a0\\u202f.]\\d{3})*)\\s?€\\s?(\\d{2})(?!\\d)|(\\d{1,3}(?:[ \\u00a0\\u202f.]\\d{3})*(?:[.,]\\d{1,2})?)\\s?€|€\\s?(\\d{1,3}(?:[ \\u00a0\\u202f.]\\d{3})*(?:[.,]\\d{1,2})?)/;
+  const num = t => { const m = String(t).match(RX); if (!m) return null; let s = m[1] && m[2] ? m[1].replace(/[\\s\\u00a0\\u202f.]/g, '') + '.' + m[2] : (m[3] || m[4]).replace(/[\\s\\u00a0\\u202f]/g, ''); if (/,\\d{1,2}$/.test(s)) s = s.replace(/\\./g, '').replace(',', '.'); else if (/\\.\\d{3}$/.test(s)) s = s.replace(/\\./g, ''); const n = Number(s); return Number.isFinite(n) && n > 0 && n < 1e6 ? n : null; };
+  const prixEls = [...document.querySelectorAll('body *')].filter(e => { const t = (e.textContent || '').replace(/\\s+/g, ' ').trim(); return t.length < 40 && RX.test(t) && ![...e.children].some(c => RX.test(c.textContent || '')); });
+  const vraiLien = r => [...(r.matches('a[href]') ? [r] : []), ...r.querySelectorAll('a[href]')].find(a => { const h = (a.getAttribute('href') || '').trim(); return h && !/^(#|javascript:)/i.test(h); }) || null;
   const tuiles = new Map();
   for (const p of prixEls) {
     let e = p;
-    for (let i = 0; i < 9 && e && e !== document.body; i++, e = e.parentElement) {
-      const img = e.querySelector('img'), a = e.matches('a[href]') ? e : e.querySelector('a[href]');
-      if (img && a) { if ((e.textContent || '').length < 900 && !tuiles.has(e)) tuiles.set(e, p); break; }
+    for (let i = 0; i < 12 && e && e !== document.body; i++, e = e.parentElement) {
+      const img = e.querySelector('img'), a = vraiLien(e);
+      if (img && a) { if ((e.textContent || '').replace(/\\s+/g, ' ').length < 1500 && !tuiles.has(e)) tuiles.set(e, p); break; }
     }
   }
   // Une tuile qui en contient une autre : on garde la plus petite.
@@ -173,13 +227,14 @@ export const TUILES_JS = `(() => {
   if (garde.length < 3) garde = l;
   const out = [];
   for (const t of garde.slice(0, 40)) {
-    const a = t.matches('a[href]') ? t : t.querySelector('a[href]');
+    const a = [...(t.matches('a[href]') ? [t] : []), ...t.querySelectorAll('a[href]')].find(x => /\\/(fiche|produit|product|dp)\\//i.test(x.getAttribute('href') || '')) || vraiLien(t);
+    if (!a) continue;
     const img = t.querySelector('img');
     const lignes = (t.innerText || t.textContent || '').split('\\n').map(s => s.trim()).filter(Boolean);
     const cand = [...t.querySelectorAll('h1,h2,h3,h4,[title],a[href]')].map(e => (e.getAttribute('title') || e.textContent || '').replace(/\\s+/g, ' ').trim()).filter(s => s.length >= 8 && !RX.test(s) && s.length < 200);
     const nom = cand.sort((x, y) => y.length - x.length)[0] || (img?.alt || '').trim() || lignes.find(s => s.length >= 8 && !RX.test(s));
     if (!nom) continue;
-    const prixL = [...t.querySelectorAll('*')].filter(e => RX.test(e.textContent || '') && (e.textContent || '').length < 40 && ![...e.children].some(c => RX.test(c.textContent || '')));
+    const prixL = [...t.querySelectorAll('*')].filter(e => RX.test(e.textContent || '') && (e.textContent || '').replace(/\\s+/g, ' ').length < 40 && ![...e.children].some(c => RX.test(c.textContent || '')));
     const barre = prixL.find(e => e.closest('s,del,strike') || getComputedStyle(e).textDecorationLine.includes('line-through'));
     const vrai = prixL.find(e => e !== barre && !/port|livraison|frais|\\/\\s?(kg|l|100\\s?g|m)/i.test(e.textContent || ''));
     const prix = num(vrai?.textContent || '');
@@ -190,7 +245,12 @@ export const TUILES_JS = `(() => {
     const avis = (lignes.find(s => /^\\(?\\d[\\d\\s.]*\\)?$/.test(s) || /\\d+\\s*(avis|évaluations|notes)/i.test(s)) || '').match(/\\d[\\d\\s.]*/);
     const vend = lignes.find(s => /^(par|vendu par|vendeur)\\s/i.test(s)) || lignes.find(s => /\\.(fr|com)$/i.test(s) && s.length < 40);
     let lien = null; try { lien = new URL(a.getAttribute('href'), location.href).href; } catch {}
-    const src = img?.currentSrc || img?.getAttribute('src') || img?.getAttribute('data-src') || '';
+    // Image : les sites chargent leurs vignettes à la demande (data-src, srcset) et mettent un faux src en attendant
+    // (gif transparent, « lazy.png ») : 07/12, toutes les cartes avaient la même image. On prend la vraie adresse.
+    const faux = u => !u || /^data:/.test(u) || /(lazy|placeholder|blank|spacer|transparent|loader|loading|pixel|1x1|no[-_]?image)/i.test(u);
+    const srcset = v => String(v || '').split(',').map(x => x.trim().split(/\\s+/)[0]).filter(Boolean).pop() || '';
+    const src = [img?.getAttribute('data-src'), img?.getAttribute('data-lazy-src'), img?.getAttribute('data-original'), img?.getAttribute('data-lazy'), srcset(img?.getAttribute('data-srcset')), srcset(img?.getAttribute('srcset')), srcset(t.querySelector('source')?.getAttribute('srcset')), img?.currentSrc, img?.getAttribute('src')]
+      .map(x => { try { return x ? new URL(x, location.href).href : ''; } catch { return ''; } }).find(x => /^https?:/.test(x) && !faux(x)) || '';
     out.push({ nom: nom.slice(0, 160), prix, ...(barre ? { prix_barre: num(barre.textContent) } : {}), lien, ...(/^https?:/.test(src) ? { image: src } : {}),
       ...(vend ? { vendeur: vend.replace(/^(par|vendu par|vendeur)\\s+/i, '').slice(0, 60) } : {}), ...(portL ? { port: portL.slice(0, 60) } : {}),
       ...(noteT ? { note: Number(noteT[1].replace(',', '.')) } : {}), ...(avis ? { avis: Number(avis[0].replace(/\\D/g, '')) } : {}) });
@@ -203,6 +263,48 @@ export function estRechercheMarchande(u) {
   try {
     const x = new URL(u), h = x.hostname.replace(/^www\.|^fr\./, ''), q = x.search + x.pathname;
     return /(^|\.)(google\.\w+)$/.test(h) && /udm=28|tbm=shop/.test(x.search)
-      || /^(amazon\.fr|cdiscount\.com|fnac\.com|darty\.com|boulanger\.com|leboncoin\.fr|vinted\.fr|ebay\.fr|shopping\.rakuten\.com|aliexpress\.com|etsy\.com|idealo\.fr|ledenicheur\.fr|backmarket\.fr|cultura\.com|carrefour\.fr|leclerc\.com|e\.leclerc|manomano\.fr|decathlon\.fr|ikea\.com|zalando\.fr|temu\.com|natureetdecouvertes\.com)$/.test(h) && /(\/s\b|search|recherche|catalog|sch\/|prechcat|wholesale|SearchResult|resultats|\?q=|[?&]k=)/i.test(q);
+      || /^(amazon\.fr|cdiscount\.com|fnac\.com|darty\.com|boulanger\.com|leboncoin\.fr|vinted\.fr|ebay\.fr|shopping\.rakuten\.com|aliexpress\.com|etsy\.com|idealo\.fr|ledenicheur\.fr|backmarket\.fr|cultura\.com|carrefour\.fr|leclerc\.com|e\.leclerc|manomano\.fr|decathlon\.fr|ikea\.com|zalando\.fr|temu\.com|natureetdecouvertes\.com|ldlc\.com|materiel\.net|topachat\.com|grosbill\.com|alternate\.fr|rueducommerce\.fr|cybertek\.fr|dealabs\.com|auchan\.fr|darty\.com)$/.test(h) && /(\/s\b|search|recherche|catalog|sch\/|prechcat|wholesale|SearchResult|resultats|\?q=|[?&]k=)/i.test(q);
   } catch { return false; }
+}
+
+// Comparateurs, guides d'achat et sites de tests (essai réel 07/12 : casque → quechoisir, ledenicheur, meilleurtest) :
+// utiles pour juger un prix ou comparer, jamais en lien d'achat principal d'un produit (ils vont dans « liens » ou « offres »).
+export const COMPARATEURS_CONNUS = [
+  'quechoisir.org', 'ledenicheur.fr', 'ledenicheur.com', 'idealo.fr', 'idealo.com', 'idealo.de', 'idealo.co.uk',
+  'meilleurtest.fr', 'gpuprix.com', 'comparateur-gamer.fr', 'lesnumeriques.com', 'rtings.com',
+  'frandroid.com', 'clubic.com', '01net.com', 'tomsguide.fr', 'tomshardware.fr', 'tomshardware.com',
+  'touslesprix.com', 'kelkoo.fr', 'shopping.com', 'achetezfacile.com', 'monsieurprix.com',
+  'prisjakt.nu', 'pricespy.co.uk', 'geizhals.de', 'geizhals.eu', 'camelcamelcamel.com', 'keepa.com',
+  'test-achats.be', 'choisir.com', 'guide-achat.fr', 'comparatif.fr', 'lecomparateur.fr',
+];
+
+/** Vrai si l'adresse pointe vers un comparateur, agrégateur ou site de tests connu (jamais lien marchand principal). */
+export function estComparateur(u) {
+  try {
+    const h = new URL(String(u || '').trim()).hostname.toLowerCase().replace(/^www\./, '');
+    return COMPARATEURS_CONNUS.some(d => h === d || h.endsWith('.' + d));
+  } catch { return false; }
+}
+
+/** Rétrograde un lien principal de produit vers un comparateur connu : promeut une offre marchande si disponible, sinon déplace le comparateur dans « liens ». Pur. */
+export function filtrerComparateurProduit(p) {
+  if (!p || typeof p !== 'object' || !p.lien || !estComparateur(p.lien)) return { produit: p, retrograde: false };
+  const urlComp = String(p.lien).trim();
+  let hote = ''; try { hote = new URL(urlComp).hostname.replace(/^www\./, ''); } catch {}
+  const offres = Array.isArray(p.offres) ? p.offres : [];
+  const idxMarchand = offres.findIndex(o => { const u = o?.lien || o?.url; return u && /^https?:\/\//i.test(String(u)) && !estComparateur(u); });
+  const liensActuels = Array.isArray(p.liens) ? p.liens.slice() : (p.liens ? [p.liens] : []);
+  const deja = liensActuels.some(l => (typeof l === 'string' ? l : (l?.url || l?.lien)) === urlComp);
+  const liens = deja ? liensActuels : [...liensActuels, { nom: `Comparateur (${hote || 'source'})`, url: urlComp }];
+  if (idxMarchand >= 0) {
+    const m = offres[idxMarchand];
+    const resteOffres = offres.filter((_, i) => i !== idxMarchand);
+    return {
+      produit: { ...p, lien: m.lien || m.url, ...(m.vendeur ? { vendeur: m.vendeur } : {}), ...(p.prix == null && m.prix != null ? { prix: m.prix } : {}), offres: resteOffres, liens },
+      retrograde: true, promu: true, comparateur: hote,
+    };
+  }
+  const copie = { ...p, liens };
+  delete copie.lien;
+  return { produit: copie, retrograde: true, promu: false, comparateur: hote };
 }

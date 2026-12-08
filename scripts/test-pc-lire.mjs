@@ -76,6 +76,22 @@ async function lancer(job) {
   let s = {}; try { s = JSON.parse(res.fin?.sortie || '{}'); } catch {}
   return { ...res, s, code: res.fin?.code };
 }
+// UTF-16 (07/12, Q253 : compilation.log d'Unreal pris pour un binaire), avec BOM, sans BOM, et big-endian.
+{
+  const log = 'LogInit: Build lancé\r\nOroMatiereG.h(12): error C2065: identificateur non déclaré\r\nFin\r\n';
+  const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(log, 'utf16le')]);
+  const sansBom = Buffer.from(log, 'utf16le');
+  const be = Buffer.from(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(log, 'utf16le')])); be.swap16();
+  for (const [nom, buf] of [['UTF-16 LE avec BOM', le], ['UTF-16 LE sans BOM', sansBom], ['UTF-16 BE avec BOM', be]]) {
+    const f = join(projets, `compilation-${nom.replace(/\W+/g, '-')}.log`); writeFileSync(f, buf);
+    const r = lireFichier({ chemin: f, chercher: 'error' });
+    vrai(!r.erreur && r.trouvees === 1 && /C2065/.test(r.resultats?.[0]?.texte || ''), `pc_lire : log ${nom} lu comme du texte`, JSON.stringify(r).slice(0, 200));
+    rmSync(f);
+  }
+  const bin = join(projets, 'vrai.bin'); writeFileSync(bin, Buffer.from([0, 1, 2, 0, 0, 7, 0, 0, 255, 0, 3, 0, 0, 0, 9, 0x10, 0, 0, 4, 0]));
+  vrai(/binaire/.test(lireFichier({ chemin: bin }).erreur || ''), 'pc_lire : un vrai binaire reste refusé');
+  rmSync(bin);
+}
 const avant = readdirSync(projets).join('|');
 try {
   r = await lancer({ outil: 'lire', params: { chemin: join(projets, 'export discussion.zip'), chercher: 'parfum|cadeau' } });

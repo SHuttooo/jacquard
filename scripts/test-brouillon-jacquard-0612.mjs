@@ -1,0 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const s = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'web', 'boite.js'), 'utf8');
+const a = s.indexOf("t.hasAttribute('data-jacquard')"), bloc = s.slice(a, a + 900);
+let ko = 0; const ok = (c, m) => { console.log((c ? 'OK   ' : 'ÉCHEC ') + m); if (!c) ko++; };
+ok(!/boite\/jacquard|demanderAJacquard/.test(bloc), 'Brouillon par Jacquard ne part plus dans la conversation principale');
+ok(/suggerer\(\{ remplir: true \}\)/.test(bloc), 'passe par les suggestions (petit modèle) et remplit la zone');
+ok(/Jacquard rédige un brouillon/.test(s) && /aria-busy/.test(s), 'indicateur en cours dans la zone');
+ok(!/\/api\/boite\/(envoyer|send)/.test(bloc), 'aucun envoi');
+process.exit(ko ? 1 : 0);

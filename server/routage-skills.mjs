@@ -12,6 +12,7 @@
 // Règles gardées : projet sensible → modèle local seulement (skill donnees-sensibles) ; coordinateur et routines jamais
 // routés ; plancher du code (chantier Jacquard) : seules les spécialités de code y sont routées. Abonnements seulement.
 import { rolePlancher, classerDifficulte } from './difficulte.mjs';
+import { estDemandeAchat } from './routage-leger.mjs';
 
 // Effort selon la TAILLE du travail (02/12, l’utilisateur : « Néon high est excessif pour des tâches simples ») : high seulement
 // pour un gros travail (score de difficulté ≥ 5 : appli complète, gros code, décision difficile), medium pour un travail
@@ -35,12 +36,44 @@ const sansAccents = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, ''
 /** Spécialités connues (skills avec un moteur), depuis competences.lister(). Pur. */
 export const specialites = skills => (skills || []).filter(s => s.moteur);
 
+const RX_PJ_BLOC = /\[Pi[eè]ces jointes[^\]]*\]/gi;
+const RX_EXT_IMAGE = /\.(png|jpe?g|gif|webp|bmp|heic|avif)\b/i;
+const RE_IDENTIF_IMAGE = /\b(c[' ]?est quoi|qu[' ]?est[- ]ce que c[' ]?est|qu[' ]?est[- ]ce qu[' ]?il y a|que montre|identifi\w*|reconnai[st]\w*|reconnaitre|tu connais|tu sais ce que c[' ]?est|dis[- ]moi ce que c[' ]?est|de quoi s[' ]?agit|quel(le)?s? (est|sont) (ce|cet|cette|ces)|quel(le)? (modele|marque|reference|espece|plante|fleur|insecte|oiseau|animal|objet|piece|composant|connecteur|outil|lieu|endroit|batiment|monument|ville|voiture|velo|appareil)|c[' ]?est (quel|quelle|qui|ou)|ou a ete prise|d[' ]?ou vient)\b/;
+const RE_EXCLUS_IDENTIF_RETOUCHE = /\b(retouch\w*|detour\w*|redimensionn\w*|recadr\w*|compress\w*|filigran\w*|pivot\w*|converti\w*|enlev\w* le fond|retir\w* le fond|supprim\w* le fond|gener\w*|dessin\w*|illustr\w*|cre[er]\w* (une? )?(image|affiche|logo|banniere|miniature|visuel)|modifi\w* (l[' ]?image|la photo|cette photo))\b/;
+const RE_EXCLUS_IDENTIF_ACHAT = /\b(ou acheter|le moins cher|compare\w* les prix|comparatif d[' ]?achat|meilleur prix|amazon|cdiscount|fnac|leboncoin|vinted|idealo|budget|promo\w*|soldes?)\b|moins de \d+ ?(€|euros?)/;
+
+/** Le message contient-il une image jointe (bloc [Pièces jointes …] ou option explicite) ? Pur. */
+export function aImageJointe(texte = '', opts = {}) {
+  if (opts?.imageJointe === true) return true;
+  if (Array.isArray(opts?.pieces) && opts.pieces.some(p => RX_EXT_IMAGE.test(String(p || '')))) return true;
+  for (const m of String(texte || '').matchAll(RX_PJ_BLOC)) if (RX_EXT_IMAGE.test(m[0])) return true;
+  return false;
+}
+
+/** Demande d'identification d'une image jointe (« c'est quoi ça ? » + photo jointe). Pur. → mots[] | null */
+export function detecterIdentificationImage(texte = '', opts = {}) {
+  if (!aImageJointe(texte, opts)) return null;
+  const corps = sansAccents(String(texte || '').replace(RX_PJ_BLOC, ' ')).replace(/[’`]/g, "'");
+  if (RE_EXCLUS_IDENTIF_RETOUCHE.test(corps) || RE_EXCLUS_IDENTIF_ACHAT.test(corps)) return null;
+  const m = RE_IDENTIF_IMAGE.exec(corps);
+  return m ? ['image jointe', m[0].trim()] : null;
+}
+
 /** Spécialité d'une demande : skill dont les mots sont les plus présents (au moins un). Pur. → { skill, score, mots } | null */
-export function detecterSpecialite(texte, skills) {
+export function detecterSpecialite(texte, skills, opts = {}) {
+  const specs = specialites(skills);
+  const identif = specs.find(s => s.nom === 'identifier-une-image');
+  if (identif) {
+    const vus = detecterIdentificationImage(texte, opts);
+    if (vus) return { skill: identif.nom, score: 10, mots: vus };
+  }
   const t = ` ${sansAccents(texte).replace(/[^a-z0-9.]+/g, ' ')} `;
   let best = null;
-  for (const s of specialites(skills)) {
+  const achat = estDemandeAchat(texte);
+  for (const s of specs) {
     if (s.nom === 'donnees-sensibles') continue; // seulement par le drapeau « sensible » du projet
+    // 07/12 : « liste moi des cartes graphiques pas cher » ne doit jamais partir sur tri-resume-simple (Haiku) à cause du mot « liste ».
+    if (s.nom === 'tri-resume-simple' && achat) continue;
     const vus = (s.mots || []).map(sansAccents).filter(m => m && t.includes(` ${m.replace(/[^a-z0-9.]+/g, ' ').trim()} `));
     if (vus.length && (!best || vus.length > best.score)) best = { skill: s.nom, score: vus.length, mots: vus };
   }
@@ -89,7 +122,7 @@ export function createRoutageSkills({ competences, classement, getProviders, log
     const skills = specialites(competences.lister(project?.id || null));
     let nom = ctx.skill || null, raison = ctx.skill ? 'skill demandée' : '';
     if (project?.sensible) { nom = 'donnees-sensibles'; raison = 'projet sensible'; }
-    if (!nom) { const d = detecterSpecialite(texte, skills); if (!d) return null; nom = d.skill; raison = `mots : ${d.mots.slice(0, 4).join(', ')}`; }
+    if (!nom) { const d = detecterSpecialite(texte, skills, { imageJointe: ctx.imageJointe, pieces: ctx.pieces }); if (!d) return null; nom = d.skill; raison = `mots : ${d.mots.slice(0, 4).join(', ')}`; }
     const skill = skills.find(s => s.nom === nom);
     if (!skill) return null;
     const rp = rolePlancher({ role, kind, chantier });

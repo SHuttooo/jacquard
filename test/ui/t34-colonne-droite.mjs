@@ -57,7 +57,9 @@ const MESURE = () => {
   const saisieHors = [...document.querySelectorAll('#composer *')].filter(e => { if (!vis(e)) return false; const r = e.getBoundingClientRect(); return r.left < rmm.left - 1 || r.right > rmm.right + 1; }).map(e => e.id || String(e.className)).slice(0, 5);
   const bar = document.querySelector('#composer .comp-bar');
   const barOk = !bar || !vis(bar) || bar.scrollWidth <= bar.clientWidth + 1;
-  const sousNav = rn ? [...document.querySelectorAll('#right-body *, #view *, #composer *')].filter(e => vis(e) && inter(R(e), rn)).map(e => e.id || e.className).slice(0, 5) : [];
+  // Boîte VISIBLE (coupée par sa zone qui défile) : une conversation qui défile passe sous la barre du haut sans être recouverte.
+  const visible = e => { const b = R(e), z = R(e.closest('#right-body, #view, #composer')); if (!b || !z) return b; const c = { l: Math.max(b.l, z.l), r: Math.min(b.r, z.r), t: Math.max(b.t, z.t), b: Math.min(b.b, z.b) }; return c.l < c.r && c.t < c.b ? c : null; };
+  const sousNav = rn ? [...document.querySelectorAll('#right-body *, #view *, #composer *')].filter(e => vis(e) && inter(visible(e), rn)).map(e => e.id || e.className).slice(0, 5) : [];
   return {
     w: innerWidth, scrollW: document.documentElement.scrollWidth, bodyScrollW: document.body.scrollWidth,
     right: rr && { ...rr, position: getComputedStyle(right).position }, main: rm, conv: rc, saisie: rs, compBox: rb,
@@ -119,7 +121,7 @@ try {
     } else if (!tel) {
       check(`${W} px : colonne de droite ouverte par défaut (localStorage vide), en colonne`, m.right && m.right.position !== 'fixed' && m.right.r <= W + 1 && m.right.w >= 280 && m.right.w <= 430, JSON.stringify(m.right));
       check(`${W} px : la colonne ne recouvre ni la conversation ni la saisie (boîtes disjointes, saisie entière)`, m.right && m.main && !m.chevauche.main && !m.chevauche.conv && !m.chevauche.saisie && m.main.r <= m.right.l + 1 && !m.saisieHors.length && m.barOk, JSON.stringify({ right: m.right, main: m.main, conv: m.conv, saisie: m.saisie }));
-      check(`${W} px : conversation lisible (texte ≤ 820 px, ≥ 380 px)`, m.conv && m.conv.w <= 821 && m.conv.w >= 380, JSON.stringify(m.conv));
+      check(`${W} px : conversation lisible (texte ≤ 800 px × taille du texte, ≥ 380 px)`, m.conv && m.conv.w <= 800 * 1.15 + 1 && m.conv.w >= 380, JSON.stringify(m.conv));
       // Fermer par le bouton de la barre du haut
       await page.click('#top [data-act=toggle-right]'); await sleep(300);
       const f1 = await page.evaluate(MESURE);

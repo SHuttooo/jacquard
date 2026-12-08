@@ -15,7 +15,7 @@ import { openDb } from '../server/db.mjs';
 import { createCompetences } from '../server/competences.mjs';
 import { createAutoAmelioration } from '../server/auto-amelioration.mjs';
 import { createRetoursEvolution } from '../server/retours-evolution.mjs';
-import { evaluerFiche, outilDeFiche, createFermetureFiches, gitDe, resultatsEnregistres } from '../server/fermeture-fiches.mjs';
+import { evaluerFiche, outilDeFiche, causesDeFiche, citeLaCause, createFermetureFiches, gitDe, resultatsEnregistres } from '../server/fermeture-fiches.mjs';
 import { ENV_GIT_AGENT, brancheDe } from '../server/chantiers.mjs';
 import { createFileNext, decisionVert } from '../server/file-next.mjs';
 import { createFileNextAuto } from '../server/file-next-auto.mjs';
@@ -43,7 +43,7 @@ try {
   writeFileSync(join(root, 'server', 'outil.mjs'), 'export const v = 2;\n');
   g(['commit', '-qam', `Correctif de la boîte (fiche ${ID.cite})`], '2026-12-01T10:00:00Z');
   writeFileSync(join(root, 'server', 'outil.mjs'), "export const ALIAS = { plan_du_fil: { index: 'etape' } };\n");
-  g(['commit', '-qam', 'Alias des arguments des outils Jacquard'], '2026-12-02T10:00:00Z');
+  g(['commit', '-qam', 'Alias des arguments des outils Jacquard', '-m', 'Corrige « paramètre inconnu index » de plan_du_fil.'], '2026-12-02T10:00:00Z');
   // Citation annulée (git revert) et citation antérieure à la fiche : ni l'une ni l'autre ne ferment.
   writeFileSync(join(root, 'server', 'annule.mjs'), 'export const a = 1;\n'); g(['add', '-A']);
   g(['commit', '-qm', `Correctif annulé ensuite (fiche ${ID.annule})`], '2026-12-02T11:00:00Z');
@@ -56,16 +56,32 @@ try {
   g(['checkout', '-q', 'master']);
 
   // ------------------------------------------------------------------ 1a. Règle (pure)
-  const C = { sha: 'abc1234def', le: '2026-12-02T10:00:00Z', message: 'Alias' };
+  // C cite la cause (« paramètre inconnu index ») ; C0 touche seulement l'outil (fix/fermeture-cause, 07/12).
+  const C = { sha: 'abc1234def', le: '2026-12-02T10:00:00Z', message: 'Alias : corrige le paramètre inconnu index' };
+  const C0 = { sha: 'abc0000def', le: '2026-12-02T10:00:00Z', message: 'Alias des arguments' };
+  const T = "L'outil plan_du_fil échoue : paramètre inconnu index";
+  check('causesDeFiche : message d’erreur du titre et empreinte du signal', (c => c.includes('parametre inconnu index') && c.includes('5d51367e04ce'))(causesDeFiche({ titre: T, signal: 'feedback:erreur:outil_jacquard:5d51367e04ce' })));
+  check('causesDeFiche : message trop court ignoré', causesDeFiche({ titre: "L'outil plan_du_fil échoue : autre" }).length === 0);
+  check('(c) commit qui touche l’outil SANS citer la fiche ni sa cause → gardée, même sans occurrence depuis', (r => r.decision === 'garder' && r.candidat === C0.sha)(evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', titre: T, premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-01T00:00:00Z' }, { touchants: [C0] })));
+  check('(c) le plus récent ne cite pas la cause, un plus ancien oui → à vérifier sur celui qui la cite', (r => r.decision === 'a_verifier' && r.preuve.commit === C.sha)(evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', titre: T, premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-01T00:00:00Z' }, { touchants: [{ ...C0, le: '2026-12-02T11:00:00Z' }, C] })));
+  // Cas réel du 07/12 : f075e1861b35 mise « à vérifier » par 86fbcf40, qui touchait lire_page sans corriger l'erreur.
+  const F075 = { id: 'f075e1861b35', statut: 'nouveau', outil: 'lire_page', titre: "L'outil lire_page échoue : outil inconnu ou non disponible pour ton rôle : « lire_page ». catalogue : chercher_outil", signal: 'feedback:erreur:outil_jacquard:5d51367e04ce', premiere: '2026-12-06T22:47:49.349Z', derniere: '2026-12-06T22:47:49.745Z' };
+  const C86 = { sha: '86fbcf4063e7c127b98bca831f6257bec01fb06e', le: '2026-12-07T16:51:29+01:00', message: "Recherche d'achat v2 : corriger routage, comparateurs, vignettes LDLC/Materiel.net, Dealabs RSS et chercher_web" };
+  const C64 = { sha: '64bb479d85aa', le: '2026-12-07T15:00:00+01:00', message: 'Navigateur : lire_page plus rapide' };
+  check('f075e1861b35 : 86fbcf40 (et 64bb479d) touchent lire_page sans la corriger → elle reste « nouveau »', (r => r.decision === 'garder')(evaluerFiche(F075, { touchants: [C86, C64] })));
+  check('f075e1861b35 déjà « à vérifier » par 86fbcf40 : pas confirmée (gardée, pas fait)', evaluerFiche({ ...F075, statut: 'a_verifier', preuve_fermeture: { commit: C86.sha, le: C86.le } }, { touchants: [C86] }).decision === 'garder');
+  check('f075e1861b35 : un commit qui cite sa cause → à vérifier', evaluerFiche(F075, { touchants: [{ sha: 'beef000000', le: '2026-12-08T10:00:00Z', message: 'lire_page : « outil inconnu ou non disponible pour ton rôle » → alias vers telecharger' }] }).decision === 'a_verifier');
+  check('f075e1861b35 : un commit qui cite l’empreinte du signal → à vérifier', evaluerFiche(F075, { touchants: [{ sha: 'beef000001', le: '2026-12-08T10:00:00Z', message: 'Corrige feedback 5d51367e04ce' }] }).decision === 'a_verifier');
+  check('citeLaCause : accents et guillemets ignorés', citeLaCause({ titre: T }, { message: 'PARAMETRE INCONNU INDEX' }));
   check('outilDeFiche : outil Jacquard précis gardé, Bash / ? écartés, titre « L’outil X échoue » lu', outilDeFiche({ outil: 'plan_du_fil' }) === 'plan_du_fil' && outilDeFiche({ outil: 'Bash' }) === null && outilDeFiche({ outil: '?' }) === null && outilDeFiche({ titre: "L'outil lire_fil échoue : fil introuvable" }) === 'lire_fil');
   check('(a) commit en service qui cite la fiche → fait, preuve « commit_cite_la_fiche »', (r => r.decision === 'fait' && r.preuve.regle === 'commit_cite_la_fiche' && r.preuve.commit === 'x1y2z3a')(evaluerFiche({ id: 'x', statut: 'nouveau', premiere: '2026-11-30T00:00:00Z' }, { citants: [{ sha: 'x1y2z3a', le: '2026-12-01', message: 'm' }] })));
   check('(a) citation ANTÉRIEURE à la fiche → pas fait', evaluerFiche({ id: 'x', statut: 'nouveau', premiere: '2026-12-02T00:00:00Z' }, { citants: [{ sha: 'x1y2z3a', le: '2026-12-01', message: 'm' }] }).decision === 'garder');
   check('(a) citation par un commit ANNULÉ → pas fait', evaluerFiche({ id: 'x', statut: 'nouveau', premiere: '2026-11-30T00:00:00Z' }, { citants: [{ sha: 'x1y2z3a', le: '2026-12-01', message: 'm', annule: true }] }).decision === 'garder');
   check('(a) fiche sans date de création : une citation seule ne suffit pas', evaluerFiche({ id: 'x', statut: 'nouveau' }, { citants: [{ sha: 'x1y2z3a', le: '2026-12-01', message: 'm' }] }).decision === 'garder');
-  check('(b) plusieurs tests liés : UN seul vert ne suffit pas (→ à vérifier, aucune occurrence depuis)', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', tests: ['scripts/test-alias.mjs', 'scripts/test-autre.mjs'], premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-01T00:00:00Z' }, { touchants: [C], tests: { 'scripts/test-alias.mjs': { ok: true, le: '2026-12-03T01:00:00Z' } } }).decision === 'a_verifier');
+  check('(b) plusieurs tests liés : UN seul vert ne suffit pas (→ à vérifier, aucune occurrence depuis)', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', titre: T, tests: ['scripts/test-alias.mjs', 'scripts/test-autre.mjs'], premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-01T00:00:00Z' }, { touchants: [C], tests: { 'scripts/test-alias.mjs': { ok: true, le: '2026-12-03T01:00:00Z' } } }).decision === 'a_verifier');
   check('(b) plusieurs tests liés, TOUS verts après le commit → fait', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', tests: ['scripts/test-alias.mjs', 'scripts/test-autre.mjs'], premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-03T00:00:00Z' }, { touchants: [C], tests: { 'scripts/test-alias.mjs': { ok: true, le: '2026-12-03T01:00:00Z' }, 'scripts/test-autre.mjs': { ok: true, le: '2026-12-03T02:00:00Z' } } }).decision === 'fait');
   check('(b) résultat vert enregistré AVANT le commit → ne prouve rien', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', test: 'scripts/test-alias.mjs', premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-03T00:00:00Z' }, { touchants: [C], tests: { 'scripts/test-alias.mjs': { ok: true, le: '2026-12-01T01:00:00Z' } } }).decision === 'garder');
-  check('(c) commit qui touche l’outil, aucune occurrence depuis → à vérifier (pas fait)', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-01T00:00:00Z' }, { touchants: [C] }).decision === 'a_verifier');
+  check('(c) commit qui touche l’outil et cite la cause, aucune occurrence depuis → à vérifier (pas fait)', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', titre: T, premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-01T00:00:00Z' }, { touchants: [C] }).decision === 'a_verifier');
   check('(c) occurrence vue APRÈS le commit → gardée', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-03T00:00:00Z' }, { touchants: [C] }).decision === 'garder');
   check('(c) commit ANTÉRIEUR à la fiche → ne prouve rien', evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', premiere: '2026-12-02T12:00:00Z', derniere: '2026-12-02T13:00:00Z' }, { touchants: [C] }).decision === 'garder');
   check('(b) test lié vert après le commit qui touche l’outil → fait (même avec une occurrence après)', (r => r.decision === 'fait' && r.preuve.test === 'scripts/test-alias.mjs')(evaluerFiche({ statut: 'nouveau', outil: 'plan_du_fil', test: 'scripts/test-alias.mjs', premiere: '2026-11-30T00:00:00Z', derniere: '2026-12-03T00:00:00Z' }, { touchants: [C], tests: { 'scripts/test-alias.mjs': { ok: true, le: '2026-12-03T01:00:00Z' } } })));
@@ -154,7 +170,7 @@ try {
   const triDir = join(dir, 'tri'); mkdirSync(triDir, { recursive: true });
   const poserTri = (id, x) => writeFileSync(join(triDir, `${id}.json`), JSON.stringify({ id, titre: `Fiche ${id}`, gravite: 'genant', statut: 'nouveau', occurrences: 1, premiere: '2026-11-30T00:00:00Z', derniere: '2026-11-30T12:00:00Z', ...x }, null, 1));
   poserTri(ID.cite, { occurrences: 3 });
-  poserTri(ID.outil, { outil: 'plan_du_fil', occurrences: 584, derniere: '2026-12-01T22:00:00Z' });
+  poserTri(ID.outil, { outil: 'plan_du_fil', titre: "L'outil plan_du_fil échoue : paramètre inconnu index", occurrences: 584, derniere: '2026-12-01T22:00:00Z' });
   poserTri(ID.revu, { outil: 'plan_du_fil', occurrences: 9, derniere: '2026-12-03T08:00:00Z' });
   poserTri(ID.bash, { outil: 'Bash', occurrences: 17 });
   poserTri(ID.next, { occurrences: 40 });
@@ -170,7 +186,7 @@ try {
   check('Tri : « À garder » trié par fréquence décroissante (40, 17, 9)', gard.includes(ID.next) && gard.indexOf(ID.next) < gard.indexOf(ID.bash) && gard.indexOf(ID.bash) < gard.indexOf(ID.revu));
   check('Tri : fiches closes ignorées, « rien n’a été fermé » dit', !md.includes('333333333339') && /Rien n'a été fermé/.test(md));
   const ext = join(dir, 'extrait.json');
-  writeFileSync(ext, JSON.stringify([{ id: ID.outil, s: 'nouveau', g: 'genant', t: "L'outil plan_du_fil échoue", o: 'plan_du_fil', n: 584, c: '', m: '2026-12-01T22:00:00Z', sig: '' }, { id: ID.cite, s: 'en_cours', t: 'x', o: '', n: 2, c: '', m: '' }]));
+  writeFileSync(ext, JSON.stringify([{ id: ID.outil, s: 'nouveau', g: 'genant', t: "L'outil plan_du_fil échoue : paramètre inconnu index", o: 'plan_du_fil', n: 584, c: '', m: '2026-12-01T22:00:00Z', sig: '' }, { id: ID.cite, s: 'en_cours', t: 'x', o: '', n: 2, c: '', m: '' }]));
   const md2 = execFileSync(process.execPath, [join(ICI, 'trier-fiches.mjs'), '--extrait', ext, '--depot', root, '--ref', 'master', '--depuis', '2026-11-25T00:00:00Z'], { encoding: 'utf8' });
   check('Tri depuis un extrait (clés courtes, sans date de création + --depuis)', (md2.split(/^## /m).find(x => x.startsWith('À vérifier')) || '').includes(ID.outil) && (md2.split(/^## /m).find(x => x.startsWith('À fermer')) || '').includes(ID.cite), md2);
 
@@ -273,13 +289,14 @@ try {
     const alerte = createAlerteFilePleine({ db: db5, fileNext: F5, attente: att });
     const th5 = [1, 2, 3, 4].map(i => db5.createThread({ project_id: 'jacquard-next', title: `Chantier ${i}` }));
     const ouvertes = () => db5.raw.prepare(`SELECT id, statut FROM demandes WHERE cle LIKE 'file-next-pleine:%'`).all();
-    for (const i of [0, 1]) F5.proposerVert({ titre: `Lot ${i}`, branche: `chantier/b${i}`, commit: `c${i}aaaaaaa`, thread_id: th5[i].id });
+    // Lots du Pilote (07/12 : ses places ne comptent que ses lots ; les lots des autres fils sont testés dans test-pilote-places-file).
+    for (const i of [0, 1]) F5.proposerVert({ titre: `Lot ${i}`, branche: `chantier/b${i}`, commit: `c${i}aaaaaaa`, thread_id: th5[i].id, origine: 'pilote' });
     alerte.verifier();
     check('A. 2 lots sur 3 : file pas pleine, aucune ligne « En attente de toi »', !F5.pleine().pleine && !ouvertes().length);
-    F5.proposerVert({ titre: 'Lot 2', branche: 'chantier/b2', commit: 'c2aaaaaaa', thread_id: th5[2].id });
-    const r4 = F5.proposerVert({ titre: 'Lot 3', branche: 'chantier/b3', commit: 'c3aaaaaaa', thread_id: th5[3].id });
+    F5.proposerVert({ titre: 'Lot 2', branche: 'chantier/b2', commit: 'c2aaaaaaa', thread_id: th5[2].id, origine: 'pilote' });
+    const r4 = F5.proposerVert({ titre: 'Lot 3', branche: 'chantier/b3', commit: 'c3aaaaaaa', thread_id: th5[3].id, origine: 'pilote' });
     check('A. 4e lot vert refusé (file pleine 3/3), rien ajouté', !r4.ok && r4.plein && F5.voir().lots.length === 3 && F5.pleine().pleine, JSON.stringify(r4));
-    check('A. un lot déjà dans la file se met encore à jour (pas un ajout)', F5.proposerVert({ titre: 'Lot 0', branche: 'chantier/b0', commit: 'c0bbbbbbb', thread_id: th5[0].id }).maj);
+    check('A. un lot déjà dans la file se met encore à jour (pas un ajout)', F5.proposerVert({ titre: 'Lot 0', branche: 'chantier/b0', commit: 'c0bbbbbbb', thread_id: th5[0].id, origine: 'pilote' }).maj);
     alerte.verifier(); alerte.verifier();
     const o1 = ouvertes();
     check('A. file pleine : UNE seule ligne dans « En attente de toi » (pas de doublon)', o1.length === 1 && o1[0].statut === 'ouverte', JSON.stringify(o1));
@@ -294,7 +311,7 @@ try {
     check('A. la file redescend (2/3) : la ligne est écartée d’elle-même', !ouvertes().some(x => x.statut === 'ouverte') && ouvertes().length === 1);
     const pa2 = PA.passage({ origine: 'test' });
     check('A. Pilote : reprend une fiche dès qu’une place se libère', pa2.lances?.length === 1, JSON.stringify(pa2));
-    F5.proposerVert({ titre: 'Lot 3', branche: 'chantier/b3', commit: 'c3aaaaaaa', thread_id: th5[3].id }); alerte.verifier();
+    F5.proposerVert({ titre: 'Lot 3', branche: 'chantier/b3', commit: 'c3aaaaaaa', thread_id: th5[3].id, origine: 'pilote' }); alerte.verifier();
     check('A. de nouveau pleine : une nouvelle ligne (une seule ouverte)', ouvertes().filter(x => x.statut === 'ouverte').length === 1);
     check('A. réglage file_next.max_verts: 3 dans config/jacquard.yaml', /file_next:\s*\n\s*max_verts: 3/.test(readFileSync(join(ICI, '..', 'config', 'jacquard.yaml'), 'utf8')));
   }

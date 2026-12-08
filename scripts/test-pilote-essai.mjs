@@ -33,7 +33,7 @@ try {
     && !ficheEssai({ gravite: 'genant', titre: 'x', cause: 'PC' }) && !ficheEssai({ gravite: 'genant', titre: 'executer_sur_pc coupe la sortie' }), 'cause garde, regles.yaml, PC ou Electron (champ ou mots) : écartée');
   vrai(ficheEssai({ gravite: 'genant', titre: 'Il regarde mal les dates' }), '« regarde » ne compte pas comme « garde »');
   vrai(heureParis(Date.parse('2026-12-02T02:00:00Z')) === 3 && heureParis(Date.parse('2026-07-01T12:00:00Z')) === 14, 'heure de Paris lue même quand l’ICU écrit « 03 h » (avant : la nuit n’était jamais reconnue)');
-  vrai(/essai:\s*\n\s*actif: true\s*\n\s*par_nuit: 1\s*\n\s*par_jour: 2\s*\n\s*simultanes: 1/.test(readFileSync(join(ROOT, 'config', 'jacquard.yaml'), 'utf8')), 'jacquard.yaml › evolution.essai : actif, 1 par nuit, 2 par journée, 1 à la fois');
+  vrai(/essai:\s*\n\s*actif: true\s*\n\s*par_nuit: 8\b[^\n]*\n\s*par_jour: 2\s*\n\s*simultanes: 1/.test(readFileSync(join(ROOT, 'config', 'jacquard.yaml'), 'utf8')), 'jacquard.yaml › evolution.essai : actif, 8 par nuit (enchaînés, 06/12), 2 par journée, 1 à la fois');
 
   const db = openDb(join(dir, 'j.db'));
   if (!db.getProject('jacquard-next')) db.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution' });

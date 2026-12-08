@@ -6,8 +6,8 @@
 const E = { q: '', compte: '', demo: false, liste: null, sources: [], brouillons: [], non_lus: 0, ouvert: null, erreur: null };
 const PALETTE = ['#4285f4', '#10a37f', '#d9822b', '#a855f7', '#e5484d', '#0ea5e9'];
 const couleur = c => c === 'discord' ? '#5865f2' : PALETTE[[...String(c)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % PALETTE.length];
-const court = iso => { if (!iso) return ''; const d = new Date(iso), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' }); };
-const quand = iso => iso ? new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'full', timeStyle: 'short' }) : '';
+const court = iso => { if (!iso) return ''; const d = new Date(iso), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' }); };
+const quand = iso => iso ? new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'full', timeStyle: 'short' }) : '';
 const NOMS = { discord: 'Discord' }; // rempli avec les noms choisis par l’utilisateur (Réglages › Connecteurs)
 
 export async function renderMessagerie(v, { api, esc, toast, confirmer = async t => confirm(t), focus = null, demanderAJacquard = null }) {
@@ -40,7 +40,7 @@ export async function renderMessagerie(v, { api, esc, toast, confirmer = async t
       ...(!connecte || E.demo ? [`<button class="chip ac-prive${E.demo ? ' on' : ''}" data-demo title="Données simulées, pour voir la vue avant de connecter un compte">${E.demo ? 'Exemple affiché' : 'Voir un exemple'}</button>`] : [])].join('');
   }
   // Jetons Google en mode Test : 7 jours. Alerte 24 h avant (date et heure), puis « déconnecté » ; reconnexion en un clic.
-  const dateH = iso => new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const dateH = iso => new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   function dessinerAlertes() {
     const el = $('#ms-alertes'); if (!el) return;
     el.innerHTML = E.demo ? '' : E.sources.filter(s => s.canal === 'gmail' && (s.code === 'expire' || s.echeance?.alerte)).map(s => s.code === 'expire'

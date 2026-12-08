@@ -10,7 +10,7 @@ Your own AI team on your PC or your NAS: a coordinator that splits your requests
 <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-NAS%20%C2%B7%20PC-2ea44f">
 <img alt="Engines" src="https://img.shields.io/badge/engines-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Gemini%20%C2%B7%20local-8a63d2">
 <img alt="No API key" src="https://img.shields.io/badge/API%20key-not%20needed-orange">
-<img alt="Status" src="https://img.shields.io/badge/version-1.0%20early-lightgrey">
+<img alt="Status" src="https://img.shields.io/badge/version-1.1%20early-lightgrey">
 </p>
 
 <p align="center"><b>English</b> · <a href="README.fr.md">Français</a> · <a href="docs/guide.md">Guide</a> · <a href="AGENTS.md">Install with an AI</a></p>
@@ -28,9 +28,9 @@ Your own AI team on your PC or your NAS: a coordinator that splits your requests
 
 | System | File | Then |
 |---|---|---|
-| Windows 10/11 | [`Jacquard-Setup-1.0.0.exe`](https://github.com/SHuttooo/jacquard/releases/latest) | Run it. SmartScreen warns because the installer is not signed yet: *More info › Run anyway*. |
-| Ubuntu / Debian | [`jacquard_1.0.0_amd64.deb`](https://github.com/SHuttooo/jacquard/releases/latest) | `sudo apt install ./jacquard_1.0.0_amd64.deb` |
-| Any Linux | [`Jacquard-1.0.0.AppImage`](https://github.com/SHuttooo/jacquard/releases/latest) | `chmod +x Jacquard-1.0.0.AppImage` then run it. |
+| Windows 10/11 | [`Jacquard-Setup-1.1.0.exe`](https://github.com/SHuttooo/jacquard/releases/latest) | Run it. SmartScreen warns because the installer is not signed yet: *More info › Run anyway*. |
+| Ubuntu / Debian | [`jacquard_1.1.0_amd64.deb`](https://github.com/SHuttooo/jacquard/releases/latest) | `sudo apt install ./jacquard_1.1.0_amd64.deb` |
+| Any Linux | [`Jacquard-1.1.0.AppImage`](https://github.com/SHuttooo/jacquard/releases/latest) | `chmod +x Jacquard-1.1.0.AppImage` then run it. |
 
 Then sign in once to the command-line tool of your subscription (`claude`, `codex login` or `agy`), open Jacquard and create your account. Everything stays in `~/Jacquard`.
 

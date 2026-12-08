@@ -45,6 +45,8 @@ const md2 = ecrireMd(br), br2 = lireMd(md2);
 vrai(JSON.stringify(br2) === JSON.stringify(br), 'aller-retour lireMd(ecrireMd(x)) identique');
 vrai(ecrireMd(br2) === md2, 'écriture stable (forme canonique)');
 vrai(md2.includes('## Trier et résumer chaque matin {#tri à trancher}') && md2.includes('Dépend de : #lire') && md2.includes('> Jacquard : résumé'), 'format écrit conforme');
+// Renommage Jacquard → Jacquard (07/12) : un ancien brouillon « > Jacquard : … » se relit toujours comme un commentaire de l'assistant.
+vrai(lireMd('## A {#a}\n> Jacquard : ancien\n').blocs?.[0]?.commentaires?.[0]?.de === 'jacquard' || JSON.stringify(lireMd('## A {#a}\n> Jacquard : ancien\n')).includes('"de":"jacquard"'), 'ancien format « > Jacquard : » relu');
 vrai(lireMd('#### trop profond {#x idée}').blocs[0].niveau === 2, 'niveaux bornés (pas de saut de niveau)');
 vrai(lireMd('').blocs.length === 0 && lireMd(null).titre === 'Brouillon', 'texte vide sans erreur');
 vrai(resume(br) === '6 blocs · 2 à trancher', 'résumé', resume(br));

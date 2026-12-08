@@ -178,6 +178,11 @@ try {
   check('drive_creer (racine) : fait tout de suite, sans carte', x.ok === true && /créé dans Drive/.test(x.info) && G.ecritures.length === n0 + 1 && /mimeType.*document/.test(G.ecritures.at(-1).brut), JSON.stringify(x));
   x = await ag('drive_creer', { nom: 'Budget', contenu: 'a,b\n1,2', type: 'tableur', dossier_id: 'dossierPrive1' });
   check('drive_creer tableur dans un dossier privé : Google Sheet depuis un CSV, direct', x.ok === true && /text\/csv/.test(G.ecritures.at(-1).brut) && /spreadsheet/.test(G.ecritures.at(-1).brut), JSON.stringify(x));
+  // Accents (essai réel du 07/12) : Doc / Sheet convertis = BOM en tête du contenu, sinon Drive lit en Latin-1 ; fichier texte : tel quel.
+  x = await ag('drive_creer', { nom: 'Accents', contenu: 'création é à ç', type: 'document' });
+  check('drive_creer Doc : contenu précédé du BOM (accents gardés à la conversion)', x.ok === true && String(G.ecritures.at(-1).brut).includes('﻿création é à ç'), JSON.stringify(x));
+  x = await ag('drive_creer', { nom: 'accents.txt', contenu: 'création é à ç', type: 'texte' });
+  check('drive_creer fichier texte : pas de BOM ajouté', x.ok === true && String(G.ecritures.at(-1).brut).includes('création é à ç') && !String(G.ecritures.at(-1).brut).includes('﻿'), JSON.stringify(x));
   x = await ag('drive_modifier', { id: 'ficPrive1', nom: 'Budget 2027', dossier_id: 'dossierPrive1' });
   const mv = G.ecritures.at(-1);
   check('drive_modifier (privé) : renommé + déplacé tout de suite', x.ok === true && mv.m === 'PATCH' && mv.corps.name === 'Budget 2027' && mv.q.addParents === 'dossierPrive1' && mv.q.removeParents === 'racine', JSON.stringify({ x, mv }));

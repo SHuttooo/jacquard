@@ -24,10 +24,12 @@
 //   - MODÈLE (fils lancés) : conseillé, plancher Claude, « autre que le parent » ; sinon la chaîne du type de travail.
 //   - CONSIGNE : dans la consigne du fil lancé (lancer_fil), ou ajoutée au prompt système du principal / pilote.
 //   - EFFORT : allocation par défaut d'un fil lancé.
-import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { FORMAT_COMPTE_RENDU } from './delegation.mjs';
+import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
 import { controlerSkill } from './auto-amelioration.mjs';
+import { lireCompetences } from './competences.mjs';
 
 export const PROFILS = ['coordination', 'pilote', 'pilote_code', 'code', 'fil', 'plan', 'auditeur']; // jamais patron
 export const POUR = ['principal', 'pilote', 'fil'];
@@ -119,6 +121,8 @@ function normaliser(b) {
       outils_jacquard: b.droits?.outils_jacquard == null ? null : liste(b.droits.outils_jacquard), outils_jacquard_retires: liste(b.retire?.outils_jacquard) },
     modele: { type: b.modele?.type || 'chat', conseille: liste(b.modele?.conseille), plancher: b.modele?.plancher || null, autre_que_parent: !!b.modele?.autre_que_parent },
     effort: b.effort || 'moyen', skills: uniq([...liste(b.skills), ...liste(b.ajoute?.skills)]).filter(s => !liste(b.retire?.skills).includes(s)), mots: uniq([...liste(b.mots), ...liste(b.ajoute?.mots)]),
+    // Module « Skills et rôles » (07/12) : « competences: dev-unreal, unreal-cpp:expert » (liste ouverte, niveau facultatif).
+    competences: lireCompetences(b.competences),
     brief: { but: String(b.brief?.but || '').trim(), contexte: String(b.brief?.contexte || '').trim(), fini_quand: String(b.brief?.fini_quand || '').trim() },
     compte_rendu: String(b.compte_rendu || '').trim(), fin: String(b.fin || '').trim(),
     consigne: [String(b.consigne || '').trim(), String(b.ajoute?.consigne || '').trim()].filter(Boolean).join('\n\n'),
@@ -148,6 +152,7 @@ export function composer(b, base) {
     effort: b.effort || base.effort,
     skills: uniq([...(b.skills ? liste(b.skills) : base.skills), ...liste(b.ajoute?.skills)]).filter(s => !liste(b.retire?.skills).includes(s)),
     mots: uniq([...base.mots, ...liste(b.mots), ...liste(b.ajoute?.mots)]),
+    competences: b.competences != null ? lireCompetences(b.competences) : [...(base.competences || [])],
     brief: { ...base.brief, ...Object.fromEntries(Object.entries(b.brief || {}).map(([k, v]) => [k, String(v || '').trim()])) },
     compte_rendu: String(b.compte_rendu || base.compte_rendu).trim(), fin: String(b.fin || base.fin).trim(),
     consigne: [String(b.consigne != null ? b.consigne : base.consigne).trim(), String(b.ajoute?.consigne || '').trim()].filter(Boolean).join('\n\n'),
@@ -319,7 +324,7 @@ export function consigneAvecRole(d, consigne, { skillsDispo = null } = {}) {
   return [
     `# Ton rôle : ${d.nom}`, d.consigne, ligneOutilsCoupes(d),
     sk.length ? `## Skills utiles\n${sk.map(s => `- ${s}`).join('\n')}\n(Charge-les avec l'outil Skill, ou lire_skill, quand le moment vient.)` : '',
-    `## Fini quand (rôle)\n${d.fin}`, `## Compte rendu attendu\n${d.compte_rendu}`, '---', String(consigne || '').trim(),
+    `## Fini quand (rôle)\n${d.fin}`, `## Compte rendu attendu\n${d.compte_rendu}\nForme (commune à tous les rôles) : ${FORMAT_COMPTE_RENDU}`, '---', String(consigne || '').trim(),
   ].filter(Boolean).join('\n\n');
 }
 /** Bloc ajouté au prompt système d'un principal ou d'un pilote (rôle par affectation). Stable d'un tour à l'autre. */
@@ -334,7 +339,7 @@ export function chercherRoles(roles, q = '') {
   const mots = sansAccents(q).toLowerCase().split(/\s+/).filter(Boolean);
   if (!mots.length) return roles;
   return roles.map(r => {
-    const t = sansAccents([r.id, r.nom, r.court, r.description, r.quand, ...(r.mots || []), ...(r.skills || []), ...(r.herite || [])].join(' ')).toLowerCase();
+    const t = sansAccents([r.id, r.nom, r.court, r.description, r.quand, ...(r.mots || []), ...(r.skills || []), ...(r.herite || []), ...(r.competences || []).map(c => c.nom)].join(' ')).toLowerCase();
     const fort = sansAccents(`${r.id} ${r.nom} ${(r.mots || []).join(' ')}`).toLowerCase();
     const s = mots.reduce((n, w) => n + (t.includes(w) ? 1 + (fort.includes(w) ? 1 : 0) : -100), 0);
     return [s, r];
@@ -387,13 +392,45 @@ export function affectationDe(db, creneau, project_id = null) {
   return null;
 }
 
-export function createRolesFils({ db, root, projectDir = null }) {
+// Rôles qu'on ne désactive pas (module « Skills et rôles ») : ceux qui tiennent un créneau (principal, pilote) et les rôles
+// permanents (auditeur) ; un rôle désactivé n'est plus proposé ni accepté par lancer_fil (les fils déjà lancés le gardent).
+export const indesactivable = r => !!r && (r.permanent || (r.pour || []).some(p => p !== 'fil'));
+
+export function createRolesFils({ db, root, projectDir = null, etats = null }) {
   ouvrir(db);
-  const vue = (project_id = null) => chargerRoles(root, { dossiers: dossiersDe(db, projectDir, project_id) });
+  const inactifs = () => { try { return etats ? etats.inactifs('role') : new Set(); } catch { return new Set(); } };
+  // toutes: true → aussi les désactivés (marqués actif: false) : module « Skills et rôles », Bibliothèque de l’utilisateur.
+  const vue = (project_id = null, { toutes = true } = {}) => {
+    const v = chargerRoles(root, { dossiers: dossiersDe(db, projectDir, project_id) }), ina = inactifs();
+    const roles = v.roles.map(r => ({ ...r, actif: indesactivable(r) || !ina.has(r.id) }));
+    return { ...v, roles: toutes ? roles : roles.filter(r => r.actif) };
+  };
   return {
     tous: vue,
-    get: (id, project_id = null) => vue(project_id).roles.find(r => r.id === String(id || '').trim().toLowerCase()) || null,
-    ids: (project_id = null, pour = 'fil') => vue(project_id).roles.filter(r => r.pour.includes(pour)).map(r => r.id),
+    get: (id, project_id = null, { toutes = false } = {}) => vue(project_id, { toutes }).roles.find(r => r.id === String(id || '').trim().toLowerCase()) || null,
+    ids: (project_id = null, pour = 'fil') => vue(project_id, { toutes: false }).roles.filter(r => r.pour.includes(pour)).map(r => r.id),
+    estInactif: id => !!id && inactifs().has(String(id).trim().toLowerCase()),
+    /**
+     * Module « Skills et rôles » : retouche d'un rôle dans un projet (fichier donnees/roles-bibliotheque/<id>.yaml, surcharge
+     * du rôle d'en dessous). Champs de présentation seulement (jamais de droits : une surcharge ne peut que restreindre,
+     * et ici elle n'y touche pas). Valeur vide = reprendre celle de la base. → rôle résolu
+     */
+    retoucher(id, project_id, champs = {}) {
+      id = String(id || '').trim().toLowerCase(); if (!ID.test(id)) throw new Error('rôle invalide');
+      if (!project_id || !projectDir) throw new Error('choisis le projet où retoucher ce rôle');
+      if (!vue(project_id).roles.some(r => r.id === id)) throw new Error(`rôle inconnu : ${id}`);
+      const d = join(projectDir(project_id), DOSSIER_PROJET), f = join(d, `${id}.yaml`);
+      let y = {}; try { y = existsSync(f) ? YAML.parse(readFileSync(f, 'utf8')) || {} : {}; } catch { throw new Error('surcharge existante illisible : corrige-la à la main'); }
+      for (const k of ['nom', 'court', 'description', 'quand', 'pas_quand', 'effort']) if (champs[k] !== undefined) { const v = String(champs[k] || '').trim().slice(0, 2000); if (v) y[k] = v; else delete y[k]; }
+      if (champs.mots !== undefined) { const l = liste(typeof champs.mots === 'string' ? champs.mots.split(',') : champs.mots).map(m => String(m).trim()).filter(Boolean).slice(0, 30); if (l.length) y.mots = l; else delete y.mots; }
+      if (champs.competences !== undefined) { const l = lireCompetences(champs.competences).map(c => (c.niveau ? `${c.nom}:${c.niveau}` : c.nom)); if (l.length) y.competences = l.join(', '); else delete y.competences; }
+      if (champs.consigne_ajout !== undefined) { const v = String(champs.consigne_ajout || '').trim().slice(0, 6000); y.ajoute = { ...(y.ajoute || {}) }; if (v) y.ajoute.consigne = v; else delete y.ajoute.consigne; if (!Object.keys(y.ajoute).length) delete y.ajoute; }
+      mkdirSync(d, { recursive: true });
+      const t = `${f}.tmp-${process.pid}`; writeFileSync(t, YAML.stringify(y)); renameSync(t, f);
+      const r = vue(project_id).roles.find(x => x.id === id);
+      if (!r) { const e = chargerRoles(root, { dossiers: dossiersDe(db, projectDir, project_id) }).erreurs.find(x => x.id === id); throw new Error(`rôle invalide après retouche : ${(e?.erreurs || []).join(' ; ')}`); }
+      return r;
+    },
     attribuer(thread_id, role) { db.raw.prepare(`INSERT INTO roles_fils(thread_id, role, cree_le) VALUES (?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET role = excluded.role`).run(thread_id, role, new Date().toISOString()); },
     roleDe: thread_id => { try { return db.raw.prepare(`SELECT role FROM roles_fils WHERE thread_id = ?`).get(thread_id)?.role || null; } catch { return null; } },
     /** Affectations vues d'un projet : principal, pilote (effectif, avec d'où il vient) et les choix possibles. */

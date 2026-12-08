@@ -22,8 +22,9 @@ export const ACTIONS_DOCKER = {
   modifier_compose: 'modifier le compose du service (nom + remplacements [{ ancien, nouveau }] ou texte complet) ; copie, validation, santé, retour arrière automatique',
   mettre_a_jour: 'mettre à jour l’image du service (nom) : pull + recréation, retour arrière automatique si pas en bonne santé',
   supprimer_image: 'supprimer une image inutilisée (image)',
+  creer_service: 'créer un NOUVEAU service du NAS, toujours sur carte (nom, image avec sa version, memoire_mo ≤ 4096, cpus, env, volumes sous apps/<nom>/, commande, but) : apps/<nom>/docker-compose.yml sur le réseau nas_default, AUCUN port publié ; retour arrière automatique s’il ne démarre pas en bonne santé',
 };
-const VERBES = { demarrer: 'démarrer', arreter: 'arrêter', redemarrer: 'redémarrer', supprimer: 'supprimer', mettre_a_jour: 'mettre à jour l’image de', modifier_compose: 'modifier le compose de' };
+const VERBES = { demarrer: 'démarrer', arreter: 'arrêter', redemarrer: 'redémarrer', supprimer: 'supprimer', mettre_a_jour: 'mettre à jour l’image de', modifier_compose: 'modifier le compose de', creer_service: 'créer le service' };
 const RETOURS = {
   demarrer: 'retour : l’arrêter',
   arreter: 'retour : le redémarrer',
@@ -31,10 +32,12 @@ const RETOURS = {
   supprimer: 'ses volumes et données restent ; retour : le recréer par son compose (docker compose up -d)',
   mettre_a_jour: 'retour arrière automatique sur l’ancienne image s’il ne revient pas en bonne santé',
   modifier_compose: 'copie « .avant-jacquard-<date> » gardée, retour arrière automatique s’il ne revient pas en bonne santé',
+  creer_service: 'retour : l’arrêter puis le supprimer (ses fichiers restent dans apps/<nom>/) ; retour arrière automatique s’il ne démarre pas en bonne santé',
 };
 
 /** Phrase de carte : quoi, quel conteneur et sa classe, retour arrière possible. Pur. */
 export function phraseCarte(action, a = {}, { classe = classer(a.nom), resume = '' } = {}) {
+  if (action === 'creer_service') return `Docker : créer le service « ${a.nom} » (${resume || `image ${a.image}, mem_limit ${a.memoire_mo}m, réseau nas_default, aucun port publié`})${a.but ? ` — but : ${String(a.but).slice(0, 160)}` : ''} ; ${RETOURS.creer_service}.`;
   if (action === 'supprimer_image') return `Docker : supprimer l’image « ${a.image} » (plus utilisée par aucun conteneur) ; retour : la retélécharger (docker pull).`;
   const extra = action === 'modifier_compose'
     ? ` : ${resume || 'changement'}${Array.isArray(a.remplacements) ? ` — ${a.remplacements.map(r => `« ${String(r.ancien).slice(0, 120)} » → « ${String(r.nouveau).slice(0, 120)} »`).join(' ; ').slice(0, 600)}` : ' (texte complet)'}`
@@ -54,7 +57,7 @@ export function createDockerNas({ root, fetchImpl = globalThis.fetch, jeton = nu
     const c = conf();
     if (!c.actif) throw Object.assign(new Error('outil Docker coupé (config/services-nas.yaml, docker.actif: false)'), { code: 503 });
     let r;
-    try { r = await fetchImpl(`${c.url}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jeton': lireJeton() }, body: JSON.stringify(corps), signal: AbortSignal.timeout(['lancer', 'mettre_a_jour', 'modifier_compose'].includes(action) ? 20 * 60e3 : 60e3) }); }
+    try { r = await fetchImpl(`${c.url}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jeton': lireJeton() }, body: JSON.stringify(corps), signal: AbortSignal.timeout(['lancer', 'mettre_a_jour', 'modifier_compose', 'creer_service'].includes(action) ? 20 * 60e3 : 60e3) }); }
     catch (e) { throw Object.assign(new Error(`gardien Docker injoignable (${e.message})`), { code: 503 }); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { code: r.status, carte: !!j.carte, classe: j.classe, resume: j.resume });
@@ -70,6 +73,12 @@ export function createDockerNas({ root, fetchImpl = globalThis.fetch, jeton = nu
       case 'inspecter': case 'journaux': case 'stats': return { resultat: await appel(action, { nom: a.nom, lignes: a.lignes }) };
       case 'lancer': return { resultat: await appel('lancer', { nom: a.nom, image: a.image, commande: a.commande, env: a.env, ports: a.ports, volumes: a.volumes, permanent: a.permanent, memoire_mo: a.memoire_mo, but: a.but, projet, fil }) };
       case 'lire_compose': return { resultat: await appel('lire_compose', { nom: a.nom }) };
+      case 'creer_service': {
+        const corps = { nom: String(a.nom || '').trim().toLowerCase(), image: a.image, memoire_mo: a.memoire_mo, cpus: a.cpus, env: a.env, volumes: a.volumes, commande: a.commande, ports: a.ports, but: a.but };
+        if (!corps.nom) throw Object.assign(new Error('nom du service requis'), { code: 400 });
+        try { return { resultat: await appel('creer_service', corps) }; }
+        catch (e) { if (e.carte) { const input = { action: 'creer_service', ...corps }; return { carte: { phrase: phraseCarte('creer_service', input, { classe: e.classe, resume: e.resume }), input } }; } throw e; }
+      }
       case 'supprimer_image': {
         const image = String(a.image || '');
         if (!image) throw Object.assign(new Error('image requise'), { code: 400 });
@@ -94,7 +103,8 @@ export function createDockerNas({ root, fetchImpl = globalThis.fetch, jeton = nu
   }
   /** Exécuteur d'une carte validée par l’utilisateur. */
   async function executerAccord(i) {
-    const r = i.action === 'supprimer_image' ? await appel('supprimer_image', { image: i.image, accord: true })
+    const r = i.action === 'creer_service' ? await appel('creer_service', { nom: i.nom, image: i.image, memoire_mo: i.memoire_mo, cpus: i.cpus, env: i.env, volumes: i.volumes, commande: i.commande, ports: i.ports, but: i.but, accord: true })
+      : i.action === 'supprimer_image' ? await appel('supprimer_image', { image: i.image, accord: true })
       : ['mettre_a_jour', 'modifier_compose'].includes(i.action) ? await appel(i.action, { nom: i.nom, remplacements: i.remplacements, texte: i.texte, accord: true })
       : await appel('agir', { nom: i.nom, action: i.action, accord: true });
     return { ok: true, info: r.info };

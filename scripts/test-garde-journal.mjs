@@ -47,9 +47,28 @@ const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', jo
 let log = ''; srv.stdout.on('data', x => log += x); srv.stderr.on('data', x => log += x);
 const B = `http://127.0.0.1:${P.srv}`;
 let cookie = '';
-// Une connexion gardée ouverte peut être fermée par le serveur juste quand on la réutilise (ECONNRESET) : un seul nouvel essai.
-const fetchR = async (u, o) => { try { return await fetch(u, o); } catch (e) { if (e.cause?.code !== 'ECONNRESET') throw e; await sleep(100); return fetch(u, o); } };
-const f = async (p, { method = 'GET', body, sans = false } = {}) => { const r = await fetchR(B + p, { method, headers: { 'content-type': 'application/json', 'x-jacquard-client': '1', ...(cookie && !sans ? { cookie } : {}) }, body: body && JSON.stringify(body) }); const sc = r.headers.get('set-cookie'); if (sc && !sans) cookie = sc.split(';')[0]; const j = await r.json().catch(() => ({})); return Object.assign(Array.isArray(j) ? { liste: j } : j, { _s: r.status }); };
+// Une connexion neuve par requête évite la réutilisation d'une socket fermée pendant les attentes du banc.
+const f = (p, { method = 'GET', body, sans = false } = {}) => new Promise((ok, ko) => {
+  const data = body && JSON.stringify(body);
+  const headers = { 'content-type': 'application/json', 'x-jacquard-client': '1', ...(cookie && !sans ? { cookie } : {}) };
+  if (data) headers['content-length'] = Buffer.byteLength(data);
+  const echec = e => ko(new Error(`${method} ${p} : ${e.message}`, { cause: e }));
+  const r = http.request(B + p, { method, agent: false, headers }, res => {
+    const sc = res.headers['set-cookie']?.[0];
+    if (sc && !sans) cookie = sc.split(';')[0];
+    let texte = '';
+    res.setEncoding('utf8');
+    res.on('data', chunk => { texte += chunk; });
+    res.on('error', echec);
+    res.on('end', () => {
+      let j = {};
+      try { j = JSON.parse(texte); } catch {}
+      ok(Object.assign(Array.isArray(j) ? { liste: j } : j, { _s: res.statusCode }));
+    });
+  });
+  r.on('error', echec);
+  r.end(data);
+});
 // Comme le serveur MCP des agents (callLong) : une connexion neuve par appel, sans délai.
 const executer = (projet, fil, commande) => new Promise((ok, ko) => { const data = JSON.stringify({ commande, _project: projet, _thread: fil }); const r = http.request({ host: '127.0.0.1', port: P.srv, path: '/api/agent/executer', method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'x-jacquard-token': JETON, 'content-length': Buffer.byteLength(data) } }, x => { let d = ''; x.setEncoding('utf8'); x.on('data', c => d += c); x.on('end', () => { let j = {}; try { j = JSON.parse(d); } catch {} ok({ s: x.statusCode, j }); }); }); r.on('error', ko); r.end(data); });
 // Carte d'accord : bloquante (accord en mémoire, /api/permissions) ou différée (accords non bloquants : demande figée dans
@@ -361,10 +380,13 @@ try {
 
   // --- Modèle local : écrire notes.md « vide » ---
   prep();
-  // Garde v2 (30/11) : plus de mode Demander. Un ancien réglage « demander » devient Auto, et en Lecture seule (plan) le
+  // Garde v2 (30/11) puis modes revenus (07/12). En Lecture seule (plan) le
   // modèle local demande toujours une carte avant d'écraser un fichier (outils-locaux.mjs).
   const pd = await f(`/api/threads/${t.id}`, { method: 'PATCH', body: { permissions: 'demander' } });
-  check('Garde v2 : un ancien mode « demander » devient Auto', (pd.permissions || pd.thread?.permissions) === 'auto', JSON.stringify(pd).slice(0, 200));
+  // 07/12 : Demander est revenu (cartes des commandes PC) ; « classique » reste un alias de la clé auto.
+  check('Modes : « demander » est gardé', (pd.permissions || pd.thread?.permissions) === 'demander', JSON.stringify(pd).slice(0, 200));
+  const pc = await f(`/api/threads/${t.id}`, { method: 'PATCH', body: { permissions: 'classique' } });
+  check('Modes : « classique » devient la clé auto', (pc.permissions || pc.thread?.permissions) === 'auto', JSON.stringify(pc).slice(0, 200));
   await f(`/api/threads/${t.id}`, { method: 'PATCH', body: { permissions: 'plan' } });
   await f(`/api/threads/${t.id}/messages`, { method: 'POST', body: { text: 'OUTIL:ecrire_fichier:{"chemin":"notes.md","contenu":""}', sel: 'lmstudio:faux' } });
   c = await carte(/notes\.md/, 'non');

@@ -175,8 +175,8 @@ export function createFileNext({ db, prevenir = () => false, maintenant = () => 
     if (!thread_id) return { ok: false, code: 400, error: 'file_next_ajouter : seulement depuis un fil' };
     const deja = R.prepare(`SELECT * FROM file_next WHERE branche = ? AND etat IN ('en_attente', 'en_cours', 'a_reverifier') LIMIT 1`).get(branche);
     if (deja) return { ok: false, code: 409, error: `la branche ${branche} est déjà dans la file (lot ${deja.id}, ${deja.etat})`, lot: forme(deja) };
-    // Plafond (audit croisé du 03/12) : l'ajout manuel le respecte aussi.
-    const p = pleine();
+    // Plafond (audit croisé du 03/12) : l'ajout manuel le respecte aussi. Lot du Pilote : ses places seulement (07/12).
+    const p = origine === 'pilote' ? pleine({ origine }) : pleine();
     if (p.pleine) return { ok: false, plein: true, code: 409, error: `file next pleine (${p.n}/${p.max} lots attendent leur mise en service) : ${branche} n'est pas ajoutée ; attends qu'une place se libère ou demande à l’utilisateur de retirer un lot (file_next_voir)` };
     const a = lireAccordRequis(accord_requis), now = iso(maintenant());
     const pos = (R.prepare(`SELECT MAX(position) m FROM file_next`).get()?.m || 0) + 1;
@@ -256,7 +256,8 @@ export function createFileNext({ db, prevenir = () => false, maintenant = () => 
   function proposerVert({ titre, branche, commit = null, fiche = null, tests = [], thread_id, project_id = null, origine = 'vert' }) {
     const d = decisionVert({ lots: lots(), branche: court(branche), commit });
     if (d.action === 'deja' || d.action === 'deja_passe') return { ok: true, [d.action]: true, lot: forme(d.lot) };
-    if (d.action === 'ajouter' && pleine().pleine) return { ok: false, plein: true, code: 409, error: `file next pleine (${pleine().n}/${pleine().max} lots attendent leur mise en service) : ${court(branche)} attend qu'une place se libère` };
+    const pv = origine === 'pilote' ? pleine({ origine }) : pleine(); // Pilote : ses places seulement (07/12)
+    if (d.action === 'ajouter' && pv.pleine) return { ok: false, plein: true, code: 409, error: `file next pleine (${pv.n}/${pv.max} lots attendent leur mise en service) : ${court(branche)} attend qu'une place se libère` };
     if (d.action === 'maj') {
       majLot(d.lot.id, { commit_sha: commit ? String(commit).slice(0, 40) : null, tests: tests?.length ? JSON.stringify([...tests].slice(0, 20)) : d.lot.tests, ...(fiche ? { fiche: String(fiche).slice(0, 12) } : {}) });
       return { ok: true, maj: true, lot: forme(lot(d.lot.id)) };
@@ -264,11 +265,23 @@ export function createFileNext({ db, prevenir = () => false, maintenant = () => 
     return ajouter({ titre, branche, accord_requis: 'ok next', thread_id, project_id, commit, fiche, tests, origine, note: `Proposé d'office (${origine}) : lot vert${commit ? ` au commit ${String(commit).slice(0, 10)}` : ''}${tests?.length ? `, tests verts : ${[...tests].slice(0, 6).join(', ')}` : ''}.` });
   }
 
-  /** File pleine ? { pleine, n, max, lots } (lots actifs non périmés : même règle que lotsVivants / teteDeFile). */
-  function pleine() {
+  /**
+   * File pleine ? { pleine, n, max, lots } (lots actifs non périmés : même règle que lotsVivants / teteDeFile).
+   * { origine: 'pilote' } (07/12) : places du Pilote Évolution, comptées sur SES lots seulement ; les lots des autres fils
+   * (chantier_vert…) restent dans la file et visibles (autres), mais ne le bloquent plus (le Pilote vérifie lui-même un
+   * vrai conflit de fichiers avant de livrer).
+   */
+  function pleine({ origine = null } = {}) {
     let max = MAX_VERTS; try { const v = Number(plafond()); if (Number.isFinite(v) && v >= 1) max = Math.floor(v); } catch {}
     const now = maintenant();
-    const tous = lotsVivants(lots(), now).filter(l => ETATS_ACTIFS.includes(l.etat));
+    const vivants = lotsVivants(lots(), now).filter(l => ETATS_ACTIFS.includes(l.etat));
+    const pilote = origine === 'pilote';
+    const tous = pilote ? vivants.filter(l => l.origine === 'pilote') : vivants;
+    if (pilote) {
+      const aPart = tous.filter(l => rangeAPart(l, now)), actifs = tous.filter(l => !rangeAPart(l, now));
+      return { pleine: actifs.length >= max || tous.length >= 2 * max, n: actifs.length, max, lots: actifs.map(forme), a_part: aPart.map(forme),
+        autres: vivants.filter(l => l.origine !== 'pilote').map(forme) };
+    }
     const aPart = tous.filter(l => rangeAPart(l, now)), actifs = tous.filter(l => !rangeAPart(l, now));
     // Rangés à part : hors des places, sauf s'ils sont eux-mêmes trop nombreux (plafond dur : 2 × max au total).
     const pleine = actifs.length >= max || tous.length >= 2 * max;

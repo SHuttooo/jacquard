@@ -7,7 +7,7 @@ const COMMANDES = [
   { action: 'effacer', formes: ['efface tout', 'efface', 'efface le message', 'jacquard efface tout'] },
   { action: 'annuler', formes: ['annule', 'annuler', 'laisse tomber', 'jacquard annule'] },
   { action: 'nouveau_fil', formes: ['nouveau fil', 'ouvre un nouveau fil', 'jacquard nouveau fil'] },
-  { action: 'arreter', formes: ['arrête jacquard', 'jacquard arrête', 'stop jacquard', 'jacquard stop', 'arrête tout'] },
+  { action: 'arreter', formes: ['arrête jacquard', 'jacquard arrête', 'stop jacquard', 'jacquard stop', 'arrête tout', 'arrête jacquard', 'jacquard arrête', 'stop jacquard', 'jacquard stop'] },
   { action: 'reglages', formes: ['ouvre les réglages', 'ouvre réglages', 'jacquard réglages'] },
 ];
 const norm = s => String(s || '').toLowerCase().normalize('NFC').replace(/[’`]/g, '\'').replace(/[.!?,;:…«»"]+/g, ' ').replace(/\s+/g, ' ').trim();

@@ -14,6 +14,8 @@
 //   ordinaire : tout le reste : démarrer / arrêter / redémarrer LIBRES ; supprimer / compose / mise à jour = carte.
 // Toujours refusés, quelle que soit la classe : supprimer un volume, exec, build, prune, conteneur privilégié, réseau de
 // l'hôte, montage du socket Docker (lancer), suppression d'une image encore utilisée.
+// Nouveau service (07/12, creer_service) : TOUJOURS sur carte, nom de classe ordinaire seulement ; le composeur écrit
+// apps/<nom>/docker-compose.yml (réseau nas_default, aucun port publié, mem_limit) et le lance.
 import http from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -216,6 +218,22 @@ export function createGardien({ docker, labo, ipPorts, composeur = null }) {
       // Sans force : Docker refuse lui-même une image encore référencée.
       await J('DELETE', `/images/${cheminImage(im)}?force=0&noprune=0`);
       return { ok: true, image: im, info: `image ${im} supprimée (${Math.round((info.Size || 0) / 1048576)} Mo libérés) ; retour : la retélécharger (docker pull ${im})` };
+    },
+    /**
+     * Nouveau service du NAS (07/12) : toujours sur carte. Sans accord, le composeur vérifie la demande (refus immédiat si
+     * invalide) et rend le résumé de la carte ; avec l'accord, il écrit apps/<nom>/docker-compose.yml et le lance.
+     */
+    async creer_service(d = {}) {
+      const nom = String(d.nom || '').trim().toLowerCase();
+      const classe = classer(nom);
+      if (classe !== 'ordinaire') throw refus(`nom « ${nom} » réservé (classe ${classe}) : un nouveau service prend un nom ordinaire`, 403, { classe });
+      if (await trouver(nom).catch(() => null)) throw refus(`un conteneur « ${nom} » existe déjà : choisis un autre nom`, 409);
+      const corps = { nom, image: d.image, memoire_mo: d.memoire_mo, cpus: d.cpus, env: d.env, volumes: d.volumes, commande: d.commande, ports: d.ports, but: d.but };
+      if (!d.accord) {
+        const v = await viaComposeur('verifier_creation', corps);
+        throw refus(`créer le service « ${nom} » demande l'accord de l’utilisateur (carte)`, 403, { carte: true, classe, resume: v.resume });
+      }
+      return { ...(await viaComposeur('creer_service', corps)), classe };
     },
     // ---- Fichiers compose et mises à jour : règles ici, travail dans le composeur (qui revérifie la classe).
     async lire_compose({ nom }) {

@@ -4,8 +4,8 @@
 // Liens : #/personnes/<id> (une fiche), #/personnes/de/<réseau>/<id>/<nom> (l'expéditeur d'un message, depuis la messagerie).
 // Tout texte venu d'un message est échappé (esc) : affiché en texte brut, aucun lien ni image.
 const E = { q: '', voirPrive: false, liste: null, types: {}, nbSugg: 0, ouverte: null, vue: 'fiche' };
-const quand = iso => iso ? new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'medium', timeStyle: 'short' }) : '';
-const court = iso => iso ? new Date(iso).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const quand = iso => iso ? new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'medium', timeStyle: 'short' }) : '';
+const court = iso => iso ? new Date(iso).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
 function style() {
   if (document.getElementById('pe-style')) return;

@@ -143,10 +143,10 @@ try {
   const fBloq = retours.signaler({ source: 'agent', titre: 'La valeur de outil.mjs est fausse (doit valoir 2)', gravite: 'bloquant', project_id: proj.id }).fiche;
   const fGen = retours.signaler({ source: 'agent', titre: 'La page web affiche une mauvaise valeur', gravite: 'genant', project_id: proj.id }).fiche;
   const fIdee = retours.signaler({ source: 'agent', titre: 'Le garde pourrait être plus clair sur les refus', gravite: 'idee', project_id: proj.id }).fiche;
-  let REG = { plafond_jour: 3, par_passage: 1, par_passage_nuit: 1, simultanes: 2, max_echecs: 2 };
+  let REG = { plafond_jour: 3, par_passage: 1, par_passage_nuit: 1, simultanes: 2, simultanes_max: 2, max_echecs: 2, preuve_avant_correctif: false }; // preuve testée à part (test-lot-base-preuve)
   const executes = []; let testRouge = null;
   const auditTasks = [];
-  const P = createPiloteEvolution({ db, runner, autoAm, retours, root, chantiers, dossierEvolution: () => evoDir, dossierBanc: () => bancDir, reglages: () => REG,
+  const P = createPiloteEvolution({ integration: null /* le banc fait bouger next lui-même (garde du 07/12 testée à part) */, db, runner, autoAm, retours, root, chantiers, dossierEvolution: () => evoDir, dossierBanc: () => bancDir, reglages: () => REG,
     // Rejeu sur la base (o.base) : vert — le rouge vient du changement (les rouges préexistants : test-pilote-rouges-connus.mjs).
     executer: (cmd, args, o = {}) => { if (o.base) return { code: 0, sortie: 'ok' }; executes.push(args.at(-1)); return { code: testRouge && args.at(-1) === testRouge ? 1 : 0, sortie: testRouge && args.at(-1) === testRouge ? 'assertion échouée' : 'ok' }; },
     essaiDemarrage: async () => ({ ok: true, sante: true, secondes: 1 }),

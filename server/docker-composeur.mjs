@@ -16,10 +16,14 @@
 //   - avant d'écrire : copie « <fichier>.avant-jacquard-<date> » à côté, empreinte de l'image d'avant notée, validation par
 //     `docker compose config` ; après : `up -d --no-deps <service>`, attente de la santé (healthcheck, sinon 60 s en
 //     marche sans redémarrage) ; sinon retour arrière automatique (copie remise / ancienne image retaguée) et rapport ;
+//   - création d'un service (07/12, creer_service) : apps/<nom>/docker-compose.yml écrit par Jacquard (composeService), nom
+//     de classe ordinaire, image avec sa version, réseau nas_default (externe), AUCUN port publié, mem_limit obligatoire,
+//     montages sous apps/<nom>/ ; validé par `docker compose config`, lancé, attente de la santé ; sinon `down` (jamais
+//     les volumes) et fichier mis de côté « .echec-jacquard-<date> » ;
 //   - une seule opération à la fois ; chaque commande docker compose prend le verrou des charges lourdes (etat/lourd.lock,
 //     celui de scripts/lourd.sh) et tourne en basse priorité.
 import http from 'node:http';
-import { readFileSync, writeFileSync, copyFileSync, existsSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
 import { posix } from 'node:path';
 import { spawn } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
@@ -41,6 +45,59 @@ const CAPS_INTERDITES = /^(ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE|SYS_RAWIO|DAC_REA
 const SOURCES_INTERDITES = /docker\.sock|(^|\/)\.ssh(\/|$)|(^|\/)secrets?(-services)?(\/|$)|^\/(etc|root|proc|sys|dev|boot|usr|lib|bin|sbin|var\/run|run)?(\/|$)|^\/volume1\/docker\/apps\/(jacquard|vaultwarden|forgejo|backup|tailscale)/i;
 
 const erreur = (message, code = 400, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+
+// ---------------------------------------------------------------- Création d'un service (07/12, creer_service)
+export const RACINE_SERVICES = '/volume1/docker/apps';
+export const RESEAU_SERVICES = 'nas_default';
+const NOM_SERVICE = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
+const IMAGE_VERSIONNEE = /^[a-z0-9][a-z0-9._/-]*(:(?!latest$)[\w][\w.-]{0,127})(@sha256:[a-f0-9]{64})?$|^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$/i;
+const CIBLES_INTERDITES = /docker\.sock|^\/(proc|sys|dev|etc|boot|root)(\/|$)/i;
+/**
+ * Compose d'un NOUVEAU service : { nom, dossier, fichier, texte, resume }, ou erreur. Écrit par Jacquard, jamais par l'agent :
+ * un seul service, nom ordinaire, image versionnée, réseau nas_default (externe), aucun port publié, mem_limit, montages
+ * sous apps/<nom>/, ni privilège ni capacité. Pur.
+ */
+export function composeService(d = {}) {
+  const nom = String(d.nom || '').trim().toLowerCase();
+  if (!NOM_SERVICE.test(nom)) throw erreur(`nom de service invalide « ${nom.slice(0, 60)} » : minuscules, chiffres et tirets, 3 à 40 caractères, commence par une lettre`);
+  const classe = classer(nom);
+  if (classe !== 'ordinaire') throw erreur(`nom « ${nom} » réservé (classe ${classe}) : un nouveau service prend un nom ordinaire`, 403);
+  const dossier = posix.join(RACINE_SERVICES, nom);
+  if (DOSSIERS_EXCLUS.test(dossier + '/') || SOURCES_INTERDITES.test(dossier)) throw erreur(`dossier « ${dossier} » réservé`, 403);
+  if (Array.isArray(d.ports) ? d.ports.length : d.ports) throw erreur(`aucun port publié pour un service créé par Jacquard : il se joint sur le réseau ${RESEAU_SERVICES} (http://${nom}:<port>) ; un port sur le NAS est à faire par l’utilisateur`, 403);
+  const image = String(d.image || '').trim();
+  if (!IMAGE_VERSIONNEE.test(image)) throw erreur(`image « ${image.slice(0, 80)} » : donne-la avec sa version (ex. ghcr.io/x/y:1.2.3 ou @sha256:…), pas « latest »`);
+  const mo = Number(d.memoire_mo);
+  if (!(mo >= 32 && mo <= PLAFOND_MEMOIRE_NEUF / MO)) throw erreur(`memoire_mo obligatoire, de 32 à ${PLAFOND_MEMOIRE_NEUF / MO} Mo (mem_limit du service)`);
+  const cpus = d.cpus == null ? null : Number(d.cpus);
+  if (cpus != null && !(cpus > 0 && cpus <= PLAFOND_CPUS)) throw erreur(`cpus : de 0 à ${PLAFOND_CPUS}`);
+  const env = {};
+  for (const [k, v] of Object.entries(d.env || {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw erreur(`variable invalide : ${k}`);
+    if (/[\r\n]/.test(String(v))) throw erreur(`variable ${k} : une seule ligne`);
+    env[k] = String(v);
+  }
+  const volumes = (d.volumes || []).map(v => {
+    const src = posix.normalize(posix.join(dossier, String(v?.source || '').replace(/^\/+/, '')));
+    if (src !== dossier && !src.startsWith(dossier + '/')) throw erreur(`montage hors de ${dossier}/ refusé : ${v?.source}`, 403);
+    const cible = posix.normalize(String(v?.cible || ''));
+    if (!cible.startsWith('/') || cible === '/' || CIBLES_INTERDITES.test(cible) || SOURCES_INTERDITES.test(src)) throw erreur(`montage refusé : ${cible || '(cible vide)'}`, 403);
+    return `./${posix.relative(dossier, src) || '.'}:${cible}${v?.lecture_seule ? ':ro' : ''}`;
+  });
+  const commande = d.commande == null ? null : (Array.isArray(d.commande) ? d.commande.map(String) : String(d.commande).split(/\s+/).filter(Boolean));
+  const s = {
+    image, container_name: nom, restart: 'unless-stopped', mem_limit: `${mo}m`, ...(cpus != null ? { cpus } : {}),
+    security_opt: ['no-new-privileges:true'], ...(commande?.length ? { command: commande } : {}),
+    ...(Object.keys(env).length ? { environment: env } : {}), ...(volumes.length ? { volumes } : {}),
+    networks: [RESEAU_SERVICES],
+    labels: { 'jacquard.cree_par': 'jacquard', ...(d.but ? { 'jacquard.but': String(d.but).replace(/[\r\n]+/g, ' ').slice(0, 200) } : {}) },
+    logging: { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '2' } },
+  };
+  const texte = `# Service créé par Jacquard (outil docker_nas, creer_service), après l'accord de l’utilisateur.\n# Réseau ${RESEAU_SERVICES} seulement, aucun port publié ; à modifier avec modifier_compose (copie et retour arrière).\n`
+    + YAML.stringify({ services: { [nom]: s }, networks: { [RESEAU_SERVICES]: { external: true } } });
+  const resume = `service ${nom} : image ${image}, mem_limit ${mo}m${cpus != null ? `, cpus ${cpus}` : ''}, réseau ${RESEAU_SERVICES}, aucun port publié${volumes.length ? `, montages ${volumes.join(', ')}` : ''}${Object.keys(env).length ? `, variables ${Object.keys(env).join(', ')}` : ''}`;
+  return { nom, dossier, fichier: posix.join(dossier, 'docker-compose.yml'), texte, resume };
+}
 
 // ---------------------------------------------------------------- Fonctions pures
 /** « 512m », « 1.5g », « 268435456 », « 1gb » → octets ; null si absent ; NaN si illisible. */
@@ -238,6 +295,11 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
       await pause(D.pas);
     }
   }
+  /** Le service n'existe pas encore : ni fichier compose dans son dossier, ni conteneur de ce nom. */
+  async function creationLibre(s) {
+    if (fs.existe(s.fichier)) throw erreur(`${s.fichier} existe déjà : service déjà créé ? Pour le changer : modifier_compose`, 409);
+    if (await etat(s.nom)) throw erreur(`un conteneur « ${s.nom} » existe déjà : choisis un autre nom`, 409);
+  }
   async function seul(quoi, f) {
     if (occupe) throw erreur(`une opération compose est déjà en cours (${occupe}) : réessaie dans quelques minutes`, 409);
     occupe = quoi;
@@ -319,6 +381,43 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
         }
       });
     },
+    /** Vérifie une création (rien n'est écrit) : refus immédiat si invalide ; sinon le résumé pour la carte. */
+    async verifier_creation(d) {
+      const s = composeService(d);
+      await creationLibre(s);
+      return { ok: true, nom: s.nom, fichier: s.fichier, resume: s.resume, texte: s.texte };
+    },
+    creer_service(d) {
+      return seul(`créer ${d?.nom}`, async () => {
+        const s = composeService(d);
+        await creationLibre(s);
+        fs.creerDossier(s.dossier);
+        // Validation par Compose lui-même, sur un candidat posé dans le dossier du service.
+        const candidat = posix.join(s.dossier, '.docker-compose.yml.jacquard-candidat');
+        fs.ecrire(candidat, s.texte);
+        try { await lancerCompose(['-p', s.nom, '--project-directory', s.dossier, '-f', candidat, 'config', '-q'], 'validation docker compose config'); }
+        finally { try { fs.effacer(candidat); } catch {} }
+        fs.ecrire(s.fichier, s.texte);
+        const b = ['-p', s.nom, '--project-directory', s.dossier, '-f', s.fichier];
+        const rapport = { fichier: s.fichier, service: s.nom, creation: s.resume };
+        try {
+          await lancerCompose([...b, 'up', '-d', '--no-build', '--pull', 'missing'], 'docker compose up');
+          const st = await attendreSante(s.nom);
+          if (st.ok) return { ok: true, nom: s.nom, info: `service ${s.nom} créé (${s.resume}), en bonne santé (${st.detail}) ; fichier ${s.fichier} ; joignable sur le réseau ${RESEAU_SERVICES} par http://${s.nom}:<port>`, rapport: { ...rapport, sante: st.detail } };
+          throw erreur(`service pas en bonne santé : ${st.detail}`, 502);
+        } catch (e) {
+          // Retour arrière : conteneur retiré (jamais les volumes), fichier mis de côté pour qu'on voie ce qui a été tenté.
+          let retour;
+          try {
+            await lancerCompose([...b, 'down', '--remove-orphans'], 'retour arrière');
+            const cote = nomCopie(s.fichier, maintenant()).replace('.avant-jacquard-', '.echec-jacquard-');
+            fs.copier(s.fichier, cote); fs.effacer(s.fichier);
+            retour = `retour arrière fait : conteneur retiré (volumes gardés), fichier mis de côté ${cote}`;
+          } catch (e2) { retour = `RETOUR ARRIÈRE INCOMPLET (${e2.message}) : service ${s.nom} à arrêter par l’utilisateur (${s.fichier})`; }
+          throw erreur(`création annulée : ${e.message} ; ${retour}`, 502, { rapport: { ...rapport, retour } });
+        }
+      });
+    },
     _attendreSante: attendreSante,
   };
 }
@@ -347,6 +446,7 @@ export const fsReel = {
   copier: (a, b) => copyFileSync(a, b),
   existe: f => existsSync(f),
   effacer: f => unlinkSync(f),
+  creerDossier: f => mkdirSync(f, { recursive: true }),
 };
 
 // ---------------------------------------------------------------- Service (lancé seulement comme programme)
@@ -356,7 +456,7 @@ if (estProgramme) {
   const jeton = readFileSync(process.env.COMPOSEUR_JETON_FICHIER || '/run/secrets/docker_composeur_jeton', 'utf8').trim();
   if (jeton.length < 32) { console.error('jeton du composeur absent ou trop court'); process.exit(1); }
   const k = createComposeur({ docker: clientDocker(process.env.DOCKER_URL || 'http://jacquard-composeur-proxy:2375'), compose: composeParLourd(), fs: fsReel });
-  const ACTIONS = ['lire_compose', 'verifier_compose', 'modifier_compose', 'mettre_a_jour'];
+  const ACTIONS = ['lire_compose', 'verifier_compose', 'modifier_compose', 'mettre_a_jour', 'verifier_creation', 'creer_service'];
   const egalJ = t => { const a = Buffer.from(String(t || '')), b = Buffer.from(jeton); return a.length === b.length && timingSafeEqual(a, b); };
   http.createServer((req, res) => {
     const fin = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };

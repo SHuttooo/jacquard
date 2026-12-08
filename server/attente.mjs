@@ -11,7 +11,10 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { empreinte } from './accords.mjs';
-import { estQuotaTache, titreQuotidien, remplacantQuotidien } from '../web/attente-tri.js';
+import { actionExigeAccordEcrit } from './absence.mjs';
+import { messageDejaRepondu, libelleOptionChoisie } from './decision.mjs';
+import { estQuotaTache, titreQuotidien, remplacantQuotidien, bilanVerdictTache } from '../web/attente-tri.js';
+import { raisonSansObjet } from './attente-remplacee.mjs';
 
 export const TYPES_ATTENTE = ['geste', 'question', 'relecture', 'accord'];
 export const OU_EXECUTION = ['pc', 'nas', 'bac', 'manuel']; // manuel : affichée, à taper soi-même (pas de bouton Exécuter)
@@ -67,8 +70,21 @@ export function refusNasDabord(commande, ou) {
     return 'commande pour le PC avec des chemins Linux du NAS (/mnt, /app, /volume1) : elle ne marchera pas sous Windows. Si c’est pour le NAS, lance-la toi-même.';
   return null;
 }
-export function validerDemande({ type = 'geste', titre = '', detail = '', commande = null, lien = null, verification = null } = {}) {
+/** Phrase que l’utilisateur doit écrire (« écris « ok next » », « tape la phrase « … » ») citée dans un titre ou un détail, sinon null. */
+export function phraseCitee(texte = '') {
+  const m = String(texte).match(/(?<![\p{L}\p{N}_])(?:[ée]cri[st]|[ée]crire|tape[rsz]?|r[ée]ponds?|r[ée]pondre|envoie|envoyer|dis)(?![\p{L}\p{N}_])[^«"“\n]{0,40}[«"“]\s*([^»"”\n]{2,120}?)\s*[»"”]/iu);
+  return m ? m[1].trim() : null;
+}
+/** « ok next » : un lot vert passe par l'intégration groupée, jamais par une demande à l’utilisateur (07/12). */
+export const RE_OK_NEXT = /^\s*ok\s+next\b/i;
+
+export function validerDemande({ type = 'geste', titre = '', detail = '', commande = null, lien = null, verification = null, phrase = null } = {}) {
   const t = String(titre || '').replace(/\s+/g, ' ').trim(), d = String(detail || '');
+  // Panneau fluide (07/12) : une demande se règle d'un geste. « ok next » n'est jamais demandé à l’utilisateur ; une phrase à
+  // écrire va dans le champ « phrase » (bouton « Copier » : l’utilisateur l'envoie lui-même), pas dans le texte.
+  const ph = phrase ? String(phrase).trim() : phraseCitee(`${t}\n${d}`);
+  if (ph && RE_OK_NEXT.test(ph)) return "« ok next » ne se demande pas à l’utilisateur : un lot vert passe par l'intégration groupée. Note-le au fil qui tient next (ecrire_a_un_fil) ou ne fais rien.";
+  if (!phrase && ph && ['geste', 'accord'].includes(type)) return `phrase à écrire (« ${ph.slice(0, 60)} ») : mets-la dans le champ phrase (texte exact) ; la carte aura un bouton « Copier » qui la met dans la saisie du fil ; c'est l’utilisateur qui l'envoie.`;
   const { reste } = premierMot(t);
   const question = /\?/.test(t) || /\?/.test(d);
   // Gabarit non rempli (fiche fdb4a7, 1/12) : « tp<n> », « <chemin> », « <ton-fichier> », « XXX », « {nom} » dans la commande ou
@@ -101,7 +117,7 @@ export function validerDemande({ type = 'geste', titre = '', detail = '', comman
 
 // Commande qui installe ou associe l'exécuteur PC lui-même (l'appli de bureau Jacquard) : elle ne peut pas passer par ce
 // même exécuteur (sans PC associé, rien ne la lancerait). Toujours « à taper toi-même ».
-const INSTALLE_EXECUTEUR = /jacquard[ _-]?setup[^\\/]*\.exe|jacquard-dictee-code[\\/]+dist|\bjacquard[^\\/\s'"]*\.(exe|msi|appx|msix)\b/i;
+const INSTALLE_EXECUTEUR = /(?:jacquard|jacquard)[ _-]?setup[^\\/]*\.exe|jacquard-dictee-code[\\/]+dist|\b(?:jacquard|jacquard)[^\\/\s'"]*\.(exe|msi|appx|msix)\b/i;
 export const installeExecuteur = det => !!det?.commande && (det.ou === 'pc' || det.ou === 'manuel') && (!!det.verification?.appli_bureau || INSTALLE_EXECUTEUR.test(String(det.commande)));
 /** Mode réel d'exécution d'un élément : où sa commande peut tourner maintenant, ou « manuel » (à taper soi-même). */
 export const ouEffectif = det => !det?.commande ? null : installeExecuteur(det) ? 'manuel' : det.ou;
@@ -110,7 +126,7 @@ export const ouEffectif = det => !det?.commande ? null : installeExecuteur(det) 
  * disponibilite(ou) → { ok, raison } : l'exécuteur ciblé est-il joignable maintenant ? (PC associé et en ligne, bac…)
  * Sans réponse : disponible (le chemin normal décide).
  */
-export function createAttente({ db, runner, notifier = () => {}, titreFil = () => 'Jacquard', lienFil = () => '/', lancer = null, sonde = {}, reglages = () => ({}), dataDir = null, disponibilite = () => ({ ok: true }), auto = () => true }) {
+export function createAttente({ db, runner, notifier = () => {}, titreFil = () => 'Jacquard', lienFil = () => '/', lancer = null, sonde = {}, reglages = () => ({}), dataDir = null, disponibilite = () => ({ ok: true }), auto = () => true, absence = null }) {
   const R = db.raw;
   const maintenant = () => new Date().toISOString();
   const relancer = () => process.env.JACQUARD_ACCORDS_RELANCER !== '0' && reglages()?.relancer !== false;
@@ -149,9 +165,16 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     if (!TYPES_ATTENTE.includes(type)) return { error: `type : ${TYPES_ATTENTE.join(', ')}` };
     const titre = String(spec.titre || '').replace(/\s+/g, ' ').trim();
     if (titre.length < 4) return { error: 'titre : une phrase courte et lisible (ce que l’utilisateur doit faire)' };
+    // Fiche 11 : mode absent — aucune carte question n'est envoyée ni notifiée ; seuls les accords écrits sont mis de côté pour son retour.
+    const estAbsent = !spec.interne && !!absence?.estAbsent?.(proprio);
+    if (estAbsent && type === 'question' && !actionExigeAccordEcrit({ type: 'question', titre, detail: spec.detail })) {
+      return { sans_carte: true, absent: true, numero: null, texte: `L’utilisateur est absent : aucune carte question n'est envoyée ni notifiée. Tranche l'option la plus logique et réversible et dis-le simplement dans le fil ; seules les actions qui exigent son accord écrit (envoi, suppression, argent, noyau, mise en service) sont mises de côté pour son retour.` };
+    }
     // Demande mal formée (#52) : jamais déposée ; l'agent reçoit l'erreur et reformule. Les dépôts du serveur (interne: true)
     // ont des titres construits par le code : non contrôlés ici.
-    if (!spec.interne) { const e = validerDemande({ type, titre, detail: spec.detail, commande: spec.commande, lien: spec.lien, verification: spec.verification }); if (e) return { error: e, mal_formee: true }; }
+    const phrase = spec.phrase ? String(spec.phrase).replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+    if (phrase && !th) return { error: "phrase : il faut un fil (la phrase est envoyée dans le fil qui la demande)" };
+    if (!spec.interne) { const e = validerDemande({ type, titre, detail: spec.detail, commande: spec.commande, lien: spec.lien, verification: spec.verification, phrase }); if (e) return { error: e, mal_formee: true }; }
     const commande = spec.commande ? String(spec.commande).trim().slice(0, 4000) : null;
     const ou = commande ? String(spec.ou || '') : null;
     if (commande && !OU_EXECUTION.includes(ou)) return { error: `ou : où la commande s'exécute (${OU_EXECUTION.join(', ')})` };
@@ -165,7 +188,7 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     const emp = empreinte('attente', { type, titre: norm(titre), commande: norm(commande), ou });
     const deja = R.prepare(`SELECT id, titre FROM demandes WHERE statut = 'ouverte' AND (owner = ? OR owner IS NULL) AND detail LIKE ? ORDER BY id LIMIT 1`).get(proprio, `%"empreinte":"${emp}"%`);
     if (deja) return { id: deja.id, numero: `Q${deja.id}`, deja: true, texte: `Déjà dans « En attente de toi » (Q${deja.id}) : « ${deja.titre} ». Pas de doublon : n'en parle pas plus dans ta réponse.` };
-    const detail = { attente: 1, detail: spec.detail ? String(spec.detail).slice(0, 4000) : null, commande, ou, dossier: commande && spec.dossier ? String(spec.dossier).slice(0, 400) : null, lien, verification: v.verification, empreinte: emp };
+    const detail = { attente: 1, detail: spec.detail ? String(spec.detail).slice(0, 4000) : null, commande, ou, dossier: commande && spec.dossier ? String(spec.dossier).slice(0, 400) : null, lien, verification: v.verification, empreinte: emp, ...(phrase ? { phrase } : {}) };
     const cle = spec.cle || `attente:${randomBytes(6).toString('hex')}`;
     const priorite = type === 'question' || type === 'accord' ? 'haute' : 'normale';
     const ins = R.prepare(`INSERT OR IGNORE INTO demandes(cle, type, owner, project_id, thread_id, priorite, titre, detail, cree_le, vivante) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
@@ -176,27 +199,53 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     ligne(th, `${quoi} pour l’utilisateur : ${titre.slice(0, 200)} → En attente de toi (Q${id})`, { id, statut: 'ouverte' });
     runner.emit({ type: 'demande', cle, statut: 'ouverte', id, thread_id: th, project_id: from, titre: titre.slice(0, 300), nouvelle: true, attente: type });
     runner.logActivity({ project_id: from, thread_id: th, agent: 'jacquard', texte: `${quoi} pour l’utilisateur (Q${id}) : ${titre}`, niveau: 'info' });
-    // silencieux (dépôts groupés du serveur, ex. le veilleur) : pas de notification par élément ; l'appelant en envoie une seule.
-    if (!spec.silencieux) try { notifier(proprio, { type: 'attente', titre: `Pour toi · ${titreFil(th)}`, corps: `${quoi} Q${id} : ${titre}`, url: `/#/attente/${id}`, tag: `q-${id}`, thread_id: th, demande: id, refusable: false }); } catch {}
+    const misDeCote = estAbsent && actionExigeAccordEcrit({ type, titre, detail: spec.detail });
+    if (misDeCote) {
+      try { absence.mettreDeCote(proprio, { demande_id: id, cle, type, titre, thread_id: th, project_id: from }); } catch {}
+    }
+    // silencieux (dépôts groupés du serveur, ou mode absent) : pas de notification par élément.
+    if (!spec.silencieux && !estAbsent) try { notifier(proprio, { type: 'attente', titre: `Pour toi · ${titreFil(th)}`, corps: `${quoi} Q${id} : ${titre}`, url: `/#/attente/${id}`, tag: `q-${id}`, thread_id: th, demande: id, refusable: false }); } catch {}
     const v2 = decrireCondition(v.verification);
+    if (misDeCote) {
+      return { id, numero: `Q${id}`, deja: false, mis_de_cote: true, texte: `L’utilisateur est absent : Q${id} (« ${titre} ») est mise de côté sans notification et lui sera présentée à son retour.` };
+    }
     return { id, numero: `Q${id}`, deja: false, texte: `Déposé dans « En attente de toi » (Q${id}) : « ${titre} ».${v2 ? ` Il se cochera tout seul quand ${v2}.` : ''} Ne le répète pas en détail dans ta réponse : une ligne suffit (« Q${id} t'attend »). Si tu constates plus tard que c'est fait, appelle fait_pour_utilisateur avec Q${id}.` };
   }
 
-  function cocher(id, { par = 'main', info = '', appareil = null } = {}) {
+  const dejaTraite = d => ({ code: 409, error: messageDejaRepondu({ option_choisie: d?.reponse, repondu_le: d?.repondu_le }), deja_repondu: true, statut: d?.statut, reponse: d?.reponse || null, option_choisie: libelleOptionChoisie({ reponse: d?.reponse }), repondu_le: d?.repondu_le || null });
+  // Sortie d'une commande exécutée depuis « En attente de toi » (07/12 soir, Q255 : l'agent n'avait reçu que « terminé,
+  // code 0 », sans la liste des branches, et s'était arrêté). Coupée proprement au milieu si elle est longue.
+  const extraitSortie = (x, max = 6000) => {
+    if (x == null) return '';
+    const t = (typeof x === 'string' ? x : JSON.stringify(x)).replace(/\r\n/g, '\n').trim();
+    if (!t) return '';
+    return t.length <= max ? t : `${t.slice(0, Math.round(max * 0.4))}\n… (${t.length - max} caractères coupés) …\n${t.slice(-Math.round(max * 0.6))}`;
+  };
+  // Dernière exécution gardée dans l'élément (07/12 soir, Q257 : seul l'extrait « erreurs: [ » restait) : état, raison
+  // complète et sortie (coupée au milieu au-delà de 12 000 caractères), montrées sur la carte et relues par l'agent.
+  function noterExecution(id, r, par) {
+    try {
+      const d = lire(id); if (!d) return;
+      const nd = { ...d.detailJ, derniere_execution: { le: maintenant(), par: par || null, etat: r?.etat || 'echec', info: String(r?.info || '').slice(0, 2000), sortie: extraitSortie(r?.sortie, 12000) || null } };
+      R.prepare(`UPDATE demandes SET detail = ? WHERE id = ?`).run(JSON.stringify(nd), d.id);
+    } catch (e) { console.error('attente, dernière exécution', e.message); }
+  }
+  function cocher(id, { par = 'main', info = '', appareil = null, sortie = null } = {}) {
     const d = lire(id);
     if (!d || !estAttente(d)) return { code: 404, error: 'élément introuvable' };
-    if (d.statut !== 'ouverte') return { code: 409, error: 'déjà traité', statut: d.statut };
+    if (d.statut !== 'ouverte') return dejaTraite(d);
     const quoi = { jacquard: `fait par Jacquard (commande permise par le garde${info ? ` : ${info}` : ''})`, main: 'fait (coché par l’utilisateur)', auto: `fait (vérifié : ${info || decrireCondition(d.detailJ.verification) || 'condition remplie'})`, agent: `fait (signalé par l’agent${info ? ` : ${info}` : ''})`, execution: `fait (commande exécutée${info ? ` : ${info}` : ''})` }[par] || 'fait';
-    if (!fermer(d, 'faite', quoi, appareil)) return { code: 409, error: 'déjà traité' };
+    if (!fermer(d, 'faite', quoi, appareil)) return dejaTraite(lire(id));
     ligne(d.thread_id, `Fait : ${d.titre} (Q${d.id})`, { id: d.id, statut: 'faite' });
-    if (par !== 'agent') prevenir(d, `[Q${d.id} faite] « ${d.titre} » : ${quoi}. Si la suite de ton travail en dépendait, tu peux continuer.`);
+    const so = extraitSortie(sortie);
+    if (par !== 'agent') prevenir(d, `[Q${d.id} faite] « ${d.titre} » : ${quoi}.${so ? `\nSortie de la commande :\n${so}` : ''}\nSi la suite de ton travail en dépendait, tu peux continuer.`, { relance: !!so });
     runner.logActivity({ project_id: d.project_id, thread_id: d.thread_id, agent: 'jacquard', texte: `Q${d.id} ${quoi} : ${d.titre}` });
     return { code: 200, ok: true, statut: 'faite' };
   }
   function ecarter(id, { appareil = null, raison = null } = {}) {
     const d = lire(id);
     if (!d || !estAttente(d)) return { code: 404, error: 'élément introuvable' };
-    if (!fermer(d, 'ecartee', raison ? `plus besoin (${raison})` : 'plus besoin (écarté par l’utilisateur)', appareil)) return { code: 409, error: 'déjà traité' };
+    if (!fermer(d, 'ecartee', raison ? `plus besoin (${raison})` : 'plus besoin (écarté par l’utilisateur)', appareil)) return dejaTraite(lire(id));
     if (raison) { ligne(d.thread_id, `Plus besoin : ${d.titre} (Q${d.id}) — ${raison}`, { id: d.id, statut: 'ecartee' }); runner.logActivity({ project_id: d.project_id, thread_id: d.thread_id, agent: 'jacquard', texte: `Q${d.id} fermée automatiquement : ${raison}` }); return { code: 200, ok: true, statut: 'ecartee' }; }
     ligne(d.thread_id, `Plus besoin : ${d.titre} (Q${d.id})`, { id: d.id, statut: 'ecartee' });
     prevenir(d, `[Q${d.id} écartée par l’utilisateur] « ${d.titre} » : il n'en a plus besoin. Ne la redemande pas.`);
@@ -207,9 +256,31 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     const d = lire(id);
     if (!d || !estAttente(d)) return { code: 404, error: 'élément introuvable' };
     const t = String(texte || '').trim(); if (!t) return { code: 400, error: 'réponse vide' };
-    if (!fermer(d, 'faite', `répondu : ${t}`, appareil)) return { code: 409, error: 'déjà traité' };
+    if (!fermer(d, 'faite', `répondu : ${t}`, appareil)) return dejaTraite(lire(id));
     ligne(d.thread_id, `Réponse de l’utilisateur à Q${d.id} : ${t.slice(0, 200)}`, { id: d.id, statut: 'faite' });
     prevenir(d, `[Réponse de l’utilisateur à Q${d.id} « ${d.titre} »]\n${t}`, { relance: true });
+    return { code: 200, ok: true, statut: 'faite' };
+  }
+  /**
+   * Phrase exigée (07/12) : la carte la copie dans la saisie du fil ; c'est l’utilisateur qui l'envoie (Entrée). Quand SON message
+   * dans ce fil est exactement la phrase (casse et espaces près), l'élément se ferme : le message lui-même prévient l'agent.
+   */
+  const normePhrase = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  function phraseRecue(th, texte, { appareil = null } = {}) {
+    if (!th || !texte) return [];
+    const n = normePhrase(texte), faits = [];
+    for (const d of R.prepare(`SELECT id, detail FROM demandes WHERE statut = 'ouverte' AND thread_id = ? AND detail LIKE '%"phrase":%'`).all(th)) {
+      let det = {}; try { det = JSON.parse(d.detail || '{}'); } catch { continue; }
+      if (det.attente && det.phrase && normePhrase(det.phrase) === n && phraseEnvoyee(d.id, { appareil }).code === 200) faits.push(d.id);
+    }
+    return faits;
+  }
+  function phraseEnvoyee(id, { appareil = null } = {}) {
+    const d = lire(id);
+    if (!d || !estAttente(d)) return { code: 404, error: 'élément introuvable' };
+    if (!d.detailJ.phrase) return { code: 400, error: 'pas de phrase pour cet élément' };
+    if (!fermer(d, 'faite', `phrase envoyée par l’utilisateur : « ${d.detailJ.phrase} »`, appareil)) return { code: 409, error: 'déjà traité' };
+    ligne(d.thread_id, `Fait : ${d.titre} (Q${d.id}) — phrase envoyée`, { id: d.id, statut: 'faite' });
     return { code: 200, ok: true, statut: 'faite' };
   }
   /** Carte Valider / Refuser (accord ou question) : même chemin que repondre(), avec une réponse nette pour l'agent. */
@@ -304,10 +375,11 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     return new Promise(fin => {
       Promise.resolve().then(() => lancer(d, appareil)).catch(e => ({ etat: 'echec', info: e.message })).then(r => {
         enCours.delete(d.id);
+        noterExecution(d.id, r, appareil || 'L’utilisateur');
         const info = String(r?.info || '').slice(0, 300);
-        if (r?.etat === 'fait') cocher(d.id, { par: 'execution', info, appareil });
+        if (r?.etat === 'fait') cocher(d.id, { par: 'execution', info, appareil, sortie: r?.sortie });
         else if (r?.etat === 'accord') ligne(d.thread_id, `Exécution de Q${d.id} : le garde demande ton accord → Q${r.demande}`, { id: d.id, statut: 'ouverte' });
-        else { ligne(d.thread_id, `Échec de l’exécution de Q${d.id} : ${info}`, { id: d.id, statut: 'ouverte' }); runner.emit({ type: 'demande', cle: d.cle, statut: 'ouverte', id: d.id, project_id: d.project_id, thread_id: d.thread_id, execution: 'echec', info }); }
+        else { ligne(d.thread_id, `Échec de l’exécution de Q${d.id} : ${info}`, { id: d.id, statut: 'ouverte' }); { const so = extraitSortie(r?.sortie); if (so) prevenir(d, `[Q${d.id} : l'exécution a échoué] « ${d.titre} » : ${info}\nSortie de la commande :\n${so}`); } runner.emit({ type: 'demande', cle: d.cle, statut: 'ouverte', id: d.id, project_id: d.project_id, thread_id: d.thread_id, execution: 'echec', info }); }
         fin({ code: 200, ok: r?.etat !== 'echec', etat: r?.etat || 'echec', info, demande: r?.demande || null, sortie: r?.sortie });
       });
     });
@@ -355,7 +427,8 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
         const info = String(r?.info || '').slice(0, 300);
         if (r?.etat === 'fait' && cocher(d.id, { par: 'jacquard', info, appareil: 'Jacquard (automatique)' }).ok) { bilan.faits.push({ id: d.id, titre: d.titre }); continue; }
         // Laissé (ou échec) : noté une fois dans l'élément, pour ne pas retenter la même commande à chaque passage.
-        const nd = { ...det, auto_essai: { le: maintenant(), etat: r?.etat === 'fait' ? 'laisse' : (r?.etat || 'echec'), info, empreinte: det.empreinte } };
+        const nd = { ...det, auto_essai: { le: maintenant(), etat: r?.etat === 'fait' ? 'laisse' : (r?.etat || 'echec'), info, empreinte: det.empreinte },
+          ...(r?.etat === 'echec' ? { derniere_execution: { le: maintenant(), par: 'Jacquard (automatique)', etat: 'echec', info: String(r?.info || '').slice(0, 2000), sortie: extraitSortie(r?.sortie, 12000) || null } } : {}) };
         delete nd.detailJ;
         R.prepare(`UPDATE demandes SET detail = ? WHERE id = ? AND statut = 'ouverte'`).run(JSON.stringify(nd), d.id);
         bilan.laisses.push({ id: d.id, titre: d.titre, raison: info || r?.etat });
@@ -508,7 +581,11 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     let n = 0;
     for (const d of R.prepare(`SELECT * FROM demandes WHERE statut = 'ouverte' ORDER BY id LIMIT 500`).all()) {
       let det = {}; try { det = JSON.parse(d.detail || '{}'); } catch {}
-      const raison = raisonPerime(d, det); if (!raison) continue;
+      // Point 24 (07/12) : carte sans objet (fil remplacé, tâche reprise ailleurs) → fermée seule, une ligne dans le fil ;
+      // jamais une carte de phrase (noyau…) ni d'accord pour une action (server/attente-remplacee.mjs).
+      let raison = raisonPerime(d, det);
+      if (!raison) { try { raison = raisonSansObjet(R, id => db.getThread(id), d, det)?.raison || null; } catch (e) { console.error('attente (sans objet)', e.message); } }
+      if (!raison) continue;
       const r = R.prepare(`UPDATE demandes SET statut = 'expiree', reponse = ?, repondu_le = ? WHERE id = ? AND statut = 'ouverte'`).run(`fermée seule : ${raison} (rien n’a été exécuté)`, maintenant(), d.id);
       if (!r.changes) continue;
       n++;
@@ -550,7 +627,11 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     const echecs = R.prepare(`SELECT t.id, t.project_id, t.thread_id, t.titre, t.etat, t.essais, t.max_essais, t.verdict, t.updated_at FROM tasks t
       LEFT JOIN attente_taches_effacees e ON e.task_id = t.id AND e.updated_at = t.updated_at
       WHERE t.etat IN ('bloque', 'alerte') AND t.updated_at >= ? AND e.task_id IS NULL ORDER BY t.updated_at DESC LIMIT 50`).all(depuis)
-      .filter(t => visible(t.project_id)).map(t => ({ ...t, verdict: t.verdict ? String(t.verdict).slice(0, 300) : null }))
+      .filter(t => visible(t.project_id)).map(t => ({
+        ...t,
+        ...(t.etat === 'alerte' ? { motif: bilanVerdictTache(t.verdict) } : {}),
+        verdict: t.verdict ? String(t.verdict).slice(0, 300) : null,
+      }))
       .map(t => ({ ...t, quota: estQuotaTache(t) }));
     return [...echecs, ...reprisesProgrammees(visible)];
   }
@@ -611,5 +692,5 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     return true;
   }
 
-  return { perimer, raisonPerime, effacer, tachesEnAttente, rangerQuotidiennes, reprisesProgrammees, effacerTache, lister, fermerCodeLivre, deposer, cocher, ecarter, repondre, trancher, faitParAgent, fermerParAgent, corrigerParAgent, executer, apresAccord, executionEnCours, modeExecution, traiterAuto, verifier, importer, lire, estAttente };
+  return { perimer, raisonPerime, effacer, tachesEnAttente, rangerQuotidiennes, reprisesProgrammees, effacerTache, lister, fermerCodeLivre, deposer, cocher, ecarter, repondre, trancher, phraseEnvoyee, phraseRecue, faitParAgent, fermerParAgent, corrigerParAgent, executer, apresAccord, executionEnCours, modeExecution, traiterAuto, verifier, importer, lire, estAttente };
 }

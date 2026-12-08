@@ -11,12 +11,12 @@ import { dirname, join } from 'node:path';
 import { METIERS } from './roles-juge.mjs';
 
 export const CLASSES = {
-  conversation: { nom: 'Conversation', scenarios: ['bonjour', 'pendant', 'interrompre'] },
+  conversation: { nom: 'Conversation', scenarios: ['bonjour', 'pendant', 'interrompre', 'soir-tour', 'lot-e-fil', 'premier-mot', 'simu'] },
   accords: { nom: 'Accords et envois', scenarios: ['accord', 'envoi', 'boite'] },
-  delegation: { nom: 'Délégation et rôles', scenarios: ['tp', 'roles', 'relancer', 'tout-arreter', 'parallele', 'chien'] },
+  delegation: { nom: 'Délégation et rôles', scenarios: ['tp', 'roles', 'relancer', 'tout-arreter', 'parallele', 'chien', 'lot-e-reveil'] },
   donnees: { nom: 'Mails et données', scenarios: ['mails'] },
   modeles: { nom: 'Choix des modèles', scenarios: ['modeles'] },
-  interface: { nom: 'Interface et téléphone', scenarios: ['pages', 'dictee', 'telephone'] },
+  interface: { nom: 'Interface et téléphone', scenarios: ['pages', 'dictee', 'telephone', 'soir-reglages', 'soir-reactivite', 'soir-pj', 'soir-images', 'soir-panneau', 'soir-navigateur'] },
   // Classe « rôle » (#75, #78, 30/11) : réussite PAR RÔLE de la bibliothèque. Pas un scénario du robot : des
   // pseudo-scénarios « role:<id> » tirés des critères des scénarios qui font travailler des rôles (« roles », …),
   // un rôle réussi quand tous ses critères (dont le juge du métier, server/roles-juge.mjs) sont tenus.

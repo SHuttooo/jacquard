@@ -182,7 +182,7 @@ garde:
     # GitHub en lecture (#36, #12, « ok noyau 3 ») : refs d'un dépôt distant (origin ou un dépôt github.com). Les commandes
     # gh permises (auth status, repo view, pr list, pr view) sont vérifiées option par option dans server/garde.mjs
     # (GH_LECTURE). Écrire (push, pr create, issue create…) reste une carte.
-    - '^git (-C [\w./~-]+ )?ls-remote( --(heads|tags|refs|get-url))*( (origin|upstream|https://github\.com/[\w.-]+/[\w.-]+))?( [\w./*-]+)*$'
+    - '^git (-C [\w./~-]+ )?ls-remote( --(heads|tags|refs|get-url))*( (origin|upstream|https://github\.com/[\w.-]+/[\w.-]+|http://100\.64\.0\.10:3030/[\w.-]+/[\w.-]+|https://git\.exemple\.fr/[\w.-]+/[\w.-]+))?( [\w./*-]+)*$'
     # Questions sur la machine, sans effet (vues bloquées à tort le 25/11 lors d'un état des lieux).
     - '^(hostname|uname( -[a-z]+)?|node --version|npm --version|git --version|claude --version|codex --version)$'
     - '^git (-C [\w./~-]+ )?(rev-parse( [\w./^~@{}:-]+)*|remote -v|remote|tag( -l)?|config (--get|--get-all|-l|--list)( [\w.-]+)?|config [\w-]+(\.[\w.-]+)+)$'
@@ -211,7 +211,10 @@ garde:
     - 'credentials'
     - 'forgejo-token'
     - 'auth\.json'
-    - '\.claude[\\/]'
+    - '\.claude[\\/](?!(skills|commands|agents)[\\/](?![^\s"'';|&]*\.\.))'   # 07/12 soir (Q250) : skills, commandes et agents d'un dépôt lisibles ; jetons, réglages, hooks non
+    - '(~|%userprofile%|\$env:userprofile|\$\{?home\}?|[a-z][:$][\\/]users[\\/][^\\/"''\s]+|/home/[^/"''\s]+|/root)[\\/]\.claude([\\/"''\s]|$)'   # .claude de la MAISON : interdit en entier, skills comprises (seules celles d'un dépôt sont lisibles)
+    - '(^|[\s;&|({])(cd|chdir|pushd|sl|set-location|push-location)(\s+["'']?(~|\$home|\$\{home\}|%userprofile%|\$env:userprofile)["'']?[\\/]?)?(?=[\s;&|)]|$)[\s\S]*\.claude([\\/"''\s]|$)'   # changement de dossier (cd ~, cd seul, cd X) puis .claude relatif : peut être celui de la maison ; chemin absolu du dépôt demandé
+    - '\.\.[\\/]+([^\s"'';|&]*[\\/])?\.claude([\\/"''\s]|$)'   # remontée par « .. » jusqu'à un .claude
     - '\.codex[\\/]'
     - '\.gemini[\\/]'
     - '\.jacquard[\\/]'

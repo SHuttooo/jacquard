@@ -18,7 +18,19 @@ const demarrer = async () => {
   await attendreServeur(B + '/api/login/etat'); return;
   throw new Error('le serveur de test ne démarre pas');
 };
-const arreter = async () => { srv?.kill(); await new Promise(r => setTimeout(r, 900)); };
+const arreter = async () => {
+  if (!srv) return;
+  const p = srv; srv = null;
+  if (p.exitCode === null && p.signalCode === null) {
+    const fini = new Promise(r => p.once('exit', r));
+    p.kill();
+    await Promise.race([fini, new Promise(r => setTimeout(r, 5000))]);
+    if (p.exitCode === null && p.signalCode === null) {
+      try { p.kill('SIGKILL'); } catch {}
+      await Promise.race([fini, new Promise(r => setTimeout(r, 1000))]);
+    }
+  }
+};
 let cookie = '', ok = 0, ko = 0;
 const check = (n, c, i = '') => { if (c) { ok++; console.log('OK  ', n); } else { ko++; console.log('ÉCHEC', n, i); } };
 const f = async (p, { method = 'GET', body } = {}) => { const r = await fetch(B + p, { method, headers: { 'content-type': 'application/json', 'x-jacquard-client': '1', ...(cookie ? { cookie } : {}) }, body: body && JSON.stringify(body) }); const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]; const j = await r.json().catch(() => ({})); j._code = r.status; return j; };
@@ -88,7 +100,10 @@ try {
   const dbf = await attendreStatut(qb, ['executee', 'echec'], 30);
   check('Commande validée : exécutée par le serveur', dbf?.statut === 'executee', JSON.stringify(dbf?.reponse));
   console.log('      →', dbf?.reponse);
-  const rows = new DatabaseSync(join(dir, 'jacquard.db')).prepare(`SELECT content FROM messages WHERE thread_id = ? AND role = 'user' AND content LIKE ?`).all(coord.id, `%Q${qb}%EXÉCUTÉE%`);
+  const dbCheck = new DatabaseSync(join(dir, 'jacquard.db'));
+  dbCheck.exec('PRAGMA busy_timeout = 5000');
+  const rows = dbCheck.prepare(`SELECT content FROM messages WHERE thread_id = ? AND role = 'user' AND content LIKE ?`).all(coord.id, `%Q${qb}%EXÉCUTÉE%`);
+  dbCheck.close();
   check('La sortie de la commande revient dans le fil', rows.length === 1, JSON.stringify(rows));
   void dossier;
 
@@ -132,6 +147,7 @@ try {
   await arreter();
   {
     const b = new DatabaseSync(join(dir, 'jacquard.db'));
+    b.exec('PRAGMA busy_timeout = 5000');
     const det = JSON.parse(b.prepare(`SELECT detail FROM demandes WHERE id = ?`).get(q4).detail); det.expire_le = new Date(Date.now() - 1000).toISOString();
     b.prepare(`UPDATE demandes SET detail = ? WHERE id = ?`).run(JSON.stringify(det), q4);
     b.prepare(`UPDATE demandes SET statut = 'en_cours' WHERE id = ?`).run(qb); // une exécution « interrompue » par l'arrêt

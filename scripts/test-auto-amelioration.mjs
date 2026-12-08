@@ -87,7 +87,7 @@ try {
   check('Évolution : fiche écrite (jacquard-next/donnees/evolution) + INDEX.md', v1.ok && !v1.deja && existsSync(join(evoDir, 'INDEX.md')) && /Le garde refuse à tort/.test(readFileSync(join(evoDir, 'INDEX.md'), 'utf8')));
   check('Évolution : titre proche → même fiche, compteur à 2, pas de doublon', v2.ok && v2.deja && v2.fiche === v1.fiche && fiche.occurrences === 2 && readdirSync(evoDir).filter(f => f.endsWith('.json')).length === 2 && v3.fiche !== v1.fiche, JSON.stringify(fiche));
   const boite = db.inbox('jacquard-next');
-  check('Évolution : un message par NOUVELLE fiche dans la boîte de jacquard-next, coordinateur non réveillé', boite.filter(m => /Jacquard Évolution/.test(m.texte)).length === 2 && db.listMessages(coordNext.id).length === avantNext, JSON.stringify(boite.map(m => m.texte)));
+  check('Évolution : un message par NOUVELLE fiche dans la boîte de jacquard-next, coordinateur non réveillé', boite.filter(m => /(Jacquard|Jacquard) Évolution/.test(m.texte)).length === 2 && db.listMessages(coordNext.id).length === avantNext, JSON.stringify(boite.map(m => m.texte)));
   check('Évolution : une ligne dans chaque fil concerné, une seule fois par sujet', evts(fil.id).filter(m => /garde refuse/.test(m.content)).length === 1 && evts(fil2.id).filter(m => /Déjà noté/.test(m.content)).length === 1);
   const vs = A.evolution({ titre: 'Le jeton sk\u002dant-api03-ABCDEFGHIJKLMNOPQRSTUVWX fuit dans les journaux', thread_id: null });
   check('Évolution : secret masqué dans la fiche', vs.ok && !/sk\u002dant-api03-ABCD/.test(readFileSync(vs.fichier, 'utf8')));

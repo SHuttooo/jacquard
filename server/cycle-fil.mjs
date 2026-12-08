@@ -130,15 +130,30 @@ export function raisonsNonResolu({ statut, demandes = 0, reveils = 0, enfants = 
   if (planRestant) r.push(`${planRestant} étape(s) du plan pas encore faite(s)`);
   return r;
 }
-/** Titre du fil changé par l'agent (plan_du_fil, action « titre ») : contrôlé (2 à 8 mots). */
+/**
+ * Titre trop long (point 25 Astrolab, 07/12) : plus de 60 caractères → coupé à la fin d'un mot, « … » ajouté, au lieu d'être
+ * refusé (un agent perdait un appel, et parfois le titre). Plus de 8 mots → les 8 premiers. Pur.
+ */
+export function raccourcirTitre(t, max = 60) {
+  let s = String(t || '').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '');
+  let coupe = false;
+  const m = s.split(' ');
+  if (mots(s).length > 8) { s = m.slice(0, 8).join(' '); coupe = true; }
+  if (s.length > max) { const c = s.slice(0, max - 1); const i = c.lastIndexOf(' '); s = (i >= max / 2 ? c.slice(0, i) : c).replace(/[\s,;:–—-]+$/, ''); coupe = true; }
+  return coupe ? `${s}…` : s;
+}
+/** Titre du fil changé par l'agent (plan_du_fil, action « titre ») : contrôlé (2 à 8 mots), raccourci s'il est trop long. */
 export function titrerFil({ db, runner }, id, titre) {
-  const s = String(titre || '').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '');
-  if (!titreValide(s)) return { error: 'titre : le BUT du fil en 3 à 6 mots (verbe + objet, ex. « Corriger la page Réglages »), 60 caractères au plus' };
+  const brut = String(titre || '').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '');
+  const s = raccourcirTitre(brut);
+  const raccourci = s !== brut;
   const t = db.getThread(id); if (!t) return { error: 'fil introuvable' };
-  if (t.kind === 'coordinateur') return { error: 'la conversation principale et les Pilotes gardent leur nom' };
+  // 08/12 (Pilote Astrolab) : un Pilote qui donne un titre n'est pas une erreur ; son nom reste, le reste de l'appel s'applique.
+  if (t.kind === 'coordinateur') return { ok: true, inchange: true, titre: t.title, info: 'Titre inchangé : la conversation principale et les Pilotes gardent leur nom (inutile de redonner un titre).' };
+  if (!titreValide(s)) return { error: 'titre : le BUT du fil en 3 à 6 mots (verbe + objet, ex. « Corriger la page Réglages »), 60 caractères au plus' };
   const th = db.updateThread(id, { title: s });
   runner.emit?.({ type: 'thread', thread: th });
-  return { ok: true, titre: s, info: 'Titre du fil mis à jour.' };
+  return { ok: true, titre: s, info: raccourci ? `Titre du fil mis à jour, raccourci à 60 caractères : « ${s} ».` : 'Titre du fil mis à jour.', ...(raccourci ? { raccourci: true } : {}) };
 }
 const finitParQuestion = c => { const l = String(c || '').trim().split('\n').map(x => x.trim()).filter(Boolean); return /\?\s*\**\s*$/.test(l.at(-1) || ''); };
 

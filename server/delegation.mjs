@@ -6,9 +6,11 @@
 // - Au retour : un compte rendu plafonné à ~2 000 tokens (début et fin gardés, le reste dans le fil, lire_fil).
 // Réglable dans les règles (facultatif) : delegation: { brief_obligatoire, retour_max_tokens, modeles_par_type }.
 
-import { typeDemande, plancherSensible } from './routage-leger.mjs';
+import { typeDemande, plancherSensible, plancherAchat } from './routage-leger.mjs';
 
 export const RETOUR_MAX_TOKENS = 2000;
+// Forme commune des réponses et des comptes rendus (07/12, demande forte de l’utilisateur : « comme Claude », pas de pavés).
+export const FORMAT_COMPTE_RENDU = "3 à 5 lignes : le résultat d'abord, puis le livrable (chemin ou lien), puis ce qui reste ou ce que l’utilisateur doit faire. Le détail va dans le livrable, ou dans un bloc replié à la fin (<details><summary>Détails</summary> … </details>), jamais en tête.";
 const CAR_PAR_TOKEN = 3.5; // texte français + JSON (même estimation que scripts/mesure-socle.mjs)
 export const MODELES_PAR_TYPE = {
   recherche: ['claude:haiku', 'antigravity:auto'],
@@ -53,18 +55,35 @@ export function composerConsigne(b = {}, { maxTokens = RETOUR_MAX_TOKENS } = {})
     ctx && `## Contexte\n${ctx}`,
     fin && `## Fini quand\n${fin}`,
     detail && `## Consigne\n${detail}`,
-    `## Compte rendu\nTermine par un compte rendu court (quelques lignes ; ${maxTokens} tokens au plus) : le résultat d'abord, où le voir (fichiers, liens), ce qui reste ou a échoué. Il remonte tel quel au fil qui t'a lancé ; le détail reste ici (lisible avec lire_fil).`,
+    `## Compte rendu\nTermine par un compte rendu court (${maxTokens} tokens au plus) : ${FORMAT_COMPTE_RENDU} Il remonte tel quel au fil qui t'a lancé ; le détail reste ici (lisible avec lire_fil).`,
   ].filter(Boolean).join('\n\n');
 }
 
-/** Compte rendu plafonné (~maxTokens) : début (¾) et fin (¼) gardés, le milieu signalé. */
+/**
+ * Compte rendu plafonné (~maxTokens), sans perte silencieuse (07/12, point 12 Astrolab : le Pilote devait relire le fil pour
+ * avoir la fin). 1) Le détail replié (<details>…</details>) est retiré en premier : les lignes visibles restent entières.
+ * 2) S'il faut encore couper : le début (le résultat) et la FIN (ce qui reste, le bilan) sont gardés, la fin en priorité ;
+ * les livrables cités dans la partie coupée (chemins entre backticks, liens) sont listés ; ce qui manque est dit.
+ */
 export function plafonnerRetour(texte, maxTokens = RETOUR_MAX_TOKENS) {
-  const t = String(texte || '');
+  let t = String(texte || '');
   const max = Math.max(200, Math.round(maxTokens * CAR_PAR_TOKEN));
   if (t.length <= max) return t;
-  const debut = t.slice(0, Math.floor(max * 0.75)).replace(/\s+\S*$/, '');
-  const fin = t.slice(t.length - Math.floor(max * 0.22)).replace(/^\S*\s+/, '');
-  return `${debut}\n\n[… compte rendu coupé à ~${maxTokens} tokens (${t.length} caractères en tout) : le texte complet reste dans le fil, lire_fil …]\n\n${fin}`;
+  const RE_DETAILS = /<details>[\s\S]*?<\/details>/gi;
+  const replie = t.match(RE_DETAILS) || [];
+  if (replie.length) {
+    const sans = t.replace(RE_DETAILS, '').replace(/\n{3,}/g, '\n\n').trim();
+    const note = `\n\n[Détail replié non transmis (${replie.join('').length} caractères) : lire_fil pour le lire]`;
+    if (sans.length + note.length <= max) return sans + note;
+    t = sans;
+  }
+  const livrables = l => [...new Set([...l.matchAll(/`([^`\n]{2,160}\.[a-z0-9]{1,8}(?::\d+)?)`|\]\(([^)\s]{3,300})\)/gi)].map(m => m[1] || m[2]))].slice(0, 12);
+  const nd = Math.floor(max * 0.35), nf = Math.floor(max * 0.55);
+  const debut = t.slice(0, nd).replace(/\s+\S*$/, '');
+  const fin = t.slice(t.length - nf).replace(/^\S*\s+/, '');
+  const coupe = t.slice(debut.length, t.length - fin.length);
+  const liv = livrables(coupe).filter(x => !debut.includes(x) && !fin.includes(x));
+  return `${debut}\n\n[… milieu du compte rendu coupé (${coupe.length} caractères sur ${t.length}) : le texte complet reste dans le fil, lire_fil …${liv.length ? `\nLivrables cités dans la partie coupée : ${liv.map(x => `\`${x}\``).join(', ')}` : ''}]\n\n${fin}`;
 }
 
 /**
@@ -92,7 +111,7 @@ export function opusEconome(sel, texte, genreTravail = () => null) {
   if (l) return { sel: `claude:${l.modele}`, raison: `Opus demandé pour un travail simple (${l.nom}) : ${l.modele} suffit (Opus reste pour la coordination et le code difficile)` };
   const g = genreTravail(texte);
   if (!g) return null;
-  const vers = g === 'extraction' && !plancherSensible('claude:haiku', texte) ? 'claude:haiku' : 'claude:sonnet';
+  const vers = g === 'extraction' && !plancherSensible('claude:haiku', texte) && !plancherAchat('claude:haiku', texte) ? 'claude:haiku' : 'claude:sonnet';
   return { sel: vers, raison: `Opus demandé pour un travail ${g.replace('_', ' ')} : ${vers.slice(7)} suffit (Opus reste pour la coordination et le code difficile)` };
 }
 

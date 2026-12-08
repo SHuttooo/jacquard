@@ -146,9 +146,10 @@ Console.Out.Write("{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_er
     check('Fil hors code : skills en une ligne et sans mode d’emploi git (--settings)', r?.settings?.skillListingMaxDescChars === 120 && r.settings.includeGitInstructions === false);
     r = await lancer({ tools: [], connectorTools: ['mcp__claude_ai_Gmail__search_threads'], mcpConfig });
     check('Avec connecteurs : connecteurs différés comme avant, jacquard en mode natif', r && r.recherche === 'true' && val(r.args, '--tools') === 'ToolSearch' && r.mcp?.mcpServers?.jacquard?.env?.JACQUARD_OUTILS_MODE === 'natif');
-    r = await lancer({ tools: ['Read'], connectorTools: [], mcpConfig, code: true }, { outils_natifs: false });
+    const envRecherche = { ENABLE_TOOL_SEARCH: 'true' };
+    r = await lancer({ tools: ['Read'], connectorTools: [], mcpConfig, code: true, env: envRecherche }, { outils_natifs: false });
     check('outils_natifs: false → comme avant (rien de différé, pas de ToolSearch, garde intact)', r && !r.recherche && val(r.args, '--tools') === 'Read' && !r.mcp?.mcpServers?.jacquard?.env?.JACQUARD_OUTILS_MODE && r.settings?.includeGitInstructions === undefined, r && r.args.join(' ').slice(0, 300));
-    r = await lancer({ tools: ['Read'], connectorTools: [], mcpConfig: null });
+    r = await lancer({ tools: ['Read'], connectorTools: [], mcpConfig: null, env: envRecherche });
     check('Sans outils de Jacquard (vérificateur) : pas de recherche d’outils', r && !r.recherche && val(r.args, '--tools') === 'Read');
   }
 

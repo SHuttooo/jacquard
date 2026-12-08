@@ -1,7 +1,7 @@
 /* Menu « Mode » compact de la barre de saisie (web/mode-acces.js, 30/11) : même gabarit que le sélecteur de modèle —
    icône, titre, demi-ligne de sous-titre, coche ; le détail est dans l'info-bulle (title). */
 #popover:has(.mode-pop) { min-width: 320px; max-width: 360px; padding: 6px; max-height: calc(100vh - 120px); overflow: auto; }
-#popover .mode-pop .ma-l { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; min-height: 30px; border-radius: var(--o-r-ctl, 6px); text-align: left; font-size: 13px; box-sizing: border-box; }
+#popover .mode-pop .ma-l { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; min-height: 30px; border-radius: var(--o-r-ctl, 6px); text-align: left; font-size: calc(13px * var(--ech, 1)); box-sizing: border-box; }
 .mode-pop .ma-l > i, .mode-pop .ma-l > i svg { width: 15px; height: 15px; color: var(--o-muted, var(--muted)); }
 .mode-pop .ma-n { color: var(--o-text, var(--text)); white-space: nowrap; }
 .mode-pop .ma-s { color: var(--o-muted, var(--muted)); font-size: var(--o-fs-xs, 11px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -13,7 +13,7 @@
 .mode-pop .ma-ro { cursor: default; }
 .mode-pop .ma-ro:hover { background: none; }
 /* Pastille du droit : lecture / écriture / sur accord. */
-.ma-p { font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; white-space: nowrap; border: 1px solid var(--o-line-2, var(--border-2)); color: var(--o-text-2, var(--text-2)); }
+.ma-p { font-size: calc(10.5px * var(--ech, 1)); line-height: calc(16px * var(--ech, 1)); padding: 0 6px; border-radius: 8px; white-space: nowrap; border: 1px solid var(--o-line-2, var(--border-2)); color: var(--o-text-2, var(--text-2)); }
 .ma-p.ecriture { color: var(--o-ok, var(--ok)); border-color: color-mix(in srgb, var(--o-ok, var(--ok)) 45%, transparent); }
 .ma-p.sur_accord { color: var(--o-attn, var(--warn)); border-color: color-mix(in srgb, var(--o-attn, var(--warn)) 45%, transparent); }
 .mode-pop .ma-tout .ma-s { color: var(--o-attn, var(--warn)); }
@@ -22,7 +22,7 @@
 .ma-err { color: var(--o-bad, var(--bad)); }
 /* Repli « Toujours protégé ». */
 .ma-prot { margin: 4px 0 0; border-top: 1px solid var(--o-line, var(--border)); padding-top: 4px; }
-.ma-prot summary { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--o-text-2, var(--text-2)); cursor: pointer; list-style: none; border-radius: var(--o-r-ctl, 6px); }
+.ma-prot summary { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: calc(12px * var(--ech, 1)); color: var(--o-text-2, var(--text-2)); cursor: pointer; list-style: none; border-radius: var(--o-r-ctl, 6px); }
 .ma-prot summary::-webkit-details-marker { display: none; }
 .ma-prot summary::after { content: '▸'; margin-left: auto; color: var(--o-muted, var(--muted)); }
 .ma-prot[open] summary::after { content: '▾'; }
@@ -32,19 +32,19 @@
 .ma-prot li { margin: 2px 0; }
 /* Feuille « Personnalisé ». */
 #popover .ma-feuille .ma-dos { grid-template-columns: 16px auto minmax(0, 1fr) auto 20px; }
-.ma-x { width: 20px; height: 20px; border: 0; background: none; color: var(--o-muted, var(--muted)); border-radius: 50%; cursor: pointer; font-size: 15px; line-height: 1; }
+.ma-x { width: 20px; height: 20px; border: 0; background: none; color: var(--o-muted, var(--muted)); border-radius: 50%; cursor: pointer; font-size: calc(15px * var(--ech, 1)); line-height: 1; }
 .ma-x:hover { background: var(--o-surface-2, var(--surface-2)); color: var(--o-bad, var(--bad)); }
 .ma-ajout { display: flex; gap: 6px; padding: 6px 8px 2px; }
-.ma-ajout input { flex: 1; min-width: 0; height: 28px; font-size: 12.5px; padding: 0 8px; }
+.ma-ajout input { flex: 1; min-width: 0; height: 28px; font-size: calc(12.5px * var(--ech, 1)); padding: 0 8px; }
 .ma-sugg { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 4px; }
-.ma-chip { height: 22px; padding: 0 8px; font-size: 11.5px; border-radius: 11px; border: 1px solid var(--o-line-2, var(--border-2)); background: none; color: var(--o-text-2, var(--text-2)); cursor: pointer; }
+.ma-chip { height: 22px; padding: 0 8px; font-size: calc(11.5px * var(--ech, 1)); border-radius: 11px; border: 1px solid var(--o-line-2, var(--border-2)); background: none; color: var(--o-text-2, var(--text-2)); cursor: pointer; }
 .ma-chip:hover { background: var(--o-surface-2, var(--surface-2)); color: var(--o-text, var(--text)); }
 @media (max-width: 760px) {
   #popover .mode-pop .ma-l { min-height: 40px; }
   .ma-warn { white-space: normal; }
 }
 /* Téléphone : ligne « Mode et accès » en bas du sélecteur de modèle (le bouton Mode n'a pas de place dans la barre). */
-.pm-mode { display: flex; align-items: center; gap: 8px; width: 100%; border-top: 1px solid var(--o-line, var(--border)); margin-top: 6px; padding: 10px 8px 4px; min-height: 40px; background: none; border-left: 0; border-right: 0; border-bottom: 0; color: var(--o-text, var(--text)); font-size: 13px; text-align: left; cursor: pointer; }
+.pm-mode { display: flex; align-items: center; gap: 8px; width: 100%; border-top: 1px solid var(--o-line, var(--border)); margin-top: 6px; padding: 10px 8px 4px; min-height: 40px; background: none; border-left: 0; border-right: 0; border-bottom: 0; color: var(--o-text, var(--text)); font-size: calc(13px * var(--ech, 1)); text-align: left; cursor: pointer; }
 .pm-mode .ma-s { color: var(--o-muted, var(--muted)); font-size: var(--o-fs-xs, 11px); margin-left: auto; }
 .pm-mode i, .pm-mode svg { width: 15px; height: 15px; }
 /* Réglages › Environnements. */

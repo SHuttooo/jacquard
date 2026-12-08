@@ -99,12 +99,13 @@ check('rendu : 5 lignes autour de l’étape en cours (la dernière faite, puis 
 check('rendu déplié : tout + « Réduire »', (planHtml(dix, { esc, tid: 'T3', toutVoir: true }).match(/pf-i /g) || []).length === 11 && /Réduire/.test(planHtml(dix, { esc, tid: 'T3', toutVoir: true })));
 check('rendu : tout fait → une ligne « Plan terminé », dépliable', /Plan terminé : 1 étape/.test(planHtml({ items: [{ texte: 'a', etat: 'fait' }] }, { esc, tid: 'T1' })) && /Voir les étapes/.test(planHtml({ items: [{ texte: 'a', etat: 'fait' }] }, { esc, tid: 'T1' })));
 check('rendu : pas de plan = rien', planHtml(null) === '' && planHtml({ items: [] }) === '');
-const S = { thread: { id: 'T1' }, plan: { thread_id: 'T1', items: [{ texte: 'a', etat: 'a_faire' }] } };
+// Fil au travail (fiche 7 : au repos, un plan sans étape faite n'est plus affiché).
+const S = { thread: { id: 'T1' }, busy: new Set(['T1', 'T2']), plan: { thread_id: 'T1', items: [{ texte: 'a', etat: 'a_faire' }] } };
 installerPlan({ esc, S: () => S, redessiner() {} });
 check('carte du fil ouvert : seulement pour son fil', /plan-fil/.test(planDuFilOuvert()) && (S.thread.id = 'T2', planDuFilOuvert() === null));
 const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 check('app.js : événement « plan » ; carte en bas du fil, juste avant la réponse en cours', /case 'plan':[^\n]*S\.plan/.test(app) && /cle: 'plan'[\s\S]{0,120}cle: 'live'/.test(app) && /S\.plan = d\.plan/.test(app));
-check('app.js : plan terminé figé dans l’historique (avant le premier message de l’utilisateur écrit après sa fin)', /pfFini && !pfPose && m\.role === 'user'[^\n]*S\.plan\.maj_le/.test(app));
+check('app.js : plan en haut de son tour (juste sous le message de l’utilisateur qui l’a lancé), sous-fils juste dessous', /ancrePlan = pfHtml \?[^\n]*m\.role === 'user'[^\n]*majPlan/.test(app) && /m\.id === ancrePlan\) \{ items\.push\(\{ cle: 'plan'/.test(app) && /stepsHtml\(tools, false, m\.id\)\}\$\{filsHtml\(m\.thread_id, m\.id\)\}/.test(app));
 { const { planTermine } = await import('../web/plan-fil.js');
   check('planTermine : vrai seulement quand toutes les étapes sont faites', planTermine({ items: [{ etat: 'fait' }, { etat: 'fait' }] }) && !planTermine({ items: [{ etat: 'fait' }, { etat: 'en_cours' }] }) && !planTermine(null)); }
 { // Lignes système courtes (01/12) : on lit la fonction dans app.js (module de navigateur) et on la teste à part.

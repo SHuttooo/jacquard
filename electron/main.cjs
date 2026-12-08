@@ -1,8 +1,26 @@
-// Jacquard — application de bureau (coquille Electron autour du serveur local)
+// Jacquard (ex-Jacquard) — application de bureau (coquille Electron autour du serveur local)
 const { app, BrowserWindow, Tray, Menu, globalShortcut, session, shell, nativeImage, ipcMain, dialog, Notification, clipboard } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+// Dossier des réglages « Jacquard » (07/12) : %APPDATA%\Jacquard. Au premier lancement, l'ancien %APPDATA%\Jacquard
+// (cookie de session, état de fenêtre, jeton PC, réglages de mise à jour) y est DÉPLACÉ tel quel, puis un lien
+// (jonction) Jacquard → Jacquard est laissé pour les anciens chemins. Si le déplacement échoue (fichier verrouillé),
+// l'appli reste sur l'ancien dossier : rien n'est perdu, on réessaie au lancement suivant.
+function dossierReglages() {
+  const appData = app.getPath('appData'), neuf = path.join(appData, 'Jacquard'), ancien = path.join(appData, 'Jacquard');
+  try {
+    const ancienEstLien = fs.existsSync(ancien) && fs.lstatSync(ancien).isSymbolicLink();
+    if (!fs.existsSync(neuf) && fs.existsSync(ancien) && !ancienEstLien) {
+      fs.renameSync(ancien, neuf);
+      try { fs.symlinkSync(neuf, ancien, 'junction'); } catch {}
+    }
+    if (fs.existsSync(neuf)) return neuf;
+    if (fs.existsSync(ancien)) return ancien;
+  } catch { if (fs.existsSync(ancien)) return ancien; }
+  return neuf;
+}
+try { app.setPath('userData', dossierReglages()); } catch {}
 
 // En développement : le dossier du projet. Dans l'appli installée : le dossier du code Jacquard sur ce PC
 // (les données, la config et les versions y restent ; l'appli n'est que la fenêtre et le lanceur).
@@ -16,12 +34,15 @@ function racine() {
 const bureau = require('./bureau-seul.cjs');
 const ROOT = bureau.installer(app, racine());
 // Jacquard sur le NAS : l'appli n'est plus qu'une fenêtre vers l'adresse Tailscale (aucun serveur lancé sur le PC).
-// Adresse lue dans JACQUARD_URL, ou « url_bureau: https://… » de config/local.yaml.
+// Adresse (electron/adresse-serveur.cjs) : JACQUARD_URL, « url_bureau: » de config/local.yaml, urlBureau injecté à la
+// construction privée, puis %APPDATA%\Jacquard\serveur.json. Sans adresse ni code local : fenêtre « Adresse du serveur ».
+const ADRESSE = require('./adresse-serveur.cjs');
 function distante() {
-  if (process.env.JACQUARD_URL) return process.env.JACQUARD_URL;
-  try { const m = fs.readFileSync(path.join(ROOT, 'config', 'local.yaml'), 'utf8').match(/^url_bureau:\s*(https:\/\/\S+)/m); return m ? m[1] : null; } catch { return null; }
+  let pkg = {}; try { pkg = require('../package.json'); } catch {}
+  return ADRESSE.lireAdresse({ env: process.env, root: ROOT, userData: app.getPath('userData'), pkg }).url;
 }
 const DISTANT = distante();
+const DEMANDER_ADRESSE = app.isPackaged && ADRESSE.fautDemander({ url: DISTANT, root: ROOT });
 const ORIGIN = DISTANT ? new URL(DISTANT).origin : 'http://127.0.0.1:7777';
 const ALLOWED_ORIGINS = new Set([ORIGIN, 'http://localhost:7777']);
 
@@ -111,6 +132,10 @@ function createWindow() {
     backgroundColor: '#0f1216',
     autoHideMenuBar: true,
     title: 'Jacquard',
+    // Barre de titre dessinée par la page (web/barre-appli.js), façon onglet Chrome ; les boutons du système restent
+    // (Window Controls Overlay, Windows et Linux). Hauteur = --ba-h de web/style.css.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#212226', symbolColor: '#e8e9ec', height: 36 },
     icon: path.join(__dirname, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -126,6 +151,13 @@ function createWindow() {
   win.on('close', e => {
     saveState();
     if (!quitting) { e.preventDefault(); win.hide(); }
+  });
+  // Onglets de la barre du haut (web/barre-appli.js) : Ctrl+W ferme l'ONGLET, pas la fenêtre (raccourci du menu par défaut).
+  win.webContents.on('before-input-event', (e, inp) => {
+    if (inp.type === 'keyDown' && (inp.control || inp.meta) && !inp.shift && !inp.alt && String(inp.key).toLowerCase() === 'w') {
+      e.preventDefault();
+      win.webContents.executeJavaScript('window.jacquardOnglets && window.jacquardOnglets.fermer(window.jacquardOnglets.actif())').catch(() => {});
+    }
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -249,23 +281,36 @@ ipcMain.handle('jacquard:transcrire', async (_e, wav, contexte = '', partiel = f
 // lui, sans réinstaller l'appli) ; sinon la copie livrée avec l'appli.
 const PC_JETON = () => path.join(app.getPath('userData'), 'pc-jeton.txt');
 const PC_RACINE = path.join(require('node:os').homedir(), 'Documents', 'Projets');
-// Pastille « En attente de toi » : nombre sur l'icône (macOS/Linux), point rouge sur l'icône de la barre des tâches
+// Pastille « En attente de toi » : nombre sur l'icône (macOS/Linux), petit point sur l'icône de la barre des tâches
 // (Windows) et info-bulle de la zone de notification. Envoyée par la page à chaque changement de la liste.
+// V1 Jacquard (06/12) : l'ancien point rouge remplissait toute la case de 16 px et mangeait l'icône (« beaucoup trop
+// gros ») → point de 7 px dans le coin haut-droit de la case, cerclé de la couleur de la barre pour se détacher sans crier.
+// Dessiné en 32 px (scaleFactor 2) pour rester net sur les écrans à 125-200 %.
 let pastille = null;
 function pointRouge() {
   if (pastille) return pastille;
-  const n = 16, buf = Buffer.alloc(n * n * 4);
+  const n = 32, cx = 23, cy = 9, r = 7, bord = 2, buf = Buffer.alloc(n * n * 4);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const d = Math.hypot(x - 7.5, y - 7.5), i = (y * n + x) * 4, a = d <= 6.5 ? 255 : d <= 7.5 ? Math.round(255 * (7.5 - d)) : 0;
-    buf[i] = 0x30; buf[i + 1] = 0x30; buf[i + 2] = 0xe0; buf[i + 3] = a; // BGRA
+    const d = Math.hypot(x + .5 - cx, y + .5 - cy), i = (y * n + x) * 4;
+    const aExt = Math.max(0, Math.min(1, r + bord + .5 - d)), aInt = Math.max(0, Math.min(1, r + .5 - d));
+    // anneau sombre (#1c1c1c) puis point orange « t'attend » (#f0a24a), en BGRA
+    const R = Math.round(0x1c * (1 - aInt) + 0xf0 * aInt), G = Math.round(0x1c * (1 - aInt) + 0xa2 * aInt), Bl = Math.round(0x1c * (1 - aInt) + 0x4a * aInt);
+    buf[i] = Bl; buf[i + 1] = G; buf[i + 2] = R; buf[i + 3] = Math.round(255 * aExt);
   }
-  return (pastille = nativeImage.createFromBitmap(buf, { width: n, height: n }));
+  return (pastille = nativeImage.createFromBitmap(buf, { width: n, height: n, scaleFactor: 2 }));
 }
+// Couleurs des boutons réduire / agrandir / fermer accordées au thème de la page (07/12).
+const couleurSure = c => /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\))$/i.test(String(c || '').trim()) ? String(c).trim() : null;
+ipcMain.on('jacquard:barre-titre', (e, c) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+  const couleur = couleurSure(c?.couleur), symboles = couleurSure(c?.symboles);
+  try { if (couleur && typeof win.setTitleBarOverlay === 'function') win.setTitleBarOverlay({ color: couleur, symbolColor: symboles || '#e8e9ec', height: 36 }); } catch {}
+});
 ipcMain.on('jacquard:badge', (_e, n) => {
   n = Math.max(0, Number(n) || 0);
   try { app.setBadgeCount?.(n); } catch {}
   try { if (process.platform === 'win32' && win && !win.isDestroyed()) win.setOverlayIcon(n ? pointRouge() : null, n ? `${n} en attente` : ''); } catch {}
-  try { tray?.setToolTip(n ? `Jacquard · ${n} en attente de toi` : 'Jacquard'); } catch {}
+  try { tray?.setToolTip((n ? `Jacquard · ${n} en attente de toi` : 'Jacquard') + (pcNonRelie ? ' · PC non relié' : '')); } catch {}
 });
 function moduleExecuteur() {
   for (const f of [path.join(__dirname, 'executeur-pc.cjs'), path.join(ROOT, 'electron', 'executeur-pc.cjs')]) { // livré d'abord (1/12 : la copie du code sur le PC peut être ancienne)
@@ -303,6 +348,23 @@ function demarrerExecuteur() {
   executeur = m.creerExecuteur({ modeJeu: demarrerModeJeu(), origin: ORIGIN, jetonFichier: PC_JETON(), racine: PC_RACINE, telechargements: app.getPath('downloads'), root: ROOT, node: nodeAbsolu(),journal: path.join(app.getPath('userData'), 'commandes-pc.jsonl') });
   executeur.demarrer();
   console.log('[jacquard] exécuteur PC actif');
+}
+function noterPC(l) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'commandes-pc.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...l }) + '\n'); } catch {} }
+// « PC non relié » (07/12) : plus jamais de PC injoignable en silence. Jeton absent (et association pas refusée exprès)
+// 90 s après le démarrage → notification claire + info-bulle de l'icône ; revérifié toutes les 10 min, jamais pendant un jeu.
+let pcNonRelie = false;
+function surveillerPCNonRelie() {
+  if (!DISTANT) return;
+  let prevenu = false;
+  const verifier = () => {
+    const manque = !fs.existsSync(PC_JETON()) && !fs.existsSync(PC_REFUS());
+    if (manque !== pcNonRelie) { pcNonRelie = manque; try { tray?.setToolTip(manque ? 'Jacquard · PC non relié' : 'Jacquard'); } catch {} }
+    if (!manque) { prevenu = false; return; }
+    if (prevenu || jeuEnCours()) return;
+    prevenu = true; noterPC({ evenement: 'pc-non-relie' });
+    try { if (Notification.isSupported()) { const n = new Notification({ title: 'Jacquard · PC non relié', body: 'Jacquard ne peut pas lancer de commandes sur ce PC (jeton absent). Clique pour le relier (Réglages › PC).', icon: path.join(__dirname, 'icon.png') }); n.on('click', () => { showWindow(); lancerAssociation(); }); n.show(); } } catch {}
+  };
+  setTimeout(verifier, 90e3).unref?.(); setInterval(verifier, 600e3).unref?.();
 }
 function arreterExecuteur() { try { executeur?.arreter(); } catch {} }
 
@@ -397,7 +459,27 @@ ipcMain.handle('jacquard:coller', e => {
 const PERMISSIONS = new Set(['media', 'clipboard-read', 'clipboard-sanitized-write']);
 
 // --- démarrage --------------------------------------------------------------
+// PC sans code local et sans adresse connue (08/12) : petite fenêtre qui demande l'adresse du serveur, l'écrit dans
+// serveur.json puis relance l'appli (au lieu de quitter sans rien montrer).
+function demanderAdresse(erreur = '') {
+  const page = e => 'data:text/html;charset=utf-8,' + encodeURIComponent(ADRESSE.pageAdresse(e));
+  const w = new BrowserWindow({ width: 540, height: 320, resizable: false, title: 'Adresse du serveur Jacquard', autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e, url) => {
+    e.preventDefault();
+    if (!String(url).startsWith('jacquard-adresse:')) return;
+    const u = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('u');
+    try { ADRESSE.ecrireAdresse(app.getPath('userData'), u); quitting = true; app.relaunch(); app.exit(0); }
+    catch (err) { w.loadURL(page(err.message)); }
+  });
+  w.on('closed', () => { if (!quitting) { quitting = true; app.quit(); } });
+  w.loadURL(page(erreur));
+  return w;
+}
+
 async function main() {
+  if (DEMANDER_ADRESSE) { demanderAdresse(); return; }
   demarrerModeJeu();
   // Mise à jour téléchargée mais pas installée (appli coupée sans « Quitter ») : installée maintenant, en silence, puis
   // l'appli relancée comme elle l'était (cachée si lancée avec Windows). Jamais pendant un jeu.
@@ -406,11 +488,36 @@ async function main() {
     const r = await majAppli.appliquer({ moment: 'demarrage', relancer: true, cachee: process.argv.includes('--cache') }).catch(() => ({ ok: false }));
     if (r.ok) { quitting = true; app.quit(); return; }
   }
+  // Garde-fou du profil (07/12, electron/profil-pc.cjs) : appli lancée depuis une autre appli (Claude, MSIX) = réglages
+  // isolés par Windows → on prévient et on propose de quitter ; jeton PC perdu dans une copie isolée → recopié.
+  if (process.platform === 'win32' && app.isPackaged) {
+    try {
+      const PP = require('./profil-pc.cjs'), lad = process.env.LOCALAPPDATA, ud = app.getPath('userData');
+      const paquet = PP.paquetIsolant({ userData: ud, localAppData: lad });
+      if (paquet) {
+        noterPC({ evenement: 'profil-isole', paquet });
+        const r = await dialog.showMessageBox({ type: 'warning', title: 'Jacquard', buttons: ['Quitter', 'Continuer quand même'], defaultId: 0, cancelId: 0, noLink: true,
+          message: 'Jacquard a été lancé depuis une autre application',
+          detail: `Windows range alors ses réglages à part (dans le dossier de « ${paquet.split('_')[0]} »). Ce PC ne serait plus relié à Jacquard au prochain lancement normal.\n\nFerme Jacquard et relance-le depuis le menu Démarrer ou l'icône du bureau.` });
+        if (r.response === 0) { quitting = true; app.quit(); return; }
+      } else {
+        const r = PP.recupererProfil({ userData: ud, localAppData: lad });
+        if (r.recupere) noterPC({ evenement: 'profil-recupere', depuis: r.depuis, fichiers: r.fichiers });
+      }
+    } catch (e) { console.error('[jacquard] garde-fou du profil :', e.message); }
+  }
   demarrerWhisper();
   demarrerExecuteur();
+  surveillerPCNonRelie();
   // Démarrage avec Windows activé par défaut (une seule fois ; ensuite, la case du menu décide).
   const marque = path.join(app.getPath('userData'), 'demarrage-auto-propose');
   if (app.isPackaged && !fs.existsSync(marque)) { app.setLoginItemSettings({ openAtLogin: true, args: ['--cache'] }); try { fs.writeFileSync(marque, new Date().toISOString()); } catch {} }
+  // Renommage Jacquard → Jacquard (07/12) : l'entrée « Lancer au démarrage » porte le nom de l'appli. Si l'ancienne entrée
+  // « Jacquard » était active, on la remplace par celle de Jacquard (même réglage), une seule fois.
+  if (app.isPackaged && process.platform === 'win32') try {
+    const ancien = app.getLoginItemSettings({ name: 'Jacquard', args: ['--cache'] });
+    if (ancien.openAtLogin) { app.setLoginItemSettings({ openAtLogin: true, args: ['--cache'] }); app.setLoginItemSettings({ name: 'Jacquard', openAtLogin: false, args: ['--cache'] }); }
+  } catch {}
   // Session par défaut = persistante (dossier de l'appli) : le cookie de Jacquard survit aux redémarrages du PC.
   session.defaultSession.cookies.on('changed', (_e, c, _cause, retire) => { clearTimeout(flushT); flushT = setTimeout(ecrireCookies, 300); if (c?.name === 'jacquard_session' && !retire) lancerAssociation(); });
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {

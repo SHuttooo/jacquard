@@ -43,7 +43,7 @@ export const EPINGLES_DEFAUT = ['manager', 'fichiers', 'messagerie', 'livrables'
 export const MAX_EPINGLES = 6;
 // [nom affiché, clé (champ `groupe` des modules externes), modules internes]
 export const GROUPES_NAV = [
-  ['Travail', 'travail', ['manager', 'fichiers', 'carte', 'base', 'usage', 'livrables']],
+  ['Travail', 'travail', ['manager', 'fichiers', 'carte', 'base', 'usage', 'livrables', 'skills']],
   ['Échanges', 'echanges', ['messagerie', 'conversations', 'personnes']],
   ['Perso', 'perso', ['bourse', 'images', 'objectifs']],
   ['Pro', 'pro', ['candidatures']],

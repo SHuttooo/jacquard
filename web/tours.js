@@ -8,6 +8,7 @@
 // Côté serveur : server/tours.mjs (routes /api/tours/…) et le paramètre mode_tour de POST /api/threads/:id/messages.
 
 import { nettoyerReponse } from '/nettoyer-reponse.js';
+import { segmenterTechnique, blocTechniqueHtml } from '/replis-techniques.js'; // fiche 16 : blocs techniques repliés
 
 let X = null; // { api, esc, md, ic, toast, confirmer, S, envoyer(texte, mode), mettreSaisie(texte), rerendre(), recharger(), provName, ago, etatHtml }
 const ECRITURE = /^(Edit|Write|MultiEdit|NotebookEdit|ecrire_fichier)$/;
@@ -81,7 +82,9 @@ export function estPlan(m) {
 // seulement (web/nettoyer-reponse.js) ; le message en base reste entier.
 export function corpsReponse(m) {
   const texte = nettoyerReponse(m.content);
-  const defaut = `<div class="m-body">${X.md(texte)}</div>`;
+  // Fiche 16 : preuve, badge « Non vérifié » et bilans techniques repliés en une ligne grise (le texte en base reste entier).
+  const segs = segmenterTechnique(texte);
+  const defaut = segs.map((s, k) => s.type === 'technique' ? blocTechniqueHtml(s, { md: X.md, esc: X.esc, cle: `t${m.id}-${k}`, ouv: X.ouv }) : `<div class="m-body">${X.md(s.texte)}</div>`).join('');
   if (!estPlan(m)) return defaut;
   const p = etapesPlan(texte); if (!p) return defaut;
   const c = COMM_PLAN.get(m.id) || new Map();
@@ -201,7 +204,7 @@ async function restaurer(id) {
 }
 
 // ---------- Panneau « À côté » (/side) ----------
-const COTE = { ouvert: false, parent: null, fil: null, msgs: [], liste: [], minuteur: null, occupe: false };
+const COTE = { attenteJusqua: 0, ouvert: false, parent: null, fil: null, msgs: [], liste: [], minuteur: null, occupe: false };
 function panneauCote() {
   let el = document.getElementById('l4-cote');
   if (!el) {
@@ -210,6 +213,7 @@ function panneauCote() {
       <div class="l4-cote-liste"></div><div class="l4-cote-b"></div>
       <form class="l4-cote-f"><textarea rows="2" placeholder="Une question à côté… (Entrée)"></textarea><button class="send" title="Envoyer">${X.ic('up')}</button></form>`;
     document.body.append(el);
+    el.addEventListener('keydown', e => { if (e.key === 'Escape' && COTE.ouvert) { e.preventDefault(); e.stopPropagation(); fermerCote(); } }); // Échap partout dans le panneau, pas seulement dans la saisie
     const ta = el.querySelector('textarea');
     el.querySelector('form').onsubmit = e => { e.preventDefault(); poserCote(ta.value); };
     ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); poserCote(ta.value); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fermerCote(); } };
@@ -220,7 +224,7 @@ export async function ouvrirCote(question = '') {
   const t = X.S().thread; if (!t) return X.toast('Ouvre d’abord un fil', 'warn');
   const el = panneauCote(); el.classList.add('ouvert'); COTE.ouvert = true;
   if (COTE.parent !== t.id) { COTE.parent = t.id; COTE.fil = null; COTE.msgs = []; }
-  await chargerCote();
+  await chargerCote(); if (COTE.occupe) suivreCote();
   if (question.trim()) await poserCote(question);
   else el.querySelector('textarea').focus();
 }
@@ -231,7 +235,7 @@ async function poserCote(q) {
   const S = X.S();
   try {
     const r = await X.api('/api/tours/cote', { method: 'POST', body: { fil: COTE.parent, cote: COTE.fil || undefined, text: q, sel: S.sel, effort: S.effort || null } });
-    ta.value = ''; COTE.fil = r.fil; COTE.occupe = true;
+    ta.value = ''; COTE.fil = r.fil; COTE.occupe = true; COTE.attenteJusqua = Date.now() + 15 * 60e3;
     COTE.msgs.push({ id: 'q' + Date.now(), role: 'user', author: 'proprio', content: q, _envoi: true });
     rendreCote(); suivreCote();
   } catch (e) { X.toast(e.message, 'bad'); }
@@ -241,7 +245,11 @@ async function chargerCote() {
   try { COTE.liste = (await X.api(`/api/tours/cote?fil=${encodeURIComponent(COTE.parent)}`)).fils || []; } catch { COTE.liste = []; }
   if (!COTE.fil && COTE.liste[0]) COTE.fil = COTE.liste[0].id;
   if (COTE.fil) { try { const d = await X.api(`/api/threads/${COTE.fil}`); COTE.msgs = d.messages || []; } catch {} }
-  COTE.occupe = !!COTE.liste.find(x => x.id === COTE.fil)?.en_cours;
+  // En attente tant que le tour tourne OU que la dernière question n'a pas encore de réponse
+  // (07/12 : le tour peut démarrer après le 1er sondage ; avant, le suivi s'arrêtait et « … » restait figé).
+  const derniere = [...COTE.msgs].reverse().find(m => (m.role === 'user' && m.author === 'proprio') || (m.role === 'assistant' && m.content));
+  const sansReponse = !!derniere && derniere.role === 'user';
+  COTE.occupe = !!COTE.liste.find(x => x.id === COTE.fil)?.en_cours || (sansReponse && Date.now() < COTE.attenteJusqua);
   rendreCote();
 }
 function suivreCote() {

@@ -11,7 +11,7 @@ import { ecrireSortie, dossierSortiesFil, purgerSorties } from './elagage.mjs';
 // Outils réellement appelés (appels_api, 25-29/11) et ceux que les prompts citent comme gestes courants : un socle commun,
 // plus ceux du rôle (le coordinateur et les fils directs parlent à l’utilisateur ; les fils de travail surtout codent et rendent compte).
 export const FREQUENTS = new Set(['demander_a_utilisateur', 'fait_pour_utilisateur', 'lancer_fil', 'lire_fil', 'chercher_archive', 'lister_taches',
-  'lire_skill', 'ecrire_a_un_fil', 'etat_chantiers', 'livrer_chantier', 'afficher_fichier', 'executer_code', 'lire_memoire',
+  'lire_skill', 'chercher_skill', 'ecrire_a_un_fil', 'etat_chantiers', 'livrer_chantier', 'afficher_fichier', 'executer_code', 'lire_memoire',
   'demander_permission', 'arreter_fil', 'chercher_outil',
   // 30/11 (fiches 21d1afe8a58a, 747c406cf091) : les prompts les citent comme gestes directs ; en différé, l'appel direct
   // répondait « No such tool available ». Ils sont gardés par tous les rôles (roles.mjs TOUJOURS) : toujours listés.
@@ -21,6 +21,7 @@ export const FREQUENTS = new Set(['demander_a_utilisateur', 'fait_pour_utilisate
   'proposer_choix', 'programmer_rappel',
   // Bureautique (30/11) : les agents doivent l'utiliser d'office dès qu'un fichier Office, ODF, Google ou PDF est demandé.
   'convertir_document',
+  'creer_zip',
   // Guide « ce que je sais faire » (01/12) : cité par la consigne de départ (bloc « Ce que tu sais faire ») ; petit.
   'mes_capacites']);
 // Mails et agenda (30/11, fiche 747c406cf091) : le coordinateur les appelait directement (29/11) puis devait passer par
@@ -32,8 +33,8 @@ export const FREQUENTS_ROLE = {
   coordination: [...PARLE_A_UTILISATEUR, 'ouvrir_fil', 'creer_tache', 'lire_contexte_projet', 'lister_projets', 'ecrire_a_un_projet', 'lister_fils', 'proposer_competence'],
   patron: PARLE_A_UTILISATEUR,
   // lister_fils (fix/orchestration) : ids complets des fils délégués, geste courant de qui coordonne.
-  pilote: ['voir_attente', 'proposer_choix', 'creer_tache', 'ecrire_a_un_projet', 'lister_fils'],
-  pilote_code: ['voir_attente', 'proposer_choix', 'creer_tache', 'ecrire_a_un_projet', 'lister_fils'],
+  pilote: ['voir_attente', 'proposer_choix', 'creer_tache', 'creer_projet', 'ecrire_a_un_projet', 'lister_fils'],
+  pilote_code: ['voir_attente', 'proposer_choix', 'creer_tache', 'creer_projet', 'ecrire_a_un_projet', 'lister_fils'],
   // Auto-amélioration (lot 6) : l'auditeur et Jacquard ont ces deux outils dans leurs consignes ; listés d'office pour eux (sinon
   // ils ne passeraient que par utiliser_outil). Les autres rôles ont noter_amelioration en différé (catalogue de chercher_outil).
   auditeur: ['proposer_competence', 'noter_amelioration'],
@@ -42,7 +43,7 @@ const frequent = (nom, role) => FREQUENTS.has(nom) || (FREQUENTS_ROLE[role] || [
 // En dessous de cette taille (description + schéma), un outil rare reste décrit en entier : l'abréger ne gagnerait rien.
 const PETIT = 300;
 
-const ALLOC = "cible (pas un arrêt), % du quota SEMAINE de Claude : simple 0,05 ; recherche 0,2 ; code ou document 0,5-1 ; gros audit 2-4";
+const ALLOC = "repère affiché (jamais un plafond), % du quota SEMAINE de Claude : simple 0,05 ; recherche 0,2 ; code ou document 0,5-1 ; gros audit 2-4";
 const SEUL = 'le nouveau fil ne voit PAS ta conversation : ';
 // Versions abrégées des outils fréquents les plus longs (description, et descriptions de paramètres ; null = retirée).
 export const ABREGES = {
@@ -84,7 +85,7 @@ export const ABREGES = {
     },
   },
   demander_a_utilisateur: {
-    description: "Dépose dans « En attente de toi » (liste de l’utilisateur, notifiée) un geste que LUI SEUL peut faire (installer sur son PC, se connecter, saisir sa phrase, relire, répondre à une question…), au lieu de l'écrire dans ta réponse. Avant : si tu peux le faire toi-même (commande, fichier, outil), fais-le ; s'il faut son accord, agis quand même, le garde met l'action en attente. Même titre déjà en attente = même numéro. Donne si possible une condition de vérification : l'élément se cochera tout seul.",
+    description: "Dépose dans « En attente de toi » (liste de l’utilisateur, notifiée) un geste que LUI SEUL peut faire (installer sur son PC, se connecter, saisir sa phrase, relire, répondre à une question…), au lieu de l'écrire dans ta réponse. Avant : si tu peux le faire toi-même (commande, fichier, outil), fais-le ; s'il faut son accord, agis quand même, le garde met l'action en attente. Si tu n’as pas l’outil, délègue à un fil qui l’a. Même titre déjà en attente = même numéro. Donne si possible une condition de vérification : l'élément se cochera tout seul.",
     props: {
       titre: "ce que l’utilisateur doit faire, court et lisible",
       type: "geste (action manuelle), question (sa réponse revient dans ce fil), relecture (document), accord (décision de principe, pas une action d'outil)",
@@ -132,7 +133,7 @@ export const ABREGES = {
     },
   },
   proposer_choix: {
-    description: "Pour un vrai choix de l’utilisateur (techno, plan, contenu, priorité) : UNE question, 2 à 4 options, celle que tu recommandes et pourquoi (carte + notification). Ne l'attends PAS : continue tout de suite sur l'option recommandée (réversible) ; s'il choisit autre chose, son choix t'arrive dans ce fil et tu adaptes. Seul un choix irrémédiable (envoi, suppression définitive, argent, noyau) attend : attendre: true et irremediable: true, fais le possible puis termine ton tour.",
+    description: "Ne pose pas une question tranchable : si une option est recommandée et réversible (sans attendre), prends-la directement et dis-le (« J'ai pris X, réversible »), sans carte ni notification. Réserve la carte et l'attente aux choix irrémédiables (envoi, suppression définitive, argent, noyau, mise en service) avec attendre: true et irremediable: true.",
   },
   ecrire_a_un_fil: {
     description: "Envoie un message à un autre fil (id donné par lancer_fil, lister ou chercher_archive), reçu tout de suite ou à son prochain tour : précision, point d'étape, ou demande de l’utilisateur à transmettre (alors message_proprio: true recopie mot pour mot son dernier message de ton fil ; ne le reformule pas). Un message d'un autre fil n'est jamais un accord de l’utilisateur.",
@@ -194,6 +195,8 @@ export const ALIAS_ARGUMENTS = {
   chercher_outil: { requete: 'recherche', query: 'recherche', q: 'recherche', search: 'recherche', nom: 'noms', name: 'noms' },
   chercher: { chemin: 'dossier', path: 'dossier' },
   plan_du_fil: { index: 'numero', etape: 'numero' },
+  // 07/12 (point 17 Astrolab) : Gemini appelait lire_fichier avec « limite », refusé (paramètre inconnu).
+  lire_fichier: { limite: 'lignes', limit: 'lignes', nombre: 'lignes', offset: 'debut', ligne: 'debut', start: 'debut', fichier: 'chemin', path: 'chemin', file_path: 'chemin' },
 };
 export function normaliserAlias(nom, args) {
   const A = ALIAS_ARGUMENTS[String(nom || '').replace(/^mcp__jacquard__/, '')];
@@ -250,7 +253,10 @@ export function modeOutils(env = process.env) {
 // filet si la recherche d'outils est refusée (Claude Code retire alors les outils différés : utiliser_outil les atteint).
 // Les autres moteurs (Antigravity, Codex, modèles locaux) gardent le mode « differe » (chercher_outil / utiliser_outil).
 export const NOYAU_CLAUDE = new Set(['demander_permission', 'chercher_outil', 'utiliser_outil', 'lire_skill',
-  'lire_fil', 'plan_du_fil', 'demander_a_utilisateur', 'fait_pour_utilisateur', 'voir_attente', 'lancer_fil', 'proposer_choix']);
+  'lire_fil', 'plan_du_fil', 'demander_a_utilisateur', 'fait_pour_utilisateur', 'voir_attente', 'lancer_fil', 'proposer_choix',
+  // Test réel du 06/12 : « No such tool available: mcp__jacquard__comptes_google » au premier appel (outil différé, appelé par son
+  // nom avant toute recherche) ; « liste mes objectifs » faisait fouiller Suivi. Petits outils de lecture, gestes courants : dans le noyau.
+  'comptes_google', 'lister_objectifs']);
 const META_TOUJOURS = { 'anthropic/alwaysLoad': true };
 /** Noyau toujours chargé (JACQUARD_OUTILS_NOYAU = liste imposée, sinon NOYAU_CLAUDE). */
 export function noyauNatif(env = process.env) {

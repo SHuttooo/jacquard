@@ -10,7 +10,7 @@ Votre propre équipe d'IA sur votre PC ou votre NAS : un coordinateur qui range 
 <img alt="Auto-hébergé" src="https://img.shields.io/badge/auto--h%C3%A9berg%C3%A9-NAS%20%C2%B7%20PC-2ea44f">
 <img alt="Moteurs" src="https://img.shields.io/badge/moteurs-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Gemini%20%C2%B7%20local-8a63d2">
 <img alt="Sans clé API" src="https://img.shields.io/badge/cl%C3%A9%20API-inutile-orange">
-<img alt="État" src="https://img.shields.io/badge/version-1.0%20d%C3%A9but-lightgrey">
+<img alt="État" src="https://img.shields.io/badge/version-1.1%20d%C3%A9but-lightgrey">
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>Français</b> · <a href="docs/guide.fr.md">Guide</a> · <a href="AGENTS.md">Installer avec une IA</a></p>
@@ -28,9 +28,9 @@ Votre propre équipe d'IA sur votre PC ou votre NAS : un coordinateur qui range 
 
 | Système | Fichier | Ensuite |
 |---|---|---|
-| Windows 10/11 | [`Jacquard-Setup-1.0.0.exe`](https://github.com/SHuttooo/jacquard/releases/latest) | Lancez-le. SmartScreen prévient car l'installeur n'est pas encore signé : *Informations complémentaires › Exécuter quand même*. |
-| Ubuntu / Debian | [`jacquard_1.0.0_amd64.deb`](https://github.com/SHuttooo/jacquard/releases/latest) | `sudo apt install ./jacquard_1.0.0_amd64.deb` |
-| Tout Linux | [`Jacquard-1.0.0.AppImage`](https://github.com/SHuttooo/jacquard/releases/latest) | `chmod +x Jacquard-1.0.0.AppImage` puis lancez-le. |
+| Windows 10/11 | [`Jacquard-Setup-1.1.0.exe`](https://github.com/SHuttooo/jacquard/releases/latest) | Lancez-le. SmartScreen prévient car l'installeur n'est pas encore signé : *Informations complémentaires › Exécuter quand même*. |
+| Ubuntu / Debian | [`jacquard_1.1.0_amd64.deb`](https://github.com/SHuttooo/jacquard/releases/latest) | `sudo apt install ./jacquard_1.1.0_amd64.deb` |
+| Tout Linux | [`Jacquard-1.1.0.AppImage`](https://github.com/SHuttooo/jacquard/releases/latest) | `chmod +x Jacquard-1.1.0.AppImage` puis lancez-le. |
 
 Connectez-vous ensuite une fois à l'outil en ligne de commande de votre abonnement (`claude`, `codex login` ou `agy`), ouvrez Jacquard et créez votre compte. Tout reste dans `~/Jacquard`.
 

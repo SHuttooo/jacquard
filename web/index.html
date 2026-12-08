@@ -26,11 +26,12 @@
   <script src="/i18n.js"></script>
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="jq-logo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--jq-a)"/><stop offset="1" style="stop-color:var(--jq-b)"/></linearGradient></defs></svg>
   <div id="app">
     <!-- Barre latérale : navigation dans l'arbre Jacquard → projets → fils -->
     <aside id="side">
       <div class="side-top">
-        <button class="brand" data-go="jacquard" title="Conversation principale de Jacquard (Ctrl+J)"><svg class="logo-j" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="jq-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b53d6"/><stop offset="1" stop-color="#7f9cf5"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#jq-a)"/><path d="M27 15H42V38a10 10 0 0 1-20 0" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="15" r="3" fill="#fff"/><circle cx="15" cy="26" r="3" fill="#fff" fill-opacity=".45"/></svg>Jacquard</button>
+        <button class="brand" data-go="jacquard" title="Conversation principale de Jacquard (Ctrl+J)"><svg class="logo" data-logo="jacquard" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="url(#jq-logo)"/><path d="M27 15H42V38a10 10 0 0 1-20 0" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="15" r="3" fill="#fff"/><circle cx="15" cy="26" r="3" fill="#fff" fill-opacity=".45"/></svg>Jacquard</button>
         <button class="icon-btn" data-act="palette" title="Aller à… (Ctrl+K)"><i data-i="search"></i></button>
         <button class="icon-btn" data-act="new-thread" title="Nouveau fil (Ctrl+N)"><i data-i="edit"></i></button>
         <button class="icon-btn rail-only" data-act="ouvrir-rail" title="Projets et fils (Ctrl+B)" aria-label="Projets et fils"><i data-i="menu"></i></button>
@@ -53,6 +54,7 @@
         <button class="item" data-nav="usage" title="Usage : tokens et quotas en détail"><i data-i="chart"></i><span class="lbl">Usage</span></button>
         <button class="item" data-nav="candidatures" title="Candidatures : entreprise, poste, état, relances (rien n’est envoyé sans toi)"><i data-i="candidatures"></i><span class="lbl">Candidatures</span></button>
         <button class="item" data-nav="objectifs" title="Objectifs : objectifs longs, jalons à critère vérifiable, bilan chaque semaine"><i data-i="objectifs"></i><span class="lbl">Objectifs</span></button>
+        <button class="item" data-nav="skills" title="Skills et rôles : méthodes et rôles des agents, notes par compétence, activer ou désactiver, à relire, quoi de neuf"><i data-i="skill"></i><span class="lbl">Skills et rôles</span></button>
       </nav>
       <div class="side-scroll">
         <!-- Récents (web/recents.js) : dernières conversations de tous les projets, groupées par état ; repliable. -->
@@ -66,7 +68,7 @@
           <div id="epingles"></div>
         </div>
         <!-- Hiérarchie : Jacquard tout en haut, tout le reste en dessous (projets = sous-arbres avec leur Pilote, fils directs = feuilles). -->
-        <button class="item jacquard-item" data-go="jacquard" title="Parler à Jacquard (Ctrl+J)"><svg class="logo-j" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="jq-b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b53d6"/><stop offset="1" stop-color="#7f9cf5"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#jq-b)"/><path d="M27 15H42V38a10 10 0 0 1-20 0" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="15" r="3" fill="#fff"/><circle cx="15" cy="26" r="3" fill="#fff" fill-opacity=".45"/></svg><span class="lbl">Jacquard</span></button>
+        <button class="item jacquard-item" data-go="jacquard" title="Parler à Jacquard (Ctrl+J)"><svg class="logo" data-logo="jacquard" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="url(#jq-logo)"/><path d="M27 15H42V38a10 10 0 0 1-20 0" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15" cy="15" r="3" fill="#fff"/><circle cx="15" cy="26" r="3" fill="#fff" fill-opacity=".45"/></svg><span class="lbl">Jacquard</span></button>
         <button class="item evolution-item" data-go="jacquard-next" hidden title="Jacquard — évolution : la copie de travail de Jacquard (N-1), où il se fait évoluer avant mise en service"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span class="lbl">Jacquard — évolution</span><span class="badge-evo">N-1</span></button>
         <div class="tree">
         <div id="scope"></div>
@@ -112,6 +114,7 @@
         <nav id="crumbs"></nav>
         <div id="tabs" role="tablist"></div>
         <div class="top-right">
+          <span id="abs-haut" class="abs-haut"></span>
           <button class="icon-btn attente-btn" data-attente-ouvrir title="En attente de toi" aria-label="En attente de toi" aria-haspopup="dialog" aria-expanded="false" aria-controls="attente-pop"><i data-i="bell"></i><b id="attente-top" hidden></b></button>
           <span id="live" class="live" title="Connexion en direct"></span>
           <button class="icon-btn" data-act="toggle-right" title="Panneau de droite (Ctrl+.)"><i data-i="panel"></i></button>
@@ -138,7 +141,7 @@
             <button type="button" class="chip" id="incognito" title="Incognito : aucun contexte personnel (Ctrl+I)"><i data-i="eye"></i><span>Contexte perso</span></button>
             <button type="button" class="icon-btn l4-cote-chip" data-l4-cote-ouvrir title="Question à côté (/side) : l’agent répond dans un panneau, sans toucher au fil" aria-label="Question à côté"><i data-i="chat"></i></button>
             <span class="grow"></span>
-            <!-- Rond d’usage, à gauche de « Joindre » (demande de l’utilisateur, 29/11) --><button class="icon-btn quota-rond" id="quota-rond" title="Limites des forfaits et usage" aria-label="Limites des forfaits et usage" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="qr-fond" cx="10" cy="10" r="7"/><circle class="qr-arc" cx="10" cy="10" r="7"/></svg><b class="qr-ctx" hidden></b></button>
+            <!-- Rond d’usage, à gauche de « Joindre » (demande de l’utilisateur, 29/11) --><button class="icon-btn quota-rond" id="quota-rond" title="Contexte du fil et quotas" aria-label="Contexte du fil et quotas" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="qr-fond" cx="10" cy="10" r="7"/><circle class="qr-arc" cx="10" cy="10" r="7"/></svg><b class="qr-ctx" hidden></b></button>
             <button type="button" class="icon-btn" id="joindre" title="Joindre : photo, image ou fichier (aussi Ctrl+V et glisser-déposer)" aria-label="Joindre"><i data-i="clip"></i></button><input type="file" id="pj-input" multiple hidden><input type="file" id="pj-photo" accept="image/*,video/*" multiple hidden><input type="file" id="pj-camera" accept="image/*" capture="environment" hidden>
             <button type="button" class="icon-btn" id="mic" title="Dicter (Ctrl+Espace ; Ctrl+Alt+D depuis n'importe où)"><i data-i="mic"></i></button><button type="button" class="icon-btn" id="mic-choix" title="Choisir le micro (aussi clic droit sur le micro)" aria-label="Choisir le micro" aria-haspopup="menu">▾</button>
             <button type="submit" class="send" id="send" title="Envoyer (Entrée)"><i data-i="up"></i></button>

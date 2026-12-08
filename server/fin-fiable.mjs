@@ -14,10 +14,29 @@
 //     ce bilan une fois, dans un court tour sans outils. Les conversations simples (aucun outil à effet) ne changent pas.
 // Réglages : section « fin » de jacquard.yaml / local.yaml (pas regles.yaml).
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, statSync, lstatSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { estTest, estLivraison, commandeDe, statutSansBac } from './preuve.mjs';
+import { SOUS_DOSSIER } from './telechargement.mjs';
+
+/** Dossiers de travail annoncés à l'exécutant et au vérificateur d'une recherche. */
+export function travailRecherche({ titre = '', consigne = '', role }, fil) {
+  const texte = `${titre}\n${consigne}`;
+  if (!/^[\w-]+$/.test(fil || '') || /lecture seule|(?:n['’]écris|ne (?:crée|modifie)) (?:aucun|aucune) fichier|ne modifie rien[.\n]|ne modifie rien$/i.test(texte)) return null;
+  if (role !== 'chercheur' && !/\b(veille|recherche)\b/i.test(titre) && !/\b(fais (?:la|une) veille|recherche|cherche)\b/i.test(consigne)) return null;
+  const telechargements = `${SOUS_DOSSIER}/`, brouillon = `donnees/brouillons/${fil}/`;
+  return {
+    dossiers: [telechargements, brouillon],
+    consigne: `Utilise « telecharger » pour les sources publiques, rangées dans ${telechargements}. Si un script de travail est nécessaire, crée-le directement dans ${brouillon}. Ces deux emplacements font partie du périmètre pour les nouveaux fichiers de travail, y compris si la consigne dit « Ne modifie rien d’autre ». Respecte les interdictions explicites d’écrire, de télécharger ou de créer des scripts ainsi que les règles du projet.`,
+  };
+}
+
+export function finiAvecReserves(v) {
+  return !v._indisponible && v.regles_respectees === true && v.complet === false && v.livrable_principal_verifie === true &&
+    v.manques_secondaires_seulement === true && Array.isArray(v.manque) &&
+    v.manque.some(m => typeof m === 'string' && m.trim()) && typeof v.preuves === 'string' && !!v.preuves.trim();
+}
 
 export const MARQUEUR_TESTS = '(Tests rouges';
 export const MARQUEUR_BILAN_FIN = '(Bilan de fin';
@@ -188,6 +207,31 @@ export function detecterTests(dir) {
   return null;
 }
 
+// Point 21 Astrolab (07/12) : « Contrôle automatique : tests non relancés (bwrap: Can't mount tmpfs on
+// /newroot/app/data/jacquard-next/node_modules: No such file or directory) » à chaque tour des chantiers de jacquard-next.
+// data/jacquard-next/node_modules est un LIEN vers /app/node_modules ; le plan du bac le masque (enfant de data/), et le
+// masquer suivait le lien : échec de bwrap, puis le codeur demandait à l’utilisateur de lancer ses tests. Comme argsBwrap
+// (server/bac-isole.mjs) : un lien n'est jamais un point de montage (sa cible a ses propres règles : /app/node_modules
+// est du dépôt en lecture), ni un chemin déjà caché sous un masque posé plus haut. Rien d'autre ne change : mêmes
+// dossiers en écriture, même réseau coupé, mêmes masques sur les vrais dossiers et fichiers.
+const estLien = p => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+/** Arguments de bubblewrap du contrôle des tests (pur sauf lecture du disque). fs : { allowWrite, denyRead }. */
+export function argsBwrapTests(fs = {}, { dir, commande }) {
+  const a = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-net', '--die-with-parent'];
+  const ecr = (fs.allowWrite || []).filter(p => existsSync(p) && !estLien(p));
+  for (const p of ecr) a.push('--bind', p, p);
+  const sous = (p, base) => { const r = relative(base, p); return r === '' || (!!r && !r.startsWith('..') && !isAbsolute(r)); };
+  const masques = [];
+  for (const p of [...(fs.denyRead || [])].sort()) {
+    if (!existsSync(p) || estLien(p)) continue;
+    if (masques.some(m => sous(p, m))) continue; // déjà caché par un masque plus haut
+    let dossier = false; try { dossier = statSync(p).isDirectory(); } catch { continue; }
+    if (dossier) { a.push('--tmpfs', p); masques.push(p); } else a.push('--ro-bind', '/dev/null', p);
+  }
+  a.push('--chdir', dir, '--', 'sh', '-c', commande);
+  return a;
+}
+
 /**
  * Lance une commande de tests dans le dossier du fil, en bac à sable bubblewrap SANS réseau (même configuration que le
  * Bash de l'agent : il n'a pas plus de droits que l'agent lui-même). Hors Linux, ou sans bac à sable : pas lancé.
@@ -199,15 +243,15 @@ export function lancerCommandeTests({ commande, dir, sandbox = null, delai_s = 3
     let bin = 'sh', args = ['-c', commande];
     if (!sansBac) {
       if (process.platform !== 'linux' || !sandbox) return res({ commande, indisponible: 'pas de bac à sable (Linux) : tests non relancés par Jacquard' });
-      const fs = sandbox.filesystem || {}, a = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-net', '--die-with-parent'];
-      for (const p of fs.allowWrite || []) { try { mkdirSync(p, { recursive: true }); } catch {} if (existsSync(p)) a.push('--bind', p, p); }
-      for (const p of fs.denyRead || []) { if (!existsSync(p)) continue; try { if (statSync(p).isDirectory()) a.push('--tmpfs', p); else a.push('--ro-bind', '/dev/null', p); } catch {} }
-      a.push('--chdir', dir, '--', 'sh', '-c', commande);
+      for (const p of sandbox.filesystem?.allowWrite || []) { try { mkdirSync(p, { recursive: true }); } catch {} }
+      const a = argsBwrapTests(sandbox.filesystem || {}, { dir, commande });
       bin = 'bwrap'; args = a;
     }
     const t0 = Date.now();
     let c;
     const env = { PATH: process.env.PATH, HOME: tmp || dir, TMPDIR: tmp || undefined, LANG: 'C.UTF-8', CI: '1', NODE_OPTIONS: '' };
+    // L'image NAS installe Chromium hors du HOME temporaire des tests.
+    if (process.env.PLAYWRIGHT_BROWSERS_PATH) env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
     try { c = spawn(bin, args, { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return res({ commande, indisponible: e.message }); }
     let s = '', fini = false, horsDelai = false;
     const borne = x => (x.length > 80000 ? x.slice(0, 20000) + '\n…\n' + x.slice(-50000) : x);

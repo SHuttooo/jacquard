@@ -5,6 +5,7 @@
 //  3. pas de relance s'il a été arrêté (« Tout arrêter » : aussi les fils au repos avec du travail ; arrêt d'arbre ; Échap),
 //     même après un « redémarrage » du chien, tant que l’utilisateur n'y a pas écrit ;
 //  4. borne anti-boucle : au plus N relances sans progrès, puis « bloqué » (carte « Reprendre ») ; un progrès remet à zéro ;
+//     fil autonome (Pilote, 07/12) : jamais de carte, relance longue (attente croissante) sur un autre moteur, raison notée ;
 //  5. liste des bloqués (échecs répétés, pause, réveil pas parti) dans le point du matin ; compte rendu de sous-fil jamais repris ;
 //  6. statut : un fil dont le plan n'est pas fini n'est pas « résolu ».
 // Usage : node --no-warnings scripts/test-chien-de-garde.mjs
@@ -25,7 +26,7 @@ const { openDb } = await imp('db.mjs');
 const { createPlanFil } = await imp('plan-fil.mjs');
 const { initReveils } = await imp('reveils.mjs');
 const { createFileMessages } = await imp('file-messages.mjs');
-const { createChienDeGarde, etapeSuivante, consigneRelance } = await imp('chien-de-garde.mjs');
+const { createChienDeGarde, etapeSuivante, consigneRelance, palierAutonome } = await imp('chien-de-garde.mjs');
 const { raisonsNonResolu } = await imp('cycle-fil.mjs');
 const { createOrchestration } = await imp('orchestration.mjs');
 const { createArretArbre } = await imp('arret-arbre.mjs');
@@ -52,9 +53,9 @@ try {
     bus, running: new Map(), signesDeVie: new Map(), outilsEnCours: new Map(),
     emit: ev => bus.emit('ev', ev), logActivity: a => activite.push(a), stop: () => {}, clearQueue: () => {},
     ajouterGardeArret: fn => gardes.push(fn),
-    runTurn: async ({ thread, author, text }) => {
+    runTurn: async ({ thread, author, text, sel }) => {
       if (gardes.some(g => g(thread.id, author))) { const er = new Error('fil arrêté'); er.arrete = true; throw er; }
-      tours.push({ fil: thread.id, author, text });
+      tours.push({ fil: thread.id, author, text, sel });
       return { message: { content: 'ok' } };
     },
     runTask: id => taches.push(id),
@@ -72,9 +73,11 @@ try {
   const demandesOuvertes = [];
   const relais = [];
   let exclus = new Set();
+  const autonomes = new Set();
   const reglages = { max_par_passage: 10 };
   const nouveauChien = () => createChienDeGarde({ db, runner, orchestration, planFil, reglages: () => reglages, maintenant: () => horloge,
     exclure: ({ thread }) => !!thread && exclus.has(thread.id),
+    autonome: ({ thread }) => !!thread && autonomes.has(thread.id),
     ouvrirDemande: (cle, o) => { demandesOuvertes.push({ cle, ...o }); db.raw.prepare(`INSERT OR IGNORE INTO demandes(cle, type, project_id, thread_id, titre, cree_le) VALUES (?, ?, ?, ?, ?, ?)`).run(cle, o.type, o.project_id, o.thread_id, o.titre, new Date().toISOString()); },
     reveillerParent: (p, texte) => { relais.push({ p, texte }); db.addMessage({ thread_id: p, role: 'user', author: 'jacquard', content: texte }); return true; } });
   let chien = nouveauChien();
@@ -198,6 +201,18 @@ try {
   check('Bloqué : réveil dû et pas parti → noté', r.bloques.some(b => b.fil === Rv.id && b.raison === 'reveil'));
   check('Bloqués sans action possible de l’utilisateur : aucune carte de plus dans « T’attend »', demandesOuvertes.length === avantDem);
   const matin = chien.lignesMatin();
+  { // 08/12 : une pause du filet de boucle reprend seule après 10 min (sans l’utilisateur) ; une pause toute récente reste.
+    const Q = filAvecPlan('Fil Q (pause ancienne)'), Q2 = filAvecPlan('Fil Q2 (pause récente)');
+    for (const [f, il] of [[Q, 11], [Q2, 2]]) {
+      db.raw.prepare(`UPDATE threads SET etat = 'pause_filet' WHERE id = ?`).run(f.id);
+      const m = db.addMessage({ thread_id: f.id, role: 'evenement', author: 'jacquard', content: '⏸ Pause de 10 min' });
+      db.raw.prepare(`UPDATE messages SET meta = ?, created_at = ? WHERE id = ?`).run(JSON.stringify({ pause_filet: { raison: 'boucle' } }), new Date(horloge - il * 60e3).toISOString(), m.id);
+    }
+    const rq = chien.passage();
+    check('Pause du filet de plus de 10 min : levée seule (plus « en pause »)', db.getThread(Q.id).etat == null && !rq.bloques.some(b => b.fil === Q.id && b.raison === 'plafond'), JSON.stringify({ etat: db.getThread(Q.id).etat, b: rq.bloques.filter(b => b.fil === Q.id) }));
+    check('Pause du filet de 2 min : gardée', db.getThread(Q2.id).etat === 'pause_filet', db.getThread(Q2.id).etat);
+    for (const f of [Q, Q2]) db.raw.prepare(`UPDATE threads SET archive = 1, etat = NULL WHERE id = ?`).run(f.id);
+  }
   check('Point du matin : relances et bloqués, groupés par raison', /Chien de garde : \d+ relance/.test(matin[0] || '') && matin.some(l => /échecs répétés/.test(l) && /Fil F/.test(l)) && matin.some(l => /en pause/.test(l) && /Fil P/.test(l)) && matin.some(l => /réveil pas parti/.test(l)), matin.join('\n'));
   // Pause levée : plus bloqué, relancé.
   db.raw.prepare(`UPDATE threads SET etat = NULL WHERE id = ?`).run(P.id);
@@ -225,8 +240,21 @@ try {
   db.raw.prepare(`UPDATE tasks SET essais = 1 WHERE id = ?`).run(k1.id);
   const k2 = db.createTask({ project_id: proj.id, titre: 'Tâche jamais lancée', consigne: 'x' });
   const X = filAvecPlan('Fil X (boucle Évolution coupée)'); exclus.add(X.id);
+  // Lot 12 du 06/12 (tâche #77) : tour coupé par le surveillant « fil muet » (interrompu « muet ») → la tâche repart, même
+  // si la reprise promise par fil-muet (en mémoire) a été perdue dans un redémarrage. Coupé par l’utilisateur (« arret ») : non.
+  const tacheCoupee = (titre, cause) => {
+    const th = db.createThread({ project_id: proj.id, title: titre, kind: 'tache' });
+    const k = db.createTask({ project_id: proj.id, titre, consigne: 'x' });
+    db.raw.prepare(`UPDATE tasks SET essais = 1, thread_id = ? WHERE id = ?`).run(th.id, k.id);
+    db.addMessage({ thread_id: th.id, role: 'user', author: 'jacquard', content: '# Tâche' });
+    db.addMessage({ thread_id: th.id, role: 'assistant', author: 'claude', content: 'Fiche close, commit fait.\n\n⏹ Interrompu.', meta: { interrompu: cause } });
+    return k;
+  };
+  const kMuet = tacheCoupee('Tâche coupée par fil muet', 'muet'), kArret = tacheCoupee('Tâche arrêtée par l’utilisateur', 'arret');
   horloge += 10 * 60e3;
   r = chien.passage();
+  check('Tâche coupée par « fil muet » (interrompu muet) : relancée par le chien', taches.includes(kMuet.id), JSON.stringify(taches));
+  check('Tâche arrêtée par l’utilisateur (interrompu arret, Échap) : pas relancée', !taches.includes(kArret.id), JSON.stringify(taches));
   check('Messages en file non partis : ils partent (runner.relancerFile)', files.includes(M.id));
   check('Fil délégué : relancé par la file de l’orchestration (compte rendu au parent), pas en direct', relancesOrch.some(x => x.fil === enf.id && /^Continue : étape suivante/.test(x.c)) && relancesDe(enf.id).length === 0);
   check('Compte rendu d’un sous-fil fini jamais repris : rendu au parent (cite le fil)', relais.some(x => x.p === parent.id && x.texte.includes(fini.id) && /Résultat : 42/.test(x.texte)), JSON.stringify(relais).slice(0, 300));
@@ -252,6 +280,33 @@ try {
   check('Coupé mais « passer maintenant » : passe', r.relances.length >= 1);
   chien.regler({ actif: true });
   check('État : interrupteur, dernier passage, bloqués', chien.etat().actif === true && !!chien.etat().dernier_passage && Array.isArray(chien.etat().bloques));
+  // ---------------------------------------------------------------- 4 bis. Fil autonome (Pilote) : jamais de pause sur un clic (07/12, Q215)
+  check('palierAutonome : 1 → 30 min sur Gemini ; 2 → 60 min Opus ; 4 → 120 min (se répète) Gemini', (() => { const a = palierAutonome(1), b = palierAutonome(2), d = palierAutonome(4); return a.attente_min === 30 && a.sel === 'antigravity:' && b.attente_min === 60 && b.sel === 'claude:opus' && d.attente_min === 120 && d.sel === 'antigravity:'; })());
+  const PA = filAvecPlan('Fil PA (Pilote autonome)'); autonomes.add(PA.id);
+  for (let i = 0; i < 3; i++) { horloge += 10 * 60e3; chien.passage(); }
+  check('Autonome : 3 relances ordinaires (moteur auto)', relancesDe(PA.id).length === 3 && relancesDe(PA.id).every(x => x.sel === 'auto'), JSON.stringify(relancesDe(PA.id).map(x => x.sel)));
+  horloge += 10 * 60e3; r = chien.passage();
+  check('Autonome : à la borne, PAS bloqué et PAS de carte « Reprendre »', !r.bloques.some(b => b.fil === PA.id) && !demandesOuvertes.some(d => String(d.cle).startsWith(`pause:${PA.id}`)) && relancesDe(PA.id).length === 3, JSON.stringify(r.bloques));
+  horloge += 25 * 60e3; r = chien.passage();
+  check('Autonome : 30 min après la dernière relance → relance longue n° 1 sur un autre moteur (Gemini)', relancesDe(PA.id).length === 4 && relancesDe(PA.id)[3].sel === 'antigravity:' && /Relance longue n° 1/.test(relancesDe(PA.id)[3].text), JSON.stringify(relancesDe(PA.id).at(-1)));
+  check('Autonome : la consigne garde l’étape et demande une seule carte pour le reste', /« Écrire deux »/.test(relancesDe(PA.id)[3].text) && /UNE seule carte/.test(relancesDe(PA.id)[3].text));
+  check('Autonome : raison notée au journal (palier, attente, moteur)', activite.some(a => a.thread_id === PA.id && /Relance longue n° 1 \(après 30 min, moteur changé → antigravity:\) — raison : 3 relances sans progrès/.test(a.texte)), JSON.stringify(activite.filter(a => a.thread_id === PA.id).map(a => a.texte)));
+  check('Autonome : relance notée « palier » dans chien_relances', !!db.raw.prepare(`SELECT 1 FROM chien_relances WHERE thread_id = ? AND raison = 'palier' AND texte LIKE 'palier 1 · moteur antigravity:%'`).get(PA.id));
+  horloge += 30 * 60e3; chien.passage();
+  check('Autonome : palier 2 attend 60 min (rien à +30 min)', relancesDe(PA.id).length === 4);
+  horloge += 31 * 60e3; chien.passage();
+  check('Autonome : palier 2 à +61 min, moteur suivant (Opus)', relancesDe(PA.id).length === 5 && relancesDe(PA.id)[4].sel === 'claude:opus' && /Relance longue n° 2/.test(relancesDe(PA.id)[4].text));
+  // Ancien blocage d'avant le réglage (carte Q215 ouverte, ligne « bloqué ») : levé, la relance longue reprend.
+  const PB = filAvecPlan('Fil PB (Pilote, ancien blocage)');
+  for (let i = 0; i < 4; i++) { horloge += 10 * 60e3; chien.passage(); }
+  check('Non autonome : bloqué avec carte (comportement inchangé pour les autres fils)', demandesOuvertes.some(d => d.cle === `pause:${PB.id}:chien`) && relancesDe(PB.id).length === 3);
+  autonomes.add(PB.id);
+  horloge += 31 * 60e3; r = chien.passage();
+  check('Devenu autonome : l’ancien blocage est levé et la relance longue part (pas de clic)', relancesDe(PB.id).length === 4 && relancesDe(PB.id)[3].sel === 'antigravity:' && !db.raw.prepare(`SELECT 1 FROM demandes WHERE cle = ? AND statut = 'ouverte'`).get(`pause:${PB.id}:chien`) && !db.raw.prepare(`SELECT bloque_raison FROM chien_fils WHERE cle = ?`).get(`fil:${PB.id}`)?.bloque_raison, JSON.stringify(relancesDe(PB.id).map(x => x.sel)));
+  autonomes.clear();
+  // Fils d'essai rangés (archivés) : ils ne prennent pas les relances des sections suivantes.
+  for (const x of [PA, PB]) db.raw.prepare(`UPDATE threads SET archive = 1 WHERE id = ?`).run(x.id);
+
   void G1; void G2;
 } catch (e) { ko++; console.log('ÉCHEC exception', e.stack); }
 try { rmSync(tmp, { recursive: true, force: true }); } catch {}

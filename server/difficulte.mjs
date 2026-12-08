@@ -1,4 +1,4 @@
-import { typeDemande, estSensible } from './routage-leger.mjs';
+import { typeDemande, estSensible, estDemandeAchat } from './routage-leger.mjs';
 
 // « Auto » par fournisseur (27/11, demande de l’utilisateur) : dans l'onglet Claude, Google ou Local du sélecteur, « Auto »
 // choisit le modèle de ce fournisseur selon la difficulté de la question. Classement instantané, SANS appel de modèle :
@@ -11,13 +11,50 @@ const MOYEN = mots(/(corrig\w*|bugs?|erreurs?|d[ée]bug\w*|pourquoi|comment|expl
 const SIMPLE = /^\s*(salut|bonjour|bonsoir|coucou|hello|merci|ok|okay|oui|non|super|parfait|top|g[ée]nial|d'accord|ça marche|c'est bon|vas-y|go|continue)\b/i;
 const QUESTION_EXPRESS = /\b(quelle heure|quel jour|quelle date|on est quel)\b/i;
 
-/** Rend { niveau: 'simple' | 'courant' | 'difficile', score, raisons[] }. */
+// Recalibrage (lot 3 de l'audit tokens, 07/12) : 61 % des tours de conversation sortaient « difficile », surtout les tours
+// automatiques, dont le texte est un modèle fixe de Jacquard (consigne de rôle, relance de preuve, tests rouges, en-tête de
+// compte rendu) plein de mots « forts » (preuve, audit, implémenter…), de listes et de sorties collées. On classe désormais
+// la PARTIE UTILE du texte, et une relance automatique (suite du même travail, même fil) reste « courant ». Rejeu hors
+// ligne sur les tours réels du 30/11 au 07/12 : _audit-tokens/lot3.md. Les messages de l’utilisateur gardent les mêmes règles.
+// Relance automatique de Jacquard : continuation d'un travail déjà classé au lancement (jamais une nouvelle demande).
+const RELANCE_AUTO = /^\s*(\((V[ée]rification de preuve|Tests rouges|Suite automatique|Bilan obligatoire|Bilan de fin|V[ée]rification achat|P[ée]rim[èe]tre|Passation de relais|Ja(cquard|rvis) a [ée]t[ée] interrompu|l’utilisateur a repris ce fil|Compte rendu ci-dessus|Message automatique|Un sous-fil est rest[ée] muet)|Continue\s*:\s*[ée]tape suivante|C'est ton tour dans la file|\[Demande Q\d+ valid[ée]e|Le v[ée]rificateur a relu ton travail)/i;
+const ENTETE_RELAIS = /^\s*(✓ Le fil|↻ Suite du fil|⚠️ Le fil|⏸ Le fil|\d+ fils ont répondu|📨 Message du fil)/u;
+// Compte rendu de sous-fils (résultat d'un travail déjà lancé et classé) : même plafond qu'une relance. Un échec (⚠️), un
+// blocage (⏸) ou un message d'un autre fil (📨, souvent une nouvelle demande) restent classés sur leur contenu.
+const RELAIS_RESULTAT = /^\s*(✓ Le fil|↻ Suite du fil|\d+ fils ont répondu)/u;
+/**
+ * Partie utile d'un texte écrit par Jacquard (pur) : le modèle fixe est retiré, le contenu propre au travail reste.
+ *  - consigne de rôle (« # Ton rôle : … ---  ## But … ») → ce qui suit le dernier « --- » ;
+ *  - compte rendu relayé (« ✓ Le fil « … » a répondu — … : », « ↻ Suite du fil … : », « 📨 Message du fil … : ») → le corps ;
+ *  - relance de preuve → seulement « Ce qui manque : … » ;
+ *  - tests rouges → seulement la commande (la sortie collée n'est pas la demande).
+ * Un message de l’utilisateur ne commence pas par ces modèles : il est rendu tel quel.
+ */
+export function partieUtile(texte = '') {
+  let t = String(texte || '');
+  if (/^\s*# Ton r[ôo]le\s*:/.test(t)) { const l = [...t.matchAll(/\n---[ \t]*\n/g)].at(-1); if (l) t = t.slice(l.index + l[0].length); }
+  if (/^\s*\(V[ée]rification de preuve/.test(t)) { const m = t.match(/Ce qui manque\s*:\s*([\s\S]*?)(\.{1,2}\s*Apporte cette preuve|$)/); return m ? m[1] : ''; }
+  if (/^\s*\(Tests rouges/.test(t)) { const m = t.match(/Commande\s*:\s*(`[^`]*`)/); return m ? `tests rouges ${m[1]}` : 'tests rouges'; }
+  if (ENTETE_RELAIS.test(t)) {
+    t = t.replace(/^\s*\d+ fils ont répondu\s*:\s*/u, '')
+      .replace(/(^|\n)(✓ Le fil|↻ Suite du fil|⚠️ Le fil|⏸ Le fil|📨 Message du fil)[^\n]*?(\]\([^)]*\)|pas l’utilisateur[^)]*\))\s*:[ \t]*/gu, '$1')
+      .replace(/\(fil [0-9a-f-]{8,} : relis-le avec lire_fil si besoin\)/g, '')
+      .replace(/\n---[ \t]*\n/g, '\n');
+  }
+  return t;
+}
+
+/** Rend { niveau: 'simple' | 'courant' | 'difficile', score, raisons[], relance? }. */
 export function classerDifficulte({ texte = '', kind = 'chat', role = 'chat', tache = false } = {}) {
-  const t = String(texte || '');
+  const brut = String(texte || '');
+  const relance = RELANCE_AUTO.test(brut) || (RELAIS_RESULTAT.test(brut) && !/(^|\n)(⚠️ Le fil|⏸ Le fil)/u.test(brut));
+  const t = partieUtile(brut);
   const n = t.replace(/\s+/g, ' ').trim().length;
   const raisons = [];
   let score = 0;
   const ajoute = (pts, r) => { score += pts; raisons.push(`${pts > 0 ? '+' : ''}${pts} ${r}`); };
+  const modeleFixe = t.length < brut.length - 40;
+  if (modeleFixe) raisons.push('modèle fixe de Jacquard retiré');
   const forts = [...new Set((t.match(FORT) || []).map(m => m.toLowerCase()))];
   const moyens = [...new Set((t.match(MOYEN) || []).map(m => m.toLowerCase()))];
   if (forts.length) ajoute(Math.min(4, 2 * forts.length), `raisonnement (${forts.slice(0, 3).join(', ')})`);
@@ -32,8 +69,13 @@ export function classerDifficulte({ texte = '', kind = 'chat', role = 'chat', ta
   if ((t.match(/\?/g) || []).length >= 3) ajoute(1, 'plusieurs questions');
   if ((t.match(/^\s*(\d+[.)]|[-*•])\s+\S/gm) || []).length >= 3) ajoute(1, 'liste de points');
   if (tache || kind === 'tache' || ['tache', 'code', 'redaction'].includes(role)) ajoute(1, 'tâche');
-  const niveau = score <= -1 ? 'simple' : score >= 3 ? 'difficile' : 'courant';
-  return { niveau, score, raisons };
+  let niveau = score <= -1 ? 'simple' : score >= 3 ? 'difficile' : 'courant';
+  // Tâche du spécialiste « resume » (routines Suivi, Faits des conversations, Résumé de la journée) : relevé et résumé de
+  // données collées dans la consigne, pas du raisonnement ; au plus « courant » (comme le genre « extraction » de #54).
+  if (niveau === 'difficile' && /^\s*# Tâche #\d+ : [^\n]*\(spécialiste : (resume|extraction)\)/.test(brut)) { raisons.push('spécialiste résumé : difficile → courant'); niveau = 'courant'; }
+  // Relance automatique : ni au-dessus ni en dessous de « courant » (elle continue un travail, ce n'est pas un bonjour).
+  if (relance) { if (niveau !== 'courant') raisons.push(`relance automatique : ${niveau} → courant`); niveau = 'courant'; }
+  return { niveau, score, raisons, ...(relance ? { relance: true } : {}), ...(modeleFixe ? { modele_fixe: true } : {}) };
 }
 
 // Genre de travail « léger » (#54, 30/11, demande de l’utilisateur) : administratif, veille (lecture de pages), extraction
@@ -108,7 +150,9 @@ export async function choisirAuto(sel, { texte, kind, role, tache, chantier = fa
   // 03/12 (server/routage-leger.mjs) : type de demande simple (mails, achat, tri, vérification, résumé court, lecture) →
   // modèle léger et effort bas, même dans la conversation principale : ce n'est pas un travail de coordination, donc le
   // plancher Opus de la coordination ne s'y applique pas. Le plancher du code (≥ Sonnet / Argon) reste.
-  const leger = typeDemande(texte, { score: c.score });
+  // Texte de Jacquard (relance, compte rendu, consigne de rôle ; lot 3) : la suite d'un travail ou une consigne d'agent, jamais
+  // une « demande simple » de l’utilisateur (pas de Haiku pour un pilote) ; le routage léger reste réservé à ses messages.
+  const leger = c.relance || c.modele_fixe ? null : typeDemande(texte, { score: c.score });
   if (leger) { c.raisons.push(`type ${leger.nom} → ${leger.modele}, effort ${leger.effort}`); c.niveau = leger.niveau; }
   c.type_leger = leger?.type || null;
   const rp = leger && rp0 === 'coordination' ? null : rp0;
@@ -120,6 +164,8 @@ export async function choisirAuto(sel, { texte, kind, role, tache, chantier = fa
     if (pl && CLAUDE_RANG.indexOf(m) >= 0 && CLAUDE_RANG.indexOf(m) < CLAUDE_RANG.indexOf(pl)) { m = pl; c.raisons.push(`plancher ${rp} → ${pl}`); }
     // Sujet sensible (garde, sécurité, accords, noyau, déploiement… ; second audit du 03/12, défaut 21) : jamais Haiku.
     if (m === 'haiku' && estSensible(texte)) { m = 'sonnet'; c.raisons.push('sujet sensible → sonnet'); }
+    // Demande d'achat ou bons plans (essai réel 07/12) : jamais Haiku, au moins Sonnet.
+    if (m === 'haiku' && estDemandeAchat(texte)) { m = 'sonnet'; c.raisons.push('demande d\'achat → sonnet'); }
     return { ...c, sel: `claude:${m}`, effort: eff, modele: m };
   }
   if (fid === 'local') return { ...c, sel: 'local:auto', effort, modele: null }; // un seul modèle local par fournisseur : la chaîne des locaux
@@ -136,7 +182,7 @@ export async function choisirAuto(sel, { texte, kind, role, tache, chantier = fa
       const pl = ids.find(id => id === motif) || ids.find(id => id.toLowerCase().includes(String(motif).toLowerCase())) || famillesParNiveau(fam, p.auto).difficile;
       if (pl && (ids.indexOf(m) < 0 || ids.indexOf(m) > ids.indexOf(pl))) { m = pl; c.raisons.push(`plancher ${rp} → ${pl}`); }
     }
-    { const niv = famillesParNiveau(fam, p.auto); if (m && m === niv.simple && niv.courant && niv.courant !== m && estSensible(texte)) { m = niv.courant; c.raisons.push(`sujet sensible → ${m}`); } }
+    { const niv = famillesParNiveau(fam, p.auto); if (m && m === niv.simple && niv.courant && niv.courant !== m && (estSensible(texte) || estDemandeAchat(texte))) { m = niv.courant; c.raisons.push(`${estSensible(texte) ? 'sujet sensible' : 'demande d\'achat'} → ${m}`); } }
     return { ...c, sel: `${fid}:${m || ''}`, effort: eff, modele: m || null };
   }
   const m = p.auto?.[c.niveau] || '';
@@ -165,7 +211,9 @@ export function allegerChaine(chain, { texte = '', role = 'chat', kind = 'chat',
   const c = classerDifficulte({ texte, kind, role, tache });
   // 03/12 : type de demande simple (server/routage-leger.mjs) → léger, y compris pour un coordinateur (principal ou
   // pilote) ; sans type simple reconnu, la coordination garde Opus (plancher de l’utilisateur).
-  const leger = typeDemande(texte, { score: c.score });
+  // Texte de Jacquard (relance, compte rendu, consigne de rôle ; lot 3) : la suite d'un travail ou une consigne d'agent, jamais
+  // une « demande simple » de l’utilisateur (pas de Haiku pour un pilote) ; le routage léger reste réservé à ses messages.
+  const leger = c.relance || c.modele_fixe ? null : typeDemande(texte, { score: c.score });
   if (coord && !leger) return null;
   const genre = coord ? null : genreTravail(texte);
   let vers = null, raison = null, effort = null;
@@ -174,7 +222,7 @@ export function allegerChaine(chain, { texte = '', role = 'chat', kind = 'chat',
   else if (role === 'code' && c.niveau !== 'difficile') { vers = 'sonnet'; raison = `code ${c.niveau}`; }
   if (!vers) return null;
   if ((role === 'code' || chantier) && vers === 'haiku') vers = 'sonnet'; // plancher code (rôle code ou chantier Jacquard)
-  if (vers === 'haiku' && estSensible(texte)) vers = 'sonnet'; // sujet sensible : jamais Haiku (second audit du 03/12)
+  if (vers === 'haiku' && (estSensible(texte) || estDemandeAchat(texte))) vers = 'sonnet'; // sujet sensible ou achat : jamais Haiku
   const nouveau = { ...tete, model: vers };
   const reste = chain.filter((x, i) => !(i > 0 && x.provider === tete.provider && x.model === vers));
   return { chain: [nouveau, ...reste], de: tete.model, vers, raison, genre, niveau: c.niveau, effort, type_leger: leger?.type || null };

@@ -5,6 +5,7 @@
 // Les outils natifs d'agy (écriture, commande, lecture) sont refusés par ses propres règles : ce serveur est le seul chemin.
 // Variables : celles du garde (JACQUARD_DIRS, JACQUARD_RULES…), JACQUARD_OUTILS (outils natifs permis au niveau du fil),
 // JACQUARD_BAC_BASH (bac à sable des commandes, JSON de sandboxBash), JACQUARD_URL / JACQUARD_TOKEN (demande d'accord du patron).
+import { argsBwrap, envBac } from './bac-isole.mjs';
 import { normaliserAlias } from './mcp-socle.mjs';
 import { createInterface } from 'node:readline';
 import { readFileSync, writeFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
@@ -14,6 +15,11 @@ import { randomBytes } from 'node:crypto';
 import { evaluer } from './garde-evaluer.mjs';
 import { prendreInjection } from './injection-fichier.mjs';
 import { borneSortie, limitesSortie, avecSignatures } from './mcp-socle.mjs';
+import { creerFreinLecture, pagesPour, creerFreinIntrouvable } from './lecture-frein.mjs';
+import { createRequire } from 'node:module';
+const { fichiersTouches, texteFichiersTouches } = createRequire(import.meta.url)('./fichiers-touches.cjs');
+const freinIntrouvable = creerFreinIntrouvable(); // même chemin introuvable cherché 2 fois dans le tour : refus + listage (07/12)
+const freinLecture = creerFreinLecture(); // un serveur par session d'agent : compte les relectures du tour (point 17, 07/12)
 import { validerArguments, decrireAttendus } from './valider-args.mjs';
 import { masquerSortie, demasquer } from './masque-secrets.mjs';
 import { typeImage, IMAGE_MAX_OCTETS } from './images-jointes.mjs'; // #84
@@ -91,7 +97,12 @@ function ctxBac() {
   return { ecriture: bac?.filesystem?.allowWrite || String(ENV.JACQUARD_DIRS || '').split(';').filter(Boolean), domaines: [] };
 }
 // Chemin introuvable (suite de E2, 1/12) : erreur claire + chemins existants les plus proches, dans les dossiers lisibles.
-const introuvable = (p, quoi = 'fichier') => { let n = ''; try { n = noteCheminProche(p, { racines: racinesDepuisEnv(ENV), interdits: interditsDepuisEnv(ENV) }); } catch {} return erreur(`${quoi} introuvable : ${p}.${n ? ' ' + n : texteRacines()}`); };
+const introuvable = (p, quoi = 'fichier') => {
+  const deja = freinIntrouvable.refus(quoi, p); if (deja) return erreur(deja);
+  let n = ''; try { n = noteCheminProche(p, { racines: racinesDepuisEnv(ENV), interdits: interditsDepuisEnv(ENV) }); } catch {}
+  freinIntrouvable.noter(quoi, p, n);
+  return erreur(`${quoi} introuvable : ${p}.${n ? ' ' + n : texteRacines()}`);
+};
 
 // Édition fiable (écart E9 avec Claude Code, 1/12) : comme Edit / Write de Claude Code, on ne modifie pas un fichier
 // existant sans l'avoir lu dans ce tour, ni un fichier changé depuis cette lecture (par l’utilisateur, un autre fil, une
@@ -133,11 +144,11 @@ function lancer(commande, dossier, delai) {
     if (process.platform === 'linux') {
       let bac = null; try { bac = JSON.parse(ENV.JACQUARD_BAC_BASH || 'null'); } catch {}
       if (!bac) return res({ code: -1, sortie: 'bac à sable indisponible : commande refusée par prudence' });
-      const fs = bac.filesystem || {}, a = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-net', '--die-with-parent'];
-      for (const p of fs.allowWrite || []) { try { mkdirSync(p, { recursive: true }); } catch {} if (existsSync(p)) a.push('--bind', p, p); }
-      for (const p of fs.denyRead || []) { if (!existsSync(p)) continue; try { if (statSync(p).isDirectory()) a.push('--tmpfs', p); else a.push('--ro-bind', '/dev/null', p); } catch {} }
-      a.push('--chdir', dossier, '--', 'bash', '-c', commande);
-      bin = 'bwrap'; args = a;
+      // Même lanceur que les bancs du bac (server/bac-isole.mjs, argsBwrap) : réseau, IPC et nom d'hôte à part (07/12).
+      let plan = null; try { plan = JSON.parse(ENV.JACQUARD_BAC_PLAN || 'null'); } catch {}
+      const fs = { ...(bac.filesystem || {}), ...(plan ? { ancetres: plan.ancetres || [], visibles: plan.visibles || [] } : {}) };
+      for (const p of fs.allowWrite || []) { try { mkdirSync(p, { recursive: true }); } catch {} }
+      bin = 'bwrap'; args = argsBwrap(fs, { dossier, commande, env: envBac({ ...ENV, JACQUARD_TOKEN: '' }) }); // --clearenv + liste blanche : aucun jeton dans le bac
     }
     const c = spawn(bin, args, { cwd: dossier, env: { ...ENV, JACQUARD_TOKEN: '' }, windowsHide: true });
     let s = '';
@@ -175,6 +186,7 @@ ${j.description}`);
       }
       { const mime = typeImage(p); if (mime) { const st = statSync(p); if (st.size > IMAGE_MAX_OCTETS) return erreur(`image trop grosse (${Math.round(st.size / 1048576)} Mo)`); return { content: [{ type: 'text', text: `Image ${p} (${mime}, ${Math.round(st.size / 1024) || 1} Ko) :` }, { type: 'image', data: readFileSync(p).toString('base64'), mimeType: mime }] }; } }
       const l = readFileSync(p, 'utf8').split('\n'), d = Math.max(1, a.debut || 1), n = Math.min(a.lignes || 2000, 5000);
+      { const f = freinLecture.noter(p, { debut: d, lignes: n, pages: pagesPour(statSync(p).size, Math.floor(limitesSortie().octets * 0.85) - 200) }); if (f.stop) return erreur(f.motif); }
       // Page bornée à la taille de sortie du client (fiche du 30/11) : sous Antigravity (8 000 octets), une page plus grosse
       // serait rangée par le CLI dans un dossier illisible, ou coupée par borneSortie dans un fichier qu'on relirait… trop
       // gros à nouveau. On s'arrête avant, à une ligne entière, et on dit où reprendre.
@@ -274,7 +286,10 @@ ${j.description}`);
       const fil = String(ENV.JACQUARD_DIRS || '').split(';').map(s => s.trim()).filter(Boolean).map(reel);
       if (!fil.some(b => dedans(dossier, b))) return erreur(`Garde Jacquard : dossier de lancement hors des dossiers de ce fil (${dossier}). Lance dans ton dossier de travail et, pour lire ailleurs, mets le chemin ou un cd dans la commande : le garde le jugera.`);
       const g = await garde('Bash', { command: a.commande }, dossier); if (!g.ok) return erreur(g.motif);
+      const depuis = Date.now();
       const r = await lancer(g.entree?.command || a.commande, dossier, Math.min(Math.max(a.delai_s || 120, 1), 600));
+      // 07/12 (Astrolab) : fichiers créés ou modifiés pendant la commande (un parcours borné après coup), pour ne plus les chercher.
+      { let tx = ''; try { tx = texteFichiersTouches(fichiersTouches(dossier, { depuis })); } catch {} if (tx) r.sortie = `${r.sortie.slice(-28000)}\n\n${tx}`; }
       // Reprise après erreur (écart E2, 1/12) : cause probable et prochaine étape, comme le crochet après outil de Claude.
       const note = r.code === 0 ? '' : indiceErreur(r.sortie, { ...ctxBac(), commande: a.commande });
       return (r.code === 0 ? texte : erreur)(`code ${r.code}\n${r.sortie.slice(-30000)}${note ? `\n\n${note}` : ''}`);

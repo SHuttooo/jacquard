@@ -17,14 +17,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, chmodSync, renameSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { randomBytes, createCipheriv, createDecipheriv, createHash } from 'node:crypto';
-import { normaliserMessage, RESEAUX, NIVEAUX, idStable, texteLisible, expediteurAutomatique } from './messages-modele.mjs';
+import { normaliserMessage, RESEAUX, NIVEAUX, idStable, texteLisible, expediteurAutomatique, nettoyerTexte } from './messages-modele.mjs';
 import { detecteurN3 } from './prive.mjs';
 import { termes, morceaux, apprendre, plonger, PARAMS } from './memoire-sens.mjs';
 import { masquer } from './importeurs/secrets.mjs';
 import { requeteFts } from './recherche-conversations.mjs';
 
-const SCHEMA = `PRAGMA journal_mode = WAL;
-CREATE TABLE IF NOT EXISTS messages (cle TEXT PRIMARY KEY, conv TEXT NOT NULL, reseau TEXT, compte TEXT, conversation TEXT, id TEXT, de_nom TEXT, de_id TEXT,
+const SCHEMA = `CREATE TABLE IF NOT EXISTS messages (cle TEXT PRIMARY KEY, conv TEXT NOT NULL, reseau TEXT, compte TEXT, conversation TEXT, id TEXT, de_nom TEXT, de_id TEXT,
   moi INTEGER DEFAULT 0, date TEXT, texte TEXT, pj TEXT, liens TEXT, lu INTEGER DEFAULT 0, repondu INTEGER DEFAULT 0, niveau TEXT DEFAULT 'N2',
   suspect TEXT, meta TEXT, lot TEXT, importe_le TEXT);
 CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv, date);
@@ -47,6 +46,14 @@ const ordreNiveau = n => NIVEAUX.indexOf(n);
 const plusHaut = (a, b) => (ordreNiveau(a) >= ordreNiveau(b) ? a : b);
 
 // ---------------- Chiffrement ----------------
+// Tables créées dans UNE transaction (07/12) : une à une, chaque CREATE était un commit synchronisé ; sur le disque du NAS,
+// ouvrir une boîte neuve prenait ~0,95 s et bloquait le serveur (« Voir un exemple » lent, t19 ; première lecture de la
+// cloche, t22). En une fois : un seul commit.
+export function schemaEnUneFois(db, sql) {
+  db.exec('BEGIN');
+  try { db.exec(sql); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
+}
+
 export function creerCoffre(dossierCle) {
   let cle = null;
   const f = join(dossierCle, 'cle');
@@ -77,12 +84,14 @@ const ecrireAtomique = (f, contenu) => { mkdirSync(dirname(f), { recursive: true
 // ---------------- Boîte ----------------
 // archive : dossier de l'archive (Brut/messages) ; index : fichier SQLite ; cles : dossier de la clé ;
 // prive : () => conf de config/prive.yaml ; niveaux : { 'reseau' | 'reseau:compte' : 'N1' | 'N2' | 'N3' } (défaut N2).
-export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux = () => ({}), maintenant = () => new Date() }) {
+export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux = () => ({}), maintenant = () => new Date(), jetable = false }) {
   mkdirSync(archive, { recursive: true });
   const coffre = creerCoffre(cles);
   mkdirSync(dirname(index), { recursive: true });
   const db = new DatabaseSync(index);
-  db.exec(SCHEMA);
+  // Boîte jetable (l'exemple, dans un dossier temporaire) : rien à garder après un arrêt, donc aucun disque synchronisé.
+  db.exec(jetable ? 'PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF' : 'PRAGMA journal_mode = WAL');
+  schemaEnUneFois(db, SCHEMA);
   const now = () => maintenant().toISOString();
   const det = () => detecteurN3(prive() || {});
   const niveauDefaut = (reseau, compte) => { const n = niveaux() || {}; const v = n[`${reseau}:${compte}`] || n[reseau] || n.defaut || 'N2'; return NIVEAUX.includes(v) ? v : 'N2'; };
@@ -143,7 +152,7 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
   }
   function recalculer(conv) {
     const c = getConv.get(conv); if (!c) return;
-    const l = db.prepare('SELECT reseau, de_nom, de_id, moi, date, lu, niveau, suspect, pj, repondu FROM messages WHERE conv = ? ORDER BY date').all(conv);
+    const l = db.prepare('SELECT reseau, de_nom, de_id, moi, date, lu, niveau, suspect, pj, repondu, meta, texte FROM messages WHERE conv = ? ORDER BY date').all(conv);
     if (!l.length) return;
     const dernier = l.at(-1);
     const participants = [...new Set(l.filter(x => !x.moi).map(x => x.de_nom))].slice(0, 20);
@@ -155,6 +164,11 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
       .run(dernier.date, l.length, l.filter(x => !x.lu && !x.moi).length, aRepondre, niveau, JSON.stringify(participants), l.filter(x => x.suspect).length, l.reduce((s, x) => s + (JSON.parse(x.pj || '[]').length), 0), conv);
   }
 
+  let apresAjout = null;
+  function lireNouveaux(cles) {
+    const q = db.prepare('SELECT m.cle, m.conv, m.reseau, m.compte, m.de_nom, m.de_id, m.moi, m.lu, m.date, m.texte, m.niveau, m.meta, c.titre, c.niveau conv_niveau FROM messages m LEFT JOIN conversations c ON c.conv = m.conv WHERE m.cle = ?');
+    return cles.map(k => q.get(k)).filter(Boolean).map(r => ({ ...r, moi: !!r.moi, lu: !!r.lu, meta: (() => { try { return JSON.parse(r.meta || '{}') || {}; } catch { return {}; } })() }));
+  }
   // messages : formes brutes (normaliserMessage) ; renvoie { ajoutes, doublons, rejets, erreurs, conversations }.
   function ajouter(bruts, { titres = {}, origine = 'import', nom = '', format = '', sha256 = null } = {}) {
     const d = det();
@@ -167,17 +181,19 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
       vus.add(m.cle); norm.push(m);
     }
     const chemins = norm.length ? archiverLot(norm) : new Map();
-    const convs = new Set();
+    const convs = new Set(), nouvellesCles = [];
     let ajoutes = 0;
     db.exec('BEGIN');
     try {
-      for (const m of norm) { ajoutes += indexer(m, chemins.get(m.cle), d, titres[m.conversation] || m.conversation_titre || null); convs.add(m.conv); }
+      for (const m of norm) { const n = indexer(m, chemins.get(m.cle), d, titres[m.conversation] || m.conversation_titre || null); ajoutes += n; if (n) nouvellesCles.push(m.cle); convs.add(m.conv); }
       for (const c of convs) recalculer(c);
       const r = norm[0] || bruts[0] || {};
       db.prepare('INSERT INTO imports (quand, reseau, compte, nom, sha256, format, ajoutes, doublons, rejets, origine) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(now(), r.reseau || null, r.compte || null, String(nom).slice(0, 200), sha256, format, ajoutes, doublons, erreurs.length, origine);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
+    // Notifications (06/12) : les messages vraiment nouveaux (pas les doublons), lus depuis l'index (secrets déjà masqués).
+    if (apresAjout && nouvellesCles.length) { try { apresAjout(lireNouveaux(nouvellesCles), { origine, nom }); } catch (e) { console.error('boîte : après ajout', e.message); } }
     return { ajoutes, doublons, rejets: erreurs.length, erreurs: erreurs.slice(0, 5), conversations: convs.size };
   }
 
@@ -185,7 +201,7 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
   const masquerSi = (n3, voir, t) => (n3 && !voir ? MASQUE_N3 : t);
   const convPublic = (c, voir) => {
     const prive = c.niveau === 'N3';
-    const der = db.prepare('SELECT reseau, texte, de_nom, de_id, moi, suspect FROM messages WHERE conv = ? ORDER BY date DESC LIMIT 1').get(c.conv) || {};
+    const der = db.prepare('SELECT reseau, texte, de_nom, de_id, moi, suspect, meta FROM messages WHERE conv = ? ORDER BY date DESC LIMIT 1').get(c.conv) || {};
     const auto = expediteurAutomatique(der);
     return { conv: c.conv, reseau: c.reseau, reseau_nom: RESEAUX[c.reseau]?.nom || c.reseau, compte: c.compte, titre: prive && !voir ? '[conversation privée]' : texteLisible(c.reseau, c.titre), participants: prive && !voir ? [] : JSON.parse(c.participants || '[]'),
       dernier: c.dernier, nb: c.nb, non_lus: c.non_lus, a_repondre: !!c.a_repondre && !auto, automatique: auto, niveau: c.niveau, niveau_force: c.niveau_force || null, etat: c.etat, suspects: c.suspects, pj: c.pj, prive_masque: prive && !voir,
@@ -358,14 +374,61 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
     return { messages: msgs.length };
   }
 
+  // Mail déjà rangé reconnu automatique après coup (en-têtes List-Unsubscribe… lus à la synchro suivante) : meta.auto posé
+  // dans l'index (l'archive chiffrée, en ajout seul, n'est pas réécrite) et la conversation recalculée. Rend true si changé.
+  function marquerAutomatique(reseau, compte, id, raison) {
+    const r = db.prepare('SELECT cle, conv, meta FROM messages WHERE reseau = ? AND compte = ? AND id = ?').get(reseau, compte, String(id));
+    if (!r || !raison) return false;
+    let meta = {}; try { meta = JSON.parse(r.meta || '{}') || {}; } catch {}
+    if (meta.auto) return false;
+    meta.auto = String(raison).slice(0, 60);
+    db.prepare('UPDATE messages SET meta = ? WHERE cle = ?').run(JSON.stringify(meta), r.cle);
+    recalculer(r.conv);
+    return true;
+  }
+
   // v2 (06/12) : une fois, les conversations de mails déjà rangées sont recalculées (mails automatiques ≠ « à répondre »).
   if (!db.prepare("SELECT 1 FROM curseurs WHERE source = 'mails_auto_v1'").get()) {
     try { for (const { conv } of db.prepare("SELECT conv FROM conversations WHERE reseau IN ('gmail', 'outlook', 'mail')").all()) recalculer(conv); } catch {}
     db.prepare("INSERT OR REPLACE INTO curseurs (source, valeur, quand) VALUES ('mails_auto_v1', '1', ?)").run(now());
   }
+  // v3 (07/12) : nouvelles heuristiques (sous-domaine d'envoi, lien de désinscription, mail@ / rappel@…) : un recalcul de
+  // plus, une seule fois (curseur mails_auto_v2). Idempotent : recalculer ne fait que relire les messages rangés.
+  if (!db.prepare("SELECT 1 FROM curseurs WHERE source = 'mails_auto_v2'").get()) {
+    try { for (const { conv } of db.prepare("SELECT conv FROM conversations WHERE reseau IN ('gmail', 'outlook', 'mail') AND a_repondre = 1").all()) recalculer(conv); } catch {}
+    db.prepare("INSERT OR REPLACE INTO curseurs (source, valeur, quand) VALUES ('mails_auto_v2', '1', ?)").run(now());
+  }
+  // Corps d'un mail relu chez Gmail (07/12) : le texte rangé avait perdu ses retours à la ligne. L'index seulement (l'archive
+  // chiffrée, en ajout seul, garde l'original) ; meta.relu évite de relire à chaque ouverture. Rend true si changé.
+  function remplacerTexte(cle, texte) {
+    const r = db.prepare('SELECT cle, conv, de_nom, meta FROM messages WHERE cle = ?').get(String(cle));
+    if (!r) return false;
+    let meta = {}; try { meta = JSON.parse(r.meta || '{}') || {}; } catch {}
+    meta.relu = 1;
+    const t = nettoyerTexte(String(texte || ''));
+    const texteIndex = masquer(t).texte;
+    const titre = getConv.get(r.conv)?.titre || '';
+    db.exec('BEGIN');
+    try {
+      if (t.trim()) {
+        db.prepare('UPDATE messages SET texte = ?, meta = ? WHERE cle = ?').run(texteIndex, JSON.stringify(meta), r.cle);
+        db.prepare('DELETE FROM fts WHERE cle = ?').run(r.cle);
+        insFts.run(texteIndex, r.de_nom, titre, r.cle, r.conv);
+      } else db.prepare('UPDATE messages SET meta = ? WHERE cle = ?').run(JSON.stringify(meta), r.cle);
+      recalculer(r.conv);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return !!t.trim();
+  }
   return {
     archive, index, coffre, db, journaliser, ajouter, lister, totaux, conversation, messagesBruts, marquer, chercher, mettreAJourSens, reconstruire, relireArchive,
-    garderOriginal, garderPieceJointe, lirePieceJointe, recalculer,
+    garderOriginal, garderPieceJointe, lirePieceJointe, recalculer, marquerAutomatique, remplacerTexte,
+    // Médias (07/12) : un message par sa clé (transfert, citation) ; pièces jointes mises à jour après récupération
+    // (Gmail, Discord, Instagram → quarantaine). L'index seulement : l'archive garde le message d'origine.
+    message: cle => { const m = db.prepare('SELECT * FROM messages WHERE cle = ?').get(String(cle)); return m ? { cle: m.cle, conv: m.conv, reseau: m.reseau, compte: m.compte, id: m.id, de: { nom: m.de_nom, id: m.de_id }, moi: !!m.moi, date: m.date, texte: m.texte, niveau: m.niveau, pieces_jointes: JSON.parse(m.pj || '[]'), meta: JSON.parse(m.meta || '{}') } : null; },
+    majPieces: (cle, pj) => db.prepare('UPDATE messages SET pj = ? WHERE cle = ?').run(JSON.stringify(pj), String(cle)).changes,
+    pieceConnue: sha => !!db.prepare('SELECT 1 FROM pieces WHERE sha256 = ?').get(String(sha)),
+    surAjout: f => { apresAjout = typeof f === 'function' ? f : null; },
     mesNoms: () => { try { return JSON.parse(db.prepare("SELECT valeur FROM curseurs WHERE source = 'moi_noms'").get()?.valeur || '[]'); } catch { return []; } },
     curseur: (source, valeur) => { if (valeur === undefined) return db.prepare('SELECT valeur FROM curseurs WHERE source = ?').get(source)?.valeur ?? null; db.prepare('INSERT OR REPLACE INTO curseurs (source, valeur, quand) VALUES (?, ?, ?)').run(source, String(valeur), now()); return valeur; },
     imports: (n = 20) => db.prepare('SELECT * FROM imports ORDER BY id DESC LIMIT ?').all(n),

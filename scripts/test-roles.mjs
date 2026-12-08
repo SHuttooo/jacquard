@@ -48,7 +48,7 @@ try {
   check('Composé : skills ajoutées à celles de la base', ['resume-reunion', 'plan-de-projet'].every(s => P('pilote-etudes').skills.includes(s)));
   check('Composé : outils retirés (principal-econome)', P('principal-econome').droits.outils_jacquard_retires.includes('confier_au_cloud'));
   const lc = listeCourte(roles);
-  check(`Liste courte pour le coordinateur : rôles de fil seulement, ${lc.length} caractères (< 1100)`, lc.length < 1100 && !lc.includes('jacquard-principal') && lc.includes('codeur ('), lc);
+  check(`Liste courte pour le coordinateur : rôles de fil seulement, ${lc.length} caractères (< 1600)`, lc.length < 1600 && !lc.includes('jacquard-principal') && lc.includes('codeur ('), lc);
 
   // ======================= 2. Aucun élargissement de droits : fichiers et serveur MCP réel =======================
   const profils = {};
@@ -64,10 +64,13 @@ try {
     const surs = r.pour.includes('principal') ? ['coordination'] : r.pour.includes('pilote') ? ['fil', 'pilote', 'pilote_code'] : ['fil', 'code'];
     for (const p of surs) {
       const t = noms(await outilsMcp(p, env)).filter(n => !['chercher_outil', 'utiliser_outil'].includes(n));
-      const trop = t.filter(n => !profils[p].includes(n));
-      const horsRole = R.outils_jacquard ? t.filter(n => !R.outils_jacquard.includes(n) && !TOUJOURS.includes(n)) : [];
-      const retiresPresents = t.filter(n => R.outils_jacquard_retires.includes(n));
-      const attendu = outilsEffectifs(profils[p], R).filter(n => !['chercher_outil', 'utiliser_outil'].includes(n));
+      const trop = t.filter(n => !profils[p].includes(n) && !(n === 'pc_lire' && profils[p].includes('executer_sur_pc')));
+      // Outils PC (07/12, fil d'audit Astrolab) : un rôle ne retire plus pc_lire ni executer_sur_pc quand le profil les a ;
+      // le serveur décide de la carte et le garde du PC revérifie chaque commande (server/mcp.mjs, PC_GARDES).
+      const PC_GARDES = ['pc_lire', 'executer_sur_pc'].filter(n => t.includes(n) && (profils[p].includes(n) || profils[p].includes('executer_sur_pc')));
+      const horsRole = R.outils_jacquard ? t.filter(n => !R.outils_jacquard.includes(n) && !TOUJOURS.includes(n) && !PC_GARDES.includes(n)) : [];
+      const retiresPresents = t.filter(n => R.outils_jacquard_retires.includes(n) && !PC_GARDES.includes(n));
+      const attendu = [...new Set([...outilsEffectifs(profils[p], R), ...PC_GARDES])].filter(n => !['chercher_outil', 'utiliser_outil'].includes(n));
       if (trop.length || horsRole.length || retiresPresents.length || attendu.sort().join() !== [...t].sort().join()) violations.push({ role: r.id, profil: p, trop, horsRole, retiresPresents });
       mesures.push(`${r.id}/${p}:${t.length}/${profils[p].length}`);
     }
@@ -75,7 +78,8 @@ try {
   check(`Serveur MCP réel : aucun rôle n’ajoute d’outil au profil (${mesures.length} combinaisons rôle × profil)`, !violations.length, violations);
   const triche = noms(await outilsMcp('fil', { JACQUARD_ROLE_OUTILS: 'executer_sur_pc,deployer_next,livrer_chantier,lire_fil' }));
   // executer_code est dans le profil « fil » depuis la simulation du 01/12 (carte côté serveur hors projet de code).
-  check('Liste d’outils malveillante (executer_sur_pc sur un fil ordinaire) : rien de plus que le profil', !triche.includes('executer_sur_pc') && !triche.includes('deployer_next') && triche.includes('lire_fil') && triche.includes('noter_amelioration'), triche);
+  // 07/12 soir : executer_sur_pc est dans le profil « fil » (le serveur décide de la carte, server/pc-sans-carte.mjs).
+  check('Liste d’outils malveillante (deployer_next, livrer_chantier sur un fil ordinaire) : rien de plus que le profil', !triche.includes('livrer_chantier') && !triche.includes('deployer_next') && triche.includes('lire_fil') && triche.includes('noter_amelioration'), triche);
   const retireTout = noms(await outilsMcp('fil', { JACQUARD_ROLE_RETIRES: 'noter_amelioration,lancer_fil' }));
   check('Retirer ne touche pas aux outils toujours gardés (noter_amelioration) et retire bien lancer_fil', retireTout.includes('noter_amelioration') && !retireTout.includes('lancer_fil'));
   const coordLancer = (await outilsMcp('coordination')).find(t => t.name === 'lancer_fil');

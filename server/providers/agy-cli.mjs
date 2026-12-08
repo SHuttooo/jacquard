@@ -32,6 +32,26 @@ export function modeleExpliciteAgy(familles = {}, { secours = AGY_SECOURS, derni
 // Jusqu'à ce seuil, le texte part sur l'entrée standard (stream-json) ; au-delà, dans un fichier lu par Gemini.
 export const AGY_MAX_DIRECT = 150000; // octets UTF-8
 
+/**
+ * Gros contexte (07/12, point 17 Astrolab) : avant, le message disait seulement « lis contexte.md EN ENTIER » ; sous agy, une
+ * page de lire_fichier tient en ≈ 6,6 Ko (seuil de sortie d'agy) : 175 Ko = 27 pages au moins, et Gemini relisait (36 lectures
+ * dans un tour). Maintenant le DÉBUT (instructions, projet) et la FIN (derniers échanges, nouveau message) partent dans le
+ * message même, jusqu'à maxOctets ; seul le milieu (anciens échanges) reste dans le fichier, à lire seulement pour un détail.
+ * Rend { tete, queue, de, a } : lignes omises de..a (numérotées comme le fichier). Pur.
+ */
+export function teteEtQueue(text, maxOctets) {
+  const b = Buffer.from(String(text), 'utf8'), utile = Math.max(2000, maxOctets - 1500);
+  if (b.length <= utile) return { tete: String(text), queue: '', de: 0, a: 0 };
+  // Coupe à une fin de ligne seulement si elle est proche (2 000 caractères) : une très longue ligne (journal collé) ne doit
+  // pas vider le début ou la fin (banc test-agy-stdin, 07/12 : 200 000 caractères sur peu de lignes → message de 588 caractères).
+  const t0 = b.subarray(0, Math.floor(utile * 0.4)).toString('utf8').replace(/�+$/, ''), q0 = b.subarray(b.length - Math.floor(utile * 0.6)).toString('utf8').replace(/^�+/, '');
+  const it = t0.lastIndexOf('\n'), iq = q0.indexOf('\n');
+  const tete = it >= 0 && t0.length - it < 2000 ? t0.slice(0, it) : t0;
+  const queue = iq >= 0 && iq < 2000 ? q0.slice(iq + 1) : q0;
+  const total = String(text).split('\n').length, nt = tete.split('\n').length, nq = queue.split('\n').length;
+  return { tete, queue, de: nt + 1, a: total - nq };
+}
+
 /** Arguments, entrée standard et éventuel dossier de contexte pour un appel agy (exporté pour les tests). */
 export function preparerAppelAgy(text, { sessionId, modele, jsonSchema, maxDirect = AGY_MAX_DIRECT, outilsJacquard = false, dossierTmp = null, images = [] } = {}) {
   // Toujours en mode Plan et bac à sable : Gemini lit et répond, il ne modifie rien (le garde de Jacquard ne s'applique pas à lui).
@@ -59,7 +79,9 @@ export function preparerAppelAgy(text, { sessionId, modele, jsonSchema, maxDirec
     const f = join(dossier, 'contexte.md');
     writeFileSync(f, text, 'utf8');
     args.push('--add-dir', dossier);
-    contenu = `Ton contexte complet (instructions de Jacquard et conversation, ${text.length} caractères) est dans le fichier ${f}. Lis-le EN ENTIER avec ${outilsJacquard ? "l'outil lire_fichier du serveur jacquard-fichiers" : 'ton outil de lecture de fichier'} (par tranches si besoin), sans commande shell. Puis réponds à la dernière demande qu'il contient comme si elle t'était adressée directement, en suivant ses instructions ; ne parle pas de ce fichier.`;
+    const outil = outilsJacquard ? "l'outil lire_fichier du serveur jacquard-fichiers (pas read_file)" : 'ton outil de lecture de fichier';
+    const { tete, queue, de, a } = teteEtQueue(text, maxDirect);
+    contenu = `${tete}\n\n[… Milieu du contexte omis ici : lignes ${de} à ${a} du fichier ${f} (anciens échanges du fil ; le début et la fin, ci-dessus et ci-dessous, sont complets). Ne le lis PAS en entier : seulement s'il te manque un détail précis, avec ${outil} (debut: ${de} ou plus loin, en une ou deux pages) ou chercher. Ne relis jamais une page déjà lue.]\n\n${queue}\n\n(Réponds à la dernière demande ci-dessus comme si elle t'était adressée directement, en suivant les instructions ; ne parle pas du fichier de contexte.)`;
   }
   // #84 : dossier des images jointes ouvert à agy (lecture), et consigne de les ouvrir.
   if (images.length) { for (const d of [...new Set(images.map(f => dirname(f)))]) args.push('--add-dir', d); contenu += noteImagesAgy(images); }
@@ -189,7 +211,7 @@ export function createAgyCli(cfg) {
 
       // #84 : images jointes au message du tour (pièces jointes du projet), lisibles par agy.
       const imagesTour = agent.imagesBases?.length ? imagesPourAgy(prompt, agent.imagesBases) : [];
-      let texteCourant = text + annonce, sessCourante = sessionId, totalIn = 0, totalOut = 0, dernierJ = null;
+      let texteCourant = text + annonce, sessCourante = sessionId, totalIn = 0, totalCache = 0, totalOut = 0, dernierJ = null;
       // Modèle réel de chaque étape (appel agy) du tour, lu dans la transcription de la conversation après l'appel.
       const traces = [];
       // Mesure du contexte (29/11) : l'usage d'agy additionne les entrées de TOUS ses appels internes du tour (lectures,
@@ -197,7 +219,9 @@ export function createAgyCli(cfg) {
       // coût, jamais au seuil de compaction : le runner estime alors le contexte à partir du fil (entree_cumulee).
       const usageAgy = () => {
         const vus = [...new Set(traces.flatMap(t => t.modeles_vus))], der = traces.at(-1);
-        return { input_tokens: totalIn, output_tokens: totalOut, entree_cumulee: true, dernier_appel_entree: null,
+        // Cache de prompt (06/12, audit des jetons) : la part relue en cache était fondue dans l'entrée, donc comptée comme
+        // jetons neufs ; elle est maintenant rendue à part (cache_tokens, neufs), comme pour Claude.
+        return { input_tokens: totalIn, cache_tokens: totalCache, neufs: Math.max(0, totalIn - totalCache), output_tokens: totalOut, entree_cumulee: true, dernier_appel_entree: null,
           modele_demande: modele, modele_exact: der?.modele || null, modeles_vus: vus.length ? vus : null,
           preuve_modele: der ? { ...der.preuve, etapes: traces.flatMap(t => t.preuve.etapes || []) } : { source: 'demandé (--model), transcription agy illisible', verifie: false },
           ...(choixImplicite ? { modele_implicite: choixImplicite.pourquoi } : {}) };
@@ -275,6 +299,7 @@ export function createAgyCli(cfg) {
               throw new Error(msg);
             }
             totalIn += (j.usage?.input_tokens || 0) + (j.usage?.cache_read_tokens || 0);
+            totalCache += j.usage?.cache_read_tokens || 0;
             totalOut += (j.usage?.output_tokens || 0) + (j.usage?.thinking_tokens || 0);
           }
           const repTexte = j ? String(j.response ?? '') : (deltas || raw);

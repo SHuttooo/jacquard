@@ -795,14 +795,16 @@ export function createFilContexte({ db, getRegles, resolveChain, contexte, emit,
    * faits, état du chantier git. Borné en tokens (budgetTokens) : au-delà, les entrées les plus anciennes sortent d'abord
    * (les messages de l’utilisateur restent tant qu'ils tiennent). Les derniers messages mot pour mot sont donnés à part (vue).
    */
-  function dossierBascule(thread, { exclure = new Set(), de = null, vers = null, budgetTokens = 12000, etat = '' } = {}) {
+  function dossierBascule(thread, { exclure = new Set(), de = null, vers = null, budgetTokens = 12000, etat = '', resumes: avecResumes = true } = {}) {
     const msgs = messagesConv(thread.id).filter(m => !exclure.has(m.id));
     if (!msgs.length) return '';
-    const comps = actives(thread.id).slice(0, 3);
+    // resumes: false (07/12, point 17) : la vue qui suit porte déjà le résumé actif ; le répéter ici le mettait 3 fois dans le contexte.
+    const comps = avecResumes ? actives(thread.id).slice(0, 3) : [];
     const resumes = comps.map(c => `${enteteResume(c)}\n${sansMemoire(c.resume)}`).join('\n\n');
     const budgetResumes = Math.min(tokensDe(resumes), Math.round(budgetTokens * 0.35));
     const resumesTxt = resumes ? resumes.slice(0, Math.round(budgetResumes * CAR_PAR_TOKEN)) : '';
-    const { reinjection } = sauvegarderMemoireFil(thread, msgs, [], { budgetTokens: Math.max(1500, budgetTokens - budgetResumes - tokensDe(etat) - 300), ecrire: false });
+    // Même raison : le résumé de la vue contient déjà la mémoire du fil (messages de l’utilisateur, points, décisions, fichiers).
+    const { reinjection } = !avecResumes ? { reinjection: "" } : sauvegarderMemoireFil(thread, msgs, [], { budgetTokens: Math.max(1500, budgetTokens - budgetResumes - tokensDe(etat) - 300), ecrire: false });
     const corps = String(reinjection || '').split('\n').filter(l => !l.startsWith(MARQUEUR_MEMOIRE)).join('\n').trim();
     const fichiers = derniersFichiers(thread, 8);
     const nom = x => x ? [x.provider, x.model].filter(Boolean).join(' · ') : null;

@@ -48,7 +48,7 @@ const permis = t => TYPES_PERMIS.some(rx => rx.test(t));
 check('telecharger : text/markdown et text/x-markdown permis', permis('text/markdown') && permis('text/x-markdown'));
 check('telecharger : toujours refusés (exécutable, archive, javascript)', !permis('application/octet-stream') && !permis('application/zip') && !permis('application/x-msdownload') && !permis('text/javascript'));
 const srcT = readFileSync(join(ROOT, 'server', 'telechargement.mjs'), 'utf8');
-check('telecharger : rangé en .md, message à jour', /'text\/markdown': '\.md'/.test(srcT) && /images, PDF, texte, Markdown, CSV et JSON seulement/.test(srcT));
+check('telecharger : rangé en .md, message à jour', /'text\/markdown': '\.md'/.test(srcT) && /images, PDF, texte, Markdown, CSV, JSON et flux RSS\/Atom seulement/.test(srcT));
 
 // ---------- 3. Classement des erreurs ----------
 check('nom d\'outil inventé (utiliser_outil_placeholder) : pas un défaut de Jacquard', classerErreurOutil('utiliser_outil_placeholder', '<tool_use_error>Error: No such tool available: utiliser_outil_placeholder</tool_use_error>') === null);

@@ -193,7 +193,11 @@ export function classerRefus({ outil = 'Bash', raison = '', commande = '' } = {}
   let cat = (R_REFUS.find(([re]) => re.test(r)) || [null, null])[1];
   const cite = (/«\s*([^»]+?)\s*»/.exec(r) || [])[1] || '';
   if (cat === 'hors_dossier' || (!cat && cite)) {
-    if (cite.startsWith('/') && !RACINES_FS.test(cite) && !/[*?[]/.test(cite)) cat = 'faux_positif';
+    // Données et code EN SERVICE de Jacquard (/app, /app/data) : refus voulu, même pour une lecture ou un motif de recherche
+    // (fiche 0bb72882bc6d, 06/12 : Glob /app/data/**/scripts/… classé « lecture anodine refusée », 4 fois). Un chantier lit
+    // son propre dossier, pas celui du service.
+    if (/^\/app(\/|$)/.test(cite)) cat = 'hors_dossier';
+    else if (cite.startsWith('/') && !RACINES_FS.test(cite) && !/[*?[]/.test(cite)) cat = 'faux_positif';
     else if (commandeAnodine(cmd, outil) || /motif de recherche/i.test(r)) cat = 'lecture_hors_dossier';
     else cat = cat || null;
   }
@@ -233,6 +237,9 @@ export function classerErreurOutil(nom, texte) {
   // 06/12 (fiche af311f68d564) : nom d'outil INVENTÉ par le modèle (utiliser_outil_placeholder…) : erreur de l'agent, pas
   // une panne de Jacquard. Un vrai outil de Jacquard absent (ex. pc_deplacer, 01/12) reste un défaut.
   if (/no such tool available/i.test(t) && OUTIL_INVENTE.test(String(nom || '').replace(/^mcp__jacquard__/, ''))) return null;
+  // Refus voulus d'un outil de Jacquard (06/12, fiches 3ed4e7d14895 et 06bdaa5f145d) : connecteur non activé pour le projet
+  // (réglage de l’utilisateur), fichier hors des dossiers du projet (règle). L'outil a raison : pas une panne.
+  if (/non activ[ée]e? pour ce projet|hors des dossiers du projet/i.test(t)) return null;
   const cat = estOutilJacquard(nom) ? 'outil_jacquard' : RE_ENV.test(t) ? 'environnement' : null;
   if (!cat) return null;
   const c = cause(cat);

@@ -29,8 +29,8 @@ const MOCK = 7986, PORT = 7987, B = `http://127.0.0.1:${PORT}`, JETON = 'jeton-d
 const res = [];
 const check = (nom, ok, detail = '') => { res.push({ nom, ok: !!ok, detail: String(detail ?? '').slice(0, 800) }); console.log(`${ok ? 'OK   ' : 'ÉCHEC'} ${nom}${!ok && detail ? ' — ' + String(detail).slice(0, 500) : ''}`); return !!ok; };
 const LOGIN = { identifiant: 'proprio', nom: 'L’utilisateur', phrase: 'phrase de test longue' };
-const THEMES = ['sombre', 'clair', 'gris', 'nuit', 'sauge', 'sable'];
-const NOMS = { sombre: 'Sombre', clair: 'Clair', gris: 'Gris', nuit: 'Nuit', sauge: 'Sauge', sable: 'Sable' };
+const THEMES = ['sombre', 'clair', 'gris', 'nuit', 'sauge', 'sable', 'jacquard', 'jacquard-clair'];
+const NOMS = { jacquard: 'Jacquard', 'jacquard-clair': 'Jacquard clair', sombre: 'Sombre', clair: 'Clair', gris: 'Gris', nuit: 'Nuit', sauge: 'Sauge', sable: 'Sable' };
 
 // Faux modèle : une vraie réponse en Markdown (liste, code, tableau) avec un usage chiffré (tokens lus / écrits du cache),
 // « OUTIL:<nom>:<json> » appelle un outil local (écriture de fichier → étapes et modifications).
@@ -117,8 +117,8 @@ try {
   {
     const T = await import(pathToFileURL(join(SRC, 'web', 'teintes.js')).href);
     const css = readFileSync(join(SRC, 'web', 'style.css'), 'utf8') + readFileSync(join(SRC, 'web', 'themes.css'), 'utf8');
-    const clairs = new Set(['clair', 'gris', 'sauge', 'sable']), fonds = {};
-    for (const m of css.matchAll(/:root(?:, :root)?\[data-palette="(\w+)"\] \{([^}]*)\}/g)) { const v = {}; for (const d of m[2].matchAll(/(--o-(?:bg|bg-2|surface|surface-2)):\s*(#[0-9a-f]{6})/gi)) v[d[1]] = d[2]; fonds[m[1]] = { ton: clairs.has(m[1]) ? 'clair' : 'sombre', f: Object.values(v) }; }
+    const clairs = new Set(['clair', 'gris', 'sauge', 'sable', 'jacquard-clair']), fonds = {};
+    for (const m of css.matchAll(/:root(?:, :root)?\[data-palette="([\w-]+)"\] \{([^}]*)\}/g)) { const v = {}; for (const d of m[2].matchAll(/(--o-(?:bg|bg-2|surface|surface-2)):\s*(#[0-9a-f]{6})/gi)) v[d[1]] = d[2]; fonds[m[1]] = { ton: clairs.has(m[1]) ? 'clair' : 'sombre', f: Object.values(v) }; }
     const ko = [];
     for (const [id, g] of Object.entries(T.GALERIE_DERIVES)) { const r = T.deriverTheme(g.spec); if (r.alertes.some(a => a.grave)) ko.push(id + ' illisible'); fonds[id] = { ton: r.ton, f: ['--o-bg', '--o-bg-2', '--o-surface', '--o-surface-2'].map(k => r.vars[k]) }; for (const [k, min] of [['--o-text-2', 4.5], ['--o-muted', 4.5], ['--o-accent', 4.5], ['--o-attn', 4.5], ['--o-ok', 4.5], ['--o-bad', 4.5], ['--o-encours', 4.5]]) { const mn = Math.min(...fonds[id].f.slice(0, 3).map(f => T.contraste(r.vars[k], f))); if (mn < min) ko.push(`${id} ${k} ${mn.toFixed(2)}`); } if (T.contraste(r.vars['--o-on-accent'], r.vars['--o-accent']) < 4.5) ko.push(id + ' sur-accent'); }
     for (const [id, t] of Object.entries(fonds)) for (const [k, c] of Object.entries(T.variablesCommunes(t.ton))) { const mn = Math.min(...t.f.map(f => T.contraste(c, f))); if (mn < 4.5) ko.push(`${id} ${k} ${mn.toFixed(2)}`); }
@@ -211,7 +211,7 @@ try {
     await page.evaluate(() => { const v = document.querySelector('#view'); v.scrollTop = v.scrollHeight; }); await sleep(300);
     await page.mouse.move(5, 5);
     const zf = await page.evaluate(ZONES, ['#side', '#view', '#top', '.m-user', '.m-body pre', '#composer .comp-box', '.m-body table']);
-    const dark = th === 'sombre' || th === 'nuit';
+    const dark = th === 'sombre' || th === 'nuit' || th === 'jacquard';
     const lumi = s => { const [r, g, b] = s.split(',').map(Number); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; };
     const zonesOk = Object.values(zf.zones).every(c => dark ? lumi(c) < 0.35 : lumi(c) > 0.8);
     check(`${NOMS[th]} : retenu après rechargement, et appliqué partout dans le fil (barre latérale, en-tête, fil, message, code, tableau, saisie)`, zf.palette === th && zf.ton === (dark ? 'sombre' : 'clair') && zf.scheme === (dark ? 'dark' : 'light') && Object.keys(zf.zones).length >= 6 && zonesOk, JSON.stringify(zf));

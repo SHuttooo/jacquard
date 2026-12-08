@@ -25,7 +25,12 @@ export function associationAppliRefusee(req, U, nomSession) {
   return null;
 }
 
-export function createRoutesPC({ PC, pcJetonOk, verifierEtatPC, cmdPC, securite, db, owns, appareilDe, json, readBody, acces = null, readRaw = null, reception = null }) {
+/** Empreinte du garde de CE serveur (garde.mjs + regles.yaml), comme l'appli du PC la calcule pour le sien. */
+export function empreinteGarde(root) {
+  try { return createHash('sha256').update(readFileSync(join(root, 'server', 'garde.mjs'))).update(readFileSync(join(root, 'config', 'regles.yaml'))).digest('hex').slice(0, 16); } catch { return null; }
+}
+export function createRoutesPC({ PC, pcJetonOk, verifierEtatPC, cmdPC, securite, db, owns, appareilDe, json, readBody, acces = null, readRaw = null, reception = null, root = null, logAlerte = null }) {
+  const EMPREINTE_GARDE = root ? empreinteGarde(root) : null;
   let essaisAuto = [];
   /** Rend true si la route a répondu (la réponse est partie), false sinon (route suivante dans server/index.mjs). */
   return async function routesPC(req, res, { p, U, url }) {
@@ -41,6 +46,10 @@ export function createRoutesPC({ PC, pcJetonOk, verifierEtatPC, cmdPC, securite,
       // Mode jeu remonté par l'appli (en-tête x-pc-jeu, point C du 03/12) : pas de rejeu des gestes en attente pendant un jeu.
       // Appli plus ancienne (pas d'en-tête) : inconnu, traité comme « ne joue pas » (l'appli retient elle-même les travaux lourds).
       PC.jeu = req.headers['x-pc-jeu'] === '1';
+      // Garde du PC à jour ? (07/12 soir) : empreinte de garde.mjs + regles.yaml du dossier de code du PC, comparée à celle du
+      // NAS. En retard → une alerte au journal (une fois par empreinte) et « garde_a_jour: false » dans /api/pc.
+      { const e = String(req.headers['x-pc-garde'] || ''); PC.garde = /^[0-9a-f]{16}$/.test(e) ? e : null;
+        if (PC.garde && EMPREINTE_GARDE && PC.garde !== EMPREINTE_GARDE && PC.gardeSignale !== PC.garde) { PC.gardeSignale = PC.garde; try { logAlerte?.(`Le garde du PC n'est pas celui du NAS (empreinte ${PC.garde} ≠ ${EMPREINTE_GARDE}) : le dossier de code du PC est en retard, ses refus peuvent être faux. Aligne-le sur master.`); } catch {} } }
       if (p === '/api/pc/travail' && req.method === 'GET') {
         // Attente longue (?attente=N s, appli récente) : le travail part dès qu'il arrive, même depuis le téléphone.
         const t = await cmdPC.prochainAttente(PC.capacites, Number(url.searchParams.get('attente')) || 0);
@@ -67,7 +76,7 @@ export function createRoutesPC({ PC, pcJetonOk, verifierEtatPC, cmdPC, securite,
       }
       return json(res, 404, { error: 'route inconnue' });
     }
-    if (p === '/api/pc' && req.method === 'GET') return json(res, 200, { associe: existsSync(PC.fichier), en_ligne: Date.now() - PC.vu < 20000, vu: PC.vu ? new Date(PC.vu).toISOString() : null, os: PC.os, capacites: PC.capacites });
+    if (p === '/api/pc' && req.method === 'GET') return json(res, 200, { associe: existsSync(PC.fichier), en_ligne: Date.now() - PC.vu < 20000, vu: PC.vu ? new Date(PC.vu).toISOString() : null, os: PC.os, capacites: PC.capacites, garde_a_jour: PC.garde && EMPREINTE_GARDE ? PC.garde === EMPREINTE_GARDE : null });
     if (p.startsWith('/api/pc/commande') && await cmdPC.routes({ req, res, p, U, readBody, json, owns, threadDe: id => db.getThread(id), appareil: appareilDe(req) })) return;
     if (p === '/api/pc/associer' && req.method === 'POST') {
       // Ancienne association (jeton donné à la page) : phrase retapée. L'appli du PC passe désormais par /api/pc/associer-appli.

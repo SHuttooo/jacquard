@@ -1,5 +1,5 @@
 // Correctifs de la simulation pratique du 01/12/2026 (scénario « simu » du banc réel) :
-//  1. un fil qui code ET teste hors projet « code » peut lancer ses tests (executer_code, UNE carte « Exécution pour ce fil ») ;
+//  1. un fil qui code ET teste hors projet « code » peut lancer ses tests (executer_code : direct dans le bac à sable en Édition, 07/12) ;
 //  2. la conversation principale fait elle-même une recherche web simple (WebSearch/WebFetch) ;
 //  3. voir_attente rend aussi rappels, fils de côté, travaux pas finis ou non vérifiés ;
 //  4. « mets ce fil de côté » → programmer_rappel avec de_cote=true (consigne de l'outil).
@@ -20,7 +20,7 @@ const general = { id: 'essai-jacquard', kind: 'general', niveau: 'edition' };
 t('projet de code : direct', accesExecution({ projet: { kind: 'code' }, niveau: 'lecture' }).ok === true);
 t('Jacquard (racine de l’utilisateur) : direct', accesExecution({ projet: { kind: 'racine', owner_id: 'proprio' }, niveau: 'edition' }).ok === true);
 t('projet général, fil en Exécution : direct', accesExecution({ projet: general, niveau: 'execution' }).ok === true);
-t('projet général, fil en Édition : une carte', accesExecution({ projet: general, niveau: 'edition' }).carte === true);
+t('projet général, fil en Édition : direct dans le bac à sable, sans carte (07/12, Q219)', (() => { const a = accesExecution({ projet: general, niveau: 'edition' }); return a.ok === true && a.bac_seul === true && !a.carte && !a.refus; })());
 t('projet général, fil en Lecture : refus', !!accesExecution({ projet: general, niveau: 'lecture' }).refus);
 t('niveau inconnu : refus', !!accesExecution({ projet: general }).refus);
 t('projet sensible : refus, même en code', !!accesExecution({ projet: { kind: 'code', sensible: 1 }, niveau: 'execution' }).refus);
@@ -44,7 +44,9 @@ t('texte : une seule carte', /seule carte/.test(texteCarteExecution('Q3')) && /d
   t('rejeu de la carte : le fil passe en Exécution', /if \(b\.elever_fil\) eleverFil\(db, ctx\.thread_id\)/.test(i));
   const m = src('server/mcp.mjs');
   t('rôle « fil » : executer_code', /fil: \[\.\.\.BASE, [^\]]*'executer_code'/.test(m));
-  t('executer_code : consigne « lance tes tests »', /LANCE-LES/.test(m) && /UNE carte « Exécution pour ce fil »/.test(m));
+  t('executer_code : consigne « lance tes tests » ; Édition direct dans le bac à sable', /LANCE-LES/.test(m) && /fil en Édition : direct aussi, dans le bac à sable/.test(m) && !/UNE carte « Exécution pour ce fil »/.test(m));
+  t('executer : hors bac à sable (le PC), toujours une carte ; suppression et « ask » du garde : carte', /const horsBac = choixEx\.executeur\.carte === 'toujours';/.test(r) && /if \(DIFFERE && \(o\.permissionDecision === 'ask' \|\| suppr \|\| horsBac\)\)/.test(r) && /choixEx\.executeur\.carte === 'toujours' && !choixEx\.accorde/.test(r));
+  t('executer : le refus du garde reste un refus, avant tout', /if \(o\.permissionDecision === 'deny'\) return json\(res, 403/.test(r));
 }
 // ---------- 2. Recherche web simple par la conversation principale ----------
 {

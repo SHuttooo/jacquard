@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const TEXTE_REPRISE = '(Jacquard a redémarré pendant ton travail : reprends là où tu en étais, la demande est juste au-dessus.)';
-export const RE_REPRISE = /^\(Jacquard a redémarré pendant ton travail/;
+export const RE_REPRISE = /^\((?:Jacquard|Jacquard) a redémarré pendant ton travail/;
 
 export function createReprisesRedemarrage({ dir, max = 2, garderMs = 24 * 3600e3, horloge = () => Date.now() }) {
   mkdirSync(dir, { recursive: true });

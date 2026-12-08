@@ -72,3 +72,12 @@ export function outilsDuModele(sel, { providers = [], chaineAuto = [], niveau = 
   if (p?.type === 'codex-cli' && p?.outils_jacquard === false) return { court: 'sans outils', titre: `${nom} ne reçoit pas les outils de Jacquard (fils, archive, accords, fichiers sous le garde). Il lit le dossier du projet dans son propre bac à sable${niveau === 'execution' ? ', où il peut écrire (niveau Exécution)' : ', en lecture seule (il n’écrit qu’au niveau Exécution)'}, sans réseau.` };
   return null;
 }
+
+/**
+ * Un événement « fil » du serveur peut arriver APRÈS le clic de l’utilisateur avec l'ancien choix de modèle (événements dans le
+ * désordre) et remettre l'étiquette sur l'ancien moteur (test réel du 06/12 : après un choix Google, l'étiquette restait
+ * « ChatGPT, Codex »). Pendant `delai` ms après un choix local, ce rattrapage est ignoré. Pur.
+ */
+export function choixLocalRecent(choixLe, maintenant, delai = 6000) {
+  return !!choixLe && maintenant - choixLe >= 0 && maintenant - choixLe < delai;
+}

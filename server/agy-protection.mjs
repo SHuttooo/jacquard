@@ -120,7 +120,7 @@ export function createProtectionAgy({ now = Date.now, dormir = null, fichier = n
       if (lances.length >= R.par_heure) {
         const libre = lances[lances.length - R.par_heure] + 3600e3;
         journal?.(`Antigravity : rythme maximal atteint (${R.par_heure} appels en 1 h) — ${quoi} refusé`, 'alerte');
-        throw new Error(`Antigravity : rythme maximal atteint (${R.par_heure} appels en une heure, protection du compte Google) : rien n'est envoyé ; nouvel essai possible vers ${hhmm(libre)}.`);
+        throw new Error(`Antigravity : rythme maximal atteint (${R.par_heure} appels en une heure, protection du compte Google) : rien n'est envoyé ; nouvel essai possible vers ${hhmm(libre)}. Ce n'est pas une question pour l’utilisateur (fiche 256bc455d18a) : programme un réveil vers ${hhmm(libre)} et reprends seul, ou continue sans Antigravity d'ici là.`);
       }
       const derniereMinute = lances.filter(t => t > now() - 60e3);
       const attenteMinute = derniereMinute.length >= R.par_minute ? derniereMinute[derniereMinute.length - R.par_minute] + 60e3 - now() : 0;

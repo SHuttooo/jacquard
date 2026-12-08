@@ -72,7 +72,7 @@ export function refusFait(fait) {
   return null;
 }
 
-const NOM_SECTION = 'Retenu par Jacquard';
+const NOM_SECTION = 'Retenu par Jacquard'; // nom de section DANS ses fichiers (données) : ne pas renommer
 const MOTS_VIDES = new Set('dans pour avec sans sous plus moins tres tout tous toute toutes cette celle celui leur leurs nous vous elle elles sont etre avoir fait faire proprio jacquard aussi comme mais donc alors depuis entre chez vers quand dont'.split(' '));
 const jetons = t => (forme(t).match(/[a-z0-9]+/g) || []).filter(w => (w.length >= 4 || /\d/.test(w)) && !MOTS_VIDES.has(w));
 // Identifiants : mots avec chiffres, sigles en capitales (RX, XTX, AMD), noms propres hors début de phrase.
@@ -96,6 +96,19 @@ export function dejaConnu(texte, fait) {
 
 const ETIQUETTES = { materiel: 'matériel', preferences: 'préférence', identite: 'identité', comptes: 'compte', habitudes: 'habitude', regles: 'règle générale', divers: 'divers' };
 const nettoyer = f => String(f).replace(/\s+/g, ' ').trim().slice(0, 600);
+/**
+ * Date déjà écrite en tête du fait par l'agent (07/12, mémoire d'Astrolab : « - 2026-12-07 : 2026-12-07 : l’utilisateur a… »).
+ * Elle devient la date de la ligne et sort du texte : une seule date par ligne. « 2026-12-05 : », « 05/12 : »,
+ * « 5/12/2026 — » ; une date suivie d'autre chose qu'un séparateur (« 12/3 tests ») reste dans le texte. Pur.
+ */
+export function dateEnTete(fait, date) {
+  const f = String(fait ?? '').trim();
+  let m = f.match(/^(\d{4})-(\d{2})-(\d{2})(?:\s*[:—–-]\s*|\s+)/);
+  if (m) return { date: `${m[1]}-${m[2]}-${m[3]}`, fait: f.slice(m[0].length) };
+  m = f.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\s*[:—–-]\s*/);
+  if (m && +m[1] >= 1 && +m[1] <= 31 && +m[2] >= 1 && +m[2] <= 12) return { date: `${m[3] || String(date).slice(0, 4)}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`, fait: f.slice(m[0].length) };
+  return { date, fait: f };
+}
 
 /** Ajoute la ligne dans la section « Retenu par Jacquard » du profil (créée à la fin si absente). Pur : rend le texte. */
 export function texteProfilAvec(texte, ligne) {
@@ -111,6 +124,7 @@ export function texteProfilAvec(texte, ligne) {
 
 /** Écrit un fait dans la mémoire globale (fichier profil). Rend { ok, deja?, fichier, ligne }. */
 export function ajouterAuProfil(fichier, fait, { categorie = 'divers', source = '', date = new Date().toISOString().slice(0, 10) } = {}) {
+  ({ fait, date } = dateEnTete(fait, date));
   const avant = existsSync(fichier) ? readFileSync(fichier, 'utf8') : '';
   const d = dejaConnu(avant, fait);
   if (d) return { ok: true, deja: true, fichier, ligne: d };
@@ -122,6 +136,7 @@ export function ajouterAuProfil(fichier, fait, { categorie = 'divers', source = 
 
 /** Écrit un fait en bas du memoire.md d'un projet. Rend { ok, deja?, fichier, ligne }. */
 export function ajouterAuProjet(fichier, fait, { date = new Date().toISOString().slice(0, 10) } = {}) {
+  ({ fait, date } = dateEnTete(fait, date));
   const avant = existsSync(fichier) ? readFileSync(fichier, 'utf8') : "# Mémoire du projet\n\nCe que l'agent doit retenir d'une session à l'autre (préférences, décisions, pièges).\n\n";
   const d = dejaConnu(avant, fait);
   if (d) return { ok: true, deja: true, fichier, ligne: d };

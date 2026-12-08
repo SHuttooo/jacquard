@@ -22,7 +22,7 @@ modele:
   conseille: ['claude:sonnet', 'antigravity:auto', 'claude:haiku']
 
 effort: moyen
-skills: [recherche-documentaire, recherche-synthese, lecons-apprises]
+skills: [chercher-precis, recherche-documentaire, recherche-synthese, lecons-apprises]
 
 brief:
   but: La question précise et à quoi servira la réponse (décider, écrire, apprendre).

@@ -2,9 +2,10 @@
 // sa mémoire (CLAUDE.md, mémoire Claude Code, mémoire d'un paquet importé) et ses fichiers, tout en LECTURE SEULE.
 // Les sujets privés (N3) sont masqués par défaut ; « Privé masqué » les montre pour cet onglet (noté par le serveur).
 const P = { pid: null, sous: 'conversations', prive: false, racine: null, chemin: '', fichier: null, donnees: null };
-const quand = iso => iso ? new Date(iso).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const quand = iso => iso ? new Date(iso).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const taille = n => n == null ? '' : n < 1024 ? `${n} o` : n < 1048576 ? `${Math.round(n / 1024)} Ko` : `${(n / 1048576).toFixed(1)} Mo`;
 
+import { ic } from './icones.js'; // jeu d'icônes commun (V1 Jacquard)
 export async function renderArchivesProjet(v, { api, esc, md, toast, confirmer = async t => confirm(t), pid, nom }) {
   if (P.pid !== pid) Object.assign(P, { pid, sous: 'conversations', prive: false, racine: null, chemin: '', fichier: null, donnees: null });
   const base = `/api/projects/${encodeURIComponent(pid)}/archives`;
@@ -52,7 +53,7 @@ export async function renderArchivesProjet(v, { api, esc, md, toast, confirmer =
         const parts = P.chemin ? P.chemin.split('/') : [];
         liste = `<div class="ex-path"><button data-dos="">${esc(r.nom)}</button>${parts.map((x, i) => `/<button data-dos="${esc(parts.slice(0, i + 1).join('/'))}">${esc(x)}</button>`).join('')}</div>
           <div class="ap-liste">${l.entrees.map(x => x.dossier
-            ? `<button class="ap-f" data-dos="${esc((P.chemin ? P.chemin + '/' : '') + x.nom)}"><span>📁 ${esc(x.nom)}</span></button>`
+            ? `<button class="ap-f" data-dos="${esc((P.chemin ? P.chemin + '/' : '') + x.nom)}"><span>${ic('folder')} ${esc(x.nom)}</span></button>`
             : `<button class="ap-f${P.fichier === r.id + ':' + (P.chemin ? P.chemin + '/' : '') + x.nom ? ' on' : ''}" data-lire="${esc(r.id)}" data-chemin="${esc((P.chemin ? P.chemin + '/' : '') + x.nom)}"><span>${esc(x.nom)}</span><span class="muted">${taille(x.taille)}</span></button>`).join('') || '<div class="muted">Dossier vide.</div>'}</div>`;
       } catch (e) { liste = `<div class="card"><div class="card-s">${esc(e.message)}</div></div>`; }
     }

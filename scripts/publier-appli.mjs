@@ -40,7 +40,7 @@ export function nomsArtefacts(pkg, version) {
 }
 
 function dossierParDefaut() {
-  return process.env.JACQUARD_INSTALLEURS || ['/volume1/@home/utilisateur/Projets/jacquard/installeurs', '/mnt/nas/Projets/jacquard/installeurs', '/installeurs'].find(d => existsSync(d)) || null;
+  return process.env.JACQUARD_INSTALLEURS || ['/volume1/@home/utilisateur/Projets/jacquard/installeurs', '/mnt/nas/Projets/jacquard/installeurs', '/volume1/@home/utilisateur/Projets/jacquard/installeurs', '/mnt/nas/Projets/jacquard/installeurs', '/installeurs'].find(d => existsSync(d)) || null;
 }
 
 /** Copie un fichier puis écrit son latest*.yml (copie à côté + renommage : jamais à moitié visible). */
@@ -70,20 +70,35 @@ export async function principal(argv, { racine = ROOT, construire = construirePa
   const version = a['sans-build'] ? pkg.version : (typeof a.version === 'string' ? a.version : versionSuivante(pkg.version, a.monter || 'patch'));
   if (!a['sans-build'] && comparerVersions(version, pkg.version) !== 1) throw new Error(`la version ${version} n'est pas plus récente que ${pkg.version}`);
   const noms = nomsArtefacts(pkg, version);
+  const avecDeb = plateformes.includes('linux') && [].concat(pkg.build?.linux?.target || []).some(t => (t?.target || t) === 'deb');
+  const nomDeb = String(pkg.build?.deb?.artifactName || '${productName}_${version}_amd64.${ext}').replace(/\$\{version\}/g, version).replace(/\$\{ext\}/g, 'deb').replace(/\$\{productName\}/g, pkg.build?.productName || 'Jacquard');
   log(JSON.stringify({ etape: 'plan', version_avant: pkg.version, version, plateformes, dossier, fichiers: plateformes.map(p => noms[p]) }));
   if (a.essai) return { essai: true, version };
   const sources = Object.fromEntries(plateformes.map(p => [p, join(racine, pkg.build?.directories?.output || 'dist', noms[p])]));
   const sortie = [];
   try {
     if (!a['sans-build']) {
-      writeFileSync(fPkg, brut.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
-      const args = ['electron-builder', ...(plateformes.includes('win32') ? ['--win', 'nsis'] : []), ...(plateformes.includes('linux') ? ['--linux', 'AppImage'] : []), '--publish', 'never'];
+      const avecVersion = brut.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`);
+      // Adresse du serveur (08/12) : injectée seulement dans NOTRE construction privée (--url-bureau), jamais gardée dans
+      // le package.json du dépôt ; l'appli d'un PC sans code local la lit en repli (electron/adresse-serveur.cjs).
+      const urlBureau = typeof a['url-bureau'] === 'string' ? a['url-bureau'].trim() : '';
+      if (urlBureau && !/^https?:\/\/[^\s/]+/.test(urlBureau)) throw new Error(`--url-bureau invalide : ${urlBureau}`);
+      writeFileSync(fPkg, urlBureau ? JSON.stringify({ ...JSON.parse(avecVersion), urlBureau }, null, 2) + '\n' : avecVersion);
+      if (urlBureau) log('[publier-appli] adresse du serveur injectée dans cette construction (package.json remis ensuite sans elle)');
+      const args = ['electron-builder', ...(plateformes.includes('win32') ? ['--win', 'nsis'] : []), ...(plateformes.includes('linux') ? ['--linux', 'AppImage', ...(avecDeb ? ['deb'] : [])] : []), '--publish', 'never'];
       const r = construire(args, racine);
+      if (urlBureau) writeFileSync(fPkg, avecVersion);
       if (r.status !== 0) throw new Error(`construction en échec (code ${r.status})`);
     }
     // Tous les fichiers construits vérifiés AVANT la moindre copie : jamais une plateforme publiée sans l'autre.
     for (const p of plateformes) if (!existsSync(sources[p])) throw new Error(`fichier construit introuvable : ${sources[p]}`);
     for (const p of plateformes) sortie.push(await publierFichier({ source: sources[p], dossier, nom: noms[p], version, plateforme: p }));
+    // Paquet .deb (08/12) : en plus de l'AppImage quand package.json le demande ; simple copie (pas de mise à jour auto).
+    if (avecDeb) {
+      const deb = join(racine, pkg.build?.directories?.output || 'dist', nomDeb);
+      if (existsSync(deb)) { copyFileSync(deb, join(dossier, nomDeb)); log(`[publier-appli] paquet .deb copié : ${nomDeb}`); }
+      else log(`[publier-appli] paquet .deb introuvable (${nomDeb}) : AppImage seule`);
+    }
   } catch (e) {
     // Construction ou publication ratée : package.json remis à sa version d'avant (une copie partielle n'est pas signée,
     // donc jamais installée ; la prochaine publication reprend la même version).

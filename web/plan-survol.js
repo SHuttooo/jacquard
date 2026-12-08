@@ -22,7 +22,7 @@ export function idDuFil(el) {
 export function carteHtml(d, esc = s => String(s ?? '')) {
   const p = d?.plan; if (!p?.items?.length) return '';
   const faits = p.items.filter(i => i.etat === 'fait').length;
-  return `<div class="ps-h"><span class="ps-t">${esc(d.titre || 'Fil')}</span><span class="ps-n">${faits}/${p.items.length}</span></div>${planHtml(p, { esc, tid: d.id, toutVoir: true })}`;
+  return `<div class="ps-h"><span class="ps-t">${esc(d.titre || 'Fil')}</span><span class="ps-n">${faits}/${p.items.length}</span></div>${planHtml(p, { esc, tid: d.id, toutVoir: true, actif: typeof d.occupe === 'boolean' ? d.occupe : null })}`;
 }
 
 async function charger(id) {

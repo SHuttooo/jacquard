@@ -182,7 +182,7 @@ const p = collecterPreuves({ texte: 'Le rapport est fait.', outils: [{ name: 'Ba
   extraits: [{ type: 'commande', commande: 'python3 tp3.py && pdfinfo rapport.pdf', sortie: 'Pages: 3\nRMS=0.012' }],
   accords: [{ le: '2026-11-29T23:53:18Z', texte: '[Demande Q70 validée par l’utilisateur et EXÉCUTÉE par Jacquard] « sed -i … ».\nRésultat : commande terminée (code 0)\nSortie :\nPages: 3' }] });
 check('sortie d’une commande ordinaire (python, pdfinfo) dans les preuves', /Commande : « python3 tp3\.py && pdfinfo/.test(p) && /RMS=0\.012/.test(p), p);
-check('commande exécutée par Jacquard après accord dans les preuves, avec sa sortie', /Exécuté par Jacquard après accord/.test(p) && /Q70/.test(p) && /1 commande\(s\) exécutée\(s\) par Jacquard/.test(p), p);
+check('commande exécutée par Jacquard après accord dans les preuves, avec sa sortie', /Exécuté par (Jacquard|Jacquard) après accord/.test(p) && /Q70/.test(p) && /1 commande\(s\) exécutée\(s\) par (Jacquard|Jacquard)/.test(p), p);
 
 titre('F. Délégation des droits vers un projet en Lecture');
 const m2 = db.createProject({ name: 'Études M2', niveau: 'lecture' });

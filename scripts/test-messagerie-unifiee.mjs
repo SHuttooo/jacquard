@@ -296,7 +296,8 @@ try {
   r = await f('/api/boite');
   check('Serveur : boîte vide, 13 réseaux décrits (comment exporter, risques), formats listés', r._code === 200 && r.totaux.conversations === 0 && r.reseaux.length === 13 && r.reseaux.every(x => x.comment && x.risques) && r.formats.length >= 10, JSON.stringify(r).slice(0, 300));
   r = await f('/api/boite?demo=1');
-  check('Serveur : exemple (données simulées, dont un SMS piégé signalé)', r.demo && r.conversations.length === 6 && r.conversations.some(c => c.suspects), JSON.stringify(r.conversations?.map(c => c.titre)));
+  const titresDemo = ['Famille', 'Thomas', 'Inès', 'Club robotique #general', 'Sortie de dimanche : covoiturage', 'Colocation', 'Claire (recrutement)', 'Inconnu', 'Planning du trimestre'];
+  check('Serveur : exemple (données simulées, une conversation par réseau attendue, dont un SMS piégé signalé)', r.demo && r.conversations.length === titresDemo.length && titresDemo.every(t => r.conversations.some(c => c.titre === t)) && r.conversations.some(c => c.reseau === 'sms' && c.suspects), JSON.stringify(r.conversations?.map(c => c.titre)));
   r = await f(`/api/boite/import?nom=${encodeURIComponent('Discussion WhatsApp avec Paul.txt')}&moi=Camille`, { method: 'POST', brut: Buffer.from(waAndroid + PIEGES.map((p, i) => `30/11/2026 1${i}:00 - Paul: ${p}`).join('\n') + '\n') });
   check('Serveur : import par dépôt (octets) → messages ajoutés', r._code === 200 && r.ajoutes === 5 + PIEGES.length && r.reseau === 'whatsapp', JSON.stringify(r));
   r = await f('/api/boite/import?nom=x.txt', { method: 'POST', brut: Buffer.from(waAndroid), entetes: { 'x-jacquard-client': '0' } });
@@ -338,7 +339,7 @@ try {
   const e1 = r.envoi;
   check('Brouillon WhatsApp : ligne « envois » en attente, canal « autre », rattachée à la conversation', r.ok && e1.statut === 'en_attente' && e1.canal === 'autre' && JSON.parse(e1.reponse_a).conv === cP.conv && /WhatsApp/.test(e1.destinataires), JSON.stringify(r));
   r = await f(`/api/envois/${e1.id}`, { method: 'POST', body: { decision: 'envoyer', empreinte: e1.empreinte } });
-  check('« Envoyer » sur un brouillon WhatsApp : refusé, rien ne part', r._code === 400 && /seulement pour un mail/.test(r.error), JSON.stringify(r));
+  check('« Envoyer » sur un brouillon WhatsApp : refusé, rien ne part', r._code === 400 && /envoi direct impossible pour ce canal/.test(r.error), JSON.stringify(r));
   r = await f(`/api/envois/${e1.id}`, { method: 'POST', body: { decision: 'copie' } });
   check('« Copier » : décidé par Camille (envoi à la main)', r.statut === 'copie', JSON.stringify(r));
   r = await f(`/api/boite/conversation/${cP.conv}`);

@@ -1,4 +1,4 @@
-# Profil de machine : Jacquard en Docker sur le NAS UGREEN, chemins VUS DANS LE CONTENEUR (arborescence rangée le
+# Profil de machine : Jacquard en Docker sur le NAS, chemins VUS DANS LE CONTENEUR (arborescence rangée le
 # 25/11/2026 : état dans etat/ monté en /app/data, racines du NAS montées en /mnt/nas/<Racine>).
 # Une racine peut avoir plusieurs adresses : la première qui existe gagne (anciens montages /mnt/central en secours).
 nom: nas

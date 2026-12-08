@@ -21,11 +21,18 @@ export const FILET_DEFAUT = {
   conso_minutes: 15,         // … en moins de N minutes → l'agent est prévenu
   conso_pause_facteur: 1.5,  // s'il continue jusqu'à conso_pct × facteur → pause
 };
-export const RAISONS_FILET = ['boucle', 'emballement', 'conso', 'erreurs', 'acharnement'];
+// 08/12 : une pause du filet n'attend plus l’utilisateur ; le chien de garde relance le fil après ce délai (server/chien-de-garde.mjs).
+export const REPRISE_FILET_MIN = 10;
+export const RAISONS_FILET =['boucle', 'emballement', 'conso', 'erreurs', 'acharnement'];
 
 const OUTILS_ACHARNEMENT = /(^|__)(WebSearch|WebFetch|web_?search|search_?web|recherche_web|navigateur_\w+|telecharger|google_search)$/i;
 const REFUS_GARDE = /garde|refus|blocked by|PreToolUse|interdit|bloqué par/i;
 const cle = (name, input) => { try { return `${name}\u0000${JSON.stringify(input ?? null)}`; } catch { return `${name}\u0000?`; } };
+export const ERREURS_MAX = 50;
+/** Message d'erreur sur une ligne, 200 caractères au plus. */
+export const messageCourt = t => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > 200 ? `${s.slice(0, 199)}…` : s; };
+/** Lignes lisibles de la liste d'erreurs (carte de pause, journal) : « 22:35:41 · lire_fichier — message ». */
+export const lignesErreurs = (l = [], max = 10) => { const x = (l || []).slice(-max).map(e => `${String(e.heure || '').slice(11, 19)} · ${e.outil} — ${e.message}`); return (l || []).length > max ? [`(${l.length - max} erreur(s) plus anciennes dans le détail)`, ...x] : x; };
 const fmt = x => (x < 1 ? x.toFixed(2) : x.toFixed(1)).replace('.', ',');
 
 /**
@@ -33,12 +40,16 @@ const fmt = x => (x < 1 ? x.toFixed(2) : x.toFixed(1)).replace('.', ',');
  * (tours précédents des N dernières minutes, enfants compris).
  * Chaque méthode renvoie null, { type: 'alerte', raison, texte } ou { type: 'pause', raison, texte } (au plus une fois chacune).
  */
-export function creerFilet({ seuils = {}, part = () => null, baseUsd = 0 } = {}) {
+export function creerFilet({ seuils = {}, part = () => null, baseUsd = 0, maintenant = () => Date.now() } = {}) {
   const S = { ...FILET_DEFAUT, ...(seuils || {}) };
   const outils = new Map();
   let derniere = null, repetitions = 0, erreursDeSuite = 0, dernierOutil = null, memeOutil = 0, refus = 0;
   const faits = new Set();
-  const une = (type, raison, texte) => { const k = `${type}:${raison}`; if (faits.has(k)) return null; faits.add(k); return { type, raison, texte }; };
+  // Point 25 Astrolab (07/12) : les erreurs qui déclenchent le filet sont gardées (outil, message court, heure). Avant, sur
+  // 10 erreurs du fil db2660f3, une seule était retrouvable. Mêmes règles que le compteur : un refus du garde n'en est pas une,
+  // un appel réussi remet la liste à zéro. Au plus ERREURS_MAX gardées (les plus récentes).
+  const erreursListe = [];
+  const une = (type, raison, texte, extra = {}) => { const k = `${type}:${raison}`; if (faits.has(k)) return null; faits.add(k); return { type, raison, texte, ...extra }; };
 
   function outil({ id, name, input }) { if (id) outils.set(id, { name, input }); }
   function resultat({ id, text = '', error = false }) {
@@ -49,6 +60,7 @@ export function creerFilet({ seuils = {}, part = () => null, baseUsd = 0 } = {})
     // méthode ») : il ne fait ni monter ni retomber le compteur d'erreurs de suite (test-intrusion : 10 refus voulus de suite).
     const refusGarde = error && REFUS_GARDE.test(String(text ?? ''));
     if (!refusGarde) erreursDeSuite = error ? erreursDeSuite + 1 : 0;
+    if (!refusGarde) { if (error) { erreursListe.push({ outil: o.name, message: messageCourt(text), heure: new Date(maintenant()).toISOString() }); if (erreursListe.length > ERREURS_MAX) erreursListe.shift(); } else erreursListe.length = 0; }
     // Mais des refus répétés dans un même tour (fiche c09cec058f86 : 3 essais sur des actions refusées) = l'agent cherche
     // un autre chemin vers la même chose. Un refus est une décision : on le remonte à l’utilisateur au lieu de contourner.
     if (refusGarde) { refus++; if (refus >= S.refus_alerte) { const a = une('alerte', 'refus',
@@ -59,10 +71,10 @@ export function creerFilet({ seuils = {}, part = () => null, baseUsd = 0 } = {})
     // qu'un agent s'acharne sans avancer (recherches web reformulées, pages qui refusent, téléchargements).
     if (OUTILS_ACHARNEMENT.test(o.name)) { if (o.name === dernierOutil) memeOutil++; else { dernierOutil = o.name; memeOutil = 1; } } else { dernierOutil = null; memeOutil = 0; }
     // Erreurs de suite (fil Gemini « imprimante Canon », 02/12 : 19 erreurs sur 69 actions, jamais deux fois le même appel).
-    if (erreursDeSuite >= S.erreurs_pause && faits.has('alerte:erreurs')) return une('pause', 'erreurs', `${erreursDeSuite} erreurs d'outil de suite`);
+    if (erreursDeSuite >= S.erreurs_pause && faits.has('alerte:erreurs')) return une('pause', 'erreurs', `${erreursDeSuite} erreurs d'outil de suite`, { erreurs: [...erreursListe] });
     if (erreursDeSuite >= S.erreurs_alerte) { const a = une('alerte', 'erreurs',
       `⚠ JACQUARD — FILET : tes ${erreursDeSuite} derniers appels d'outil ont tous échoué. Arrête d'insister sur cette voie : change de méthode, ` +
-      `ou arrête-toi et explique à l’utilisateur ce qui bloque (ce que tu as essayé, les erreurs). Si les échecs continuent, le fil sera mis en pause.`); if (a) return a; }
+      `ou arrête-toi et explique à l’utilisateur ce qui bloque (ce que tu as essayé, les erreurs). Si les échecs continuent, le fil sera mis en pause.`, { erreurs: [...erreursListe] }); if (a) return a; }
     if (memeOutil >= S.meme_outil_pause && faits.has('alerte:acharnement')) return une('pause', 'acharnement', `${o.name} appelé ${memeOutil} fois de suite`);
     if (memeOutil >= S.meme_outil_alerte) { const a = une('alerte', 'acharnement',
       `⚠ JACQUARD — FILET : tu appelles ${o.name} pour la ${memeOutil}e fois de suite. Si tu ne trouves pas, fais le point : ce que tu as, ce qui manque, ` +
@@ -81,14 +93,14 @@ export function creerFilet({ seuils = {}, part = () => null, baseUsd = 0 } = {})
     }
     const pct = part((baseUsd || 0) + (usdTour || 0));
     if (pct != null) {
-      if (pct >= S.conso_pct * S.conso_pause_facteur && faits.has('alerte:conso')) return une('pause', 'conso', `≈ ${fmt(pct)} % du quota de la semaine en moins de ${S.conso_minutes} min`);
+      // 08/12 (L’utilisateur) : la consommation ne met JAMAIS en pause (plus de filet en argent ni en tokens) ; simple rappel à l'agent.
       if (pct >= S.conso_pct) return une('alerte', 'conso',
-        `⚠ JACQUARD — FILET : ce fil a consommé ≈ ${fmt(pct)} % du quota de la semaine en moins de ${S.conso_minutes} min (estimé). C'est anormalement rapide : ` +
-        `ralentis, passe le travail répétitif à un modèle moins cher (Sonnet, Haiku, local) ou arrête-toi, et dis-le à l’utilisateur. Si ça continue à ce rythme, le fil sera mis en pause.`);
+        `⚠ JACQUARD — FILET : ce fil a consommé ≈ ${fmt(pct)} % du quota de la semaine en moins de ${S.conso_minutes} min (estimé). ` +
+        `Vérifie seulement que ce n'est pas une boucle (même action répétée sans progrès). Ne change pas de modèle pour ça ; continue si tu avances.`);
     }
     return null;
   }
-  return { outil, resultat, appel, seuils: S };
+  return { outil, resultat, appel, seuils: S, erreurs: () => [...erreursListe] };
 }
 
 /** Texte de la carte « pause » montrée à l’utilisateur. */
@@ -97,5 +109,5 @@ export function textePause(raison, detail) {
     : raison === 'erreurs' ? 'ses appels d’outil échouaient les uns après les autres' : raison === 'acharnement' ? 'il répétait le même outil sans avancer'
     : raison === 'relances' ? 'il était relancé automatiquement sans avancer'
     : 'le fil consommait le quota anormalement vite';
-  return `⏸ Fil mis en pause par le filet de sécurité : ${quoi} (${detail}). L’agent a été prévenu puis arrêté proprement ; son travail et sa fiche de passation sont gardés. Reprends quand tu veux.`;
+  return `⏸ Pause de ${REPRISE_FILET_MIN} min : ${quoi} (${detail}). Travail et fiche de passation gardés ; reprise automatique ensuite, rien à faire de ton côté.`;
 }

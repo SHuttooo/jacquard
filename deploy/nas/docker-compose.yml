@@ -36,6 +36,8 @@ services:
       # Services du NAS et Docker (01/12, docs/services-nas.md) : clés et jeton du gardien Docker = fichiers secrets.
       - JACQUARD_SERVICES_CLES=/run/secrets/services_nas
       - JACQUARD_DOCKER_GARDIEN_JETON_FICHIER=/run/secrets/docker_gardien_jeton
+      # Recherche web de Jacquard : SearXNG sur le NAS (07/12, /volume1/docker/apps/searxng), réseau nas_default.
+      - JACQUARD_SEARXNG_URL=http://searxng:8080
     secrets: [journal_jeton, services_nas, docker_gardien_jeton]
     volumes:
       - ${DOSSIER_JACQUARD}/code:/app                 # dépôt Git (code + config/local.yaml)

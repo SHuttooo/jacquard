@@ -7,13 +7,13 @@
 // Jacquard ne défile plus, seul Wealthfolio défile). Sa navigation passe par de petits boutons à droite de la barre
 // d'onglets (NAV_WF : vraies routes de Wealthfolio) qui changent l'adresse du cadre ; sa barre latérale est masquée par
 // la feuille de style que le relais du NAS (:8446) lui ajoute (docs : deploy/nas/wealthfolio-cadre/).
-const eur = (n, dev = 'EUR') => (n == null ? '—' : Number(n).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: dev || 'EUR' }));
-const nb = (n) => (n == null ? '—' : Number(n).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { maximumFractionDigits: 4 }));
+const eur = (n, dev = 'EUR') => (n == null ? '—' : Number(n).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: dev || 'EUR' }));
+const nb = (n) => (n == null ? '—' : Number(n).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { maximumFractionDigits: 4 }));
 const signe = (n) => (n == null ? '' : n > 0 ? 'color:var(--ok)' : n < 0 ? 'color:var(--bad)' : '');
-const pct = (n) => (n == null ? '' : `${n > 0 ? '+' : ''}${Number(n).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { maximumFractionDigits: 2 })} %`);
+const pct = (n) => (n == null ? '' : `${n > 0 ? '+' : ''}${Number(n).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { maximumFractionDigits: 2 })} %`);
 const aujourdhui = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });
-const quand = (iso) => { if (!iso) return 'jamais'; const d = new Date(iso); return d.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
-const jour = (d) => (d ? new Date(d + 'T12:00:00Z').toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '?');
+const quand = (iso) => { if (!iso) return 'jamais'; const d = new Date(iso); return d.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+const jour = (d) => (d ? new Date(d + 'T12:00:00Z').toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '?');
 const ONGLETS = [['portefeuille', 'Portefeuille'], ['surveilles', 'Surveillés'], ['convictions', 'Convictions'], ['radar', 'Radar'], ['conseils', 'Conseils IA'], ['carnet', 'Carnet Jacquard']];
 // Vues internes rattachées à un onglet de la barre (« ajouter » = sous-vue du carnet).
 const PARENT = { ajouter: 'carnet' };
@@ -31,7 +31,7 @@ function courbe(points) {
   const x = (i) => g + (i / (points.length - 1)) * (W - g - 8);
   const y = (v) => 8 + (1 - (v - min) / (max - min)) * (H - b - 8);
   const d = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.valeur).toFixed(1)}`).join(' ');
-  const fmt = (n) => Math.round(n).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'));
+  const fmt = (n) => Math.round(n).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'));
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Valeur du portefeuille dans le temps">
     <line x1="${g}" y1="${y(max)}" x2="${W - 8}" y2="${y(max)}" stroke="var(--border)" stroke-dasharray="3 3"/>
     <line x1="${g}" y1="${y(min)}" x2="${W - 8}" y2="${y(min)}" stroke="var(--border)" stroke-dasharray="3 3"/>
@@ -49,7 +49,7 @@ function barres(lignes) {
   return `<div class="card">${lignes.map((l) => `<div style="display:flex;align-items:center;gap:8px;margin:4px 0">
     <span style="width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${l.titre}">${l.titre}</span>
     <span style="flex:1;height:8px;border-radius:4px;background:var(--surface-2);overflow:hidden"><i style="display:block;height:100%;width:${Math.min(100, l.pct || 0)}%;background:var(--accent)"></i></span>
-    <span class="muted" style="width:56px;text-align:right">${(l.pct ?? 0).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { maximumFractionDigits: 1 })} %</span></div>`).join('')}</div>`;
+    <span class="muted" style="width:56px;text-align:right">${(l.pct ?? 0).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { maximumFractionDigits: 1 })} %</span></div>`).join('')}</div>`;
 }
 
 export async function renderBourse(v, { api, esc, toast, md, confirmer = async t => confirm(t) }) {
@@ -243,7 +243,7 @@ export async function renderBourse(v, { api, esc, toast, md, confirmer = async t
   // ---------- Radar ----------
   function radar() {
     const r = D.radar;
-    const ligne = (x, date) => `<div><span class="muted" style="width:96px">${esc(jour(x.date))}</span><span class="grow"><b>${esc(x.titre)}</b> <span class="muted">${esc(x.symbole || '')} · ${esc(x.place || '')}${x.detail?.prix ? ` · ${esc(x.detail.prix)} $` : ''}${x.detail?.montant_usd ? ` · levée ${Math.round(x.detail.montant_usd / 1e6).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'))} M$` : ''}${x.detail?.site ? ` · <a href="${esc(x.detail.site)}" target="_blank" rel="noopener">site</a>` : ''}</span></span></div>`;
+    const ligne = (x, date) => `<div><span class="muted" style="width:96px">${esc(jour(x.date))}</span><span class="grow"><b>${esc(x.titre)}</b> <span class="muted">${esc(x.symbole || '')} · ${esc(x.place || '')}${x.detail?.prix ? ` · ${esc(x.detail.prix)} $` : ''}${x.detail?.montant_usd ? ` · levée ${Math.round(x.detail.montant_usd / 1e6).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'))} M$` : ''}${x.detail?.site ? ` · <a href="${esc(x.detail.site)}" target="_blank" rel="noopener">site</a>` : ''}</span></span></div>`;
     const bloc = (titre, liste, vide) => `<div class="sub-label">${titre} (${liste.length})</div>${liste.length ? `<div class="files">${liste.slice(0, 25).map((x) => ligne(x)).join('')}</div>` : `<div class="muted">${vide}</div>`}`;
     const actus = D.actus.actualites || [];
     corps(`<div class="card"><div class="card-s">Mis à jour tout seul (dernière fois : ${esc(quand(r.maj))}). Sources : ${r.sources.map(esc).join(' ; ')}.</div>

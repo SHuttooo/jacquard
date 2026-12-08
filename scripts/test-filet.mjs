@@ -54,8 +54,8 @@ const part = usd => (100 * usd) / 1500;
   const f = creerFilet({ part, baseUsd: 60 }); // 4 % déjà brûlés dans les 15 dernières minutes
   const a = [];
   for (const usd of [50, 90, 100, 150, 200]) { const x = f.appel({ appels: 2, usdTour: usd }); if (x) a.push(`${usd}:${x.type}:${x.raison}`); }
-  check('Consommation anormale : > 10 % de la semaine en 15 min → alerte, puis pause à 15 % s’il continue', a.join() === '90:alerte:conso,200:pause:conso', a.join());
-  check('Message d’alerte à l’agent : clair, avec quoi faire (ralentir, modèle moins cher, s’arrêter, prévenir l’utilisateur)', /ralentis/.test(creerFilet({ part }).appel({ appels: 1, usdTour: 160 })?.texte || ''));
+  check('Consommation anormale : > 10 % de la semaine en 15 min → simple alerte, JAMAIS de pause (08/12 : plus de filet en argent ni en tokens)', a.join() === '90:alerte:conso', a.join());
+  check('Message d’alerte à l’agent : clair, avec quoi faire (boucle ? s’arrêter, prévenir l’utilisateur ; jamais changer de modèle, 07/12)', (t => /boucle/.test(t) && /Ne change pas de modèle/.test(t) && !/moins cher/.test(t))(creerFilet({ part }).appel({ appels: 1, usdTour: 160 })?.texte || ''));
 }
 {
   const f = creerFilet({ part, seuils: { conso_pct: 2 } });
@@ -123,7 +123,7 @@ const db = openDb(join(process.env.JACQUARD_TEST_DIR, 'f.db'));
   const t2 = db.getThread(th.id);
   check('Boucle : l’agent est d’abord prévenu (message injecté)', /FILET/.test(injections[0] || '') && /boucle/.test(injections[0] || ''), injections[0]);
   check('Boucle qui continue : arrêt propre demandé (fiche de passation)', injections.some(t => /ARRÊT PROPRE/.test(t)), injections.join(' | '));
-  check('Fil mis en pause, travail conservé (fiche rangée), carte claire pour l’utilisateur', r.bloque === 'pause' && t2.etat === 'pause_filet' && db.raw.prepare('SELECT COUNT(*) n FROM passations WHERE thread_id = ?').get(th.id).n === 1 && db.listMessages(th.id).some(m => m.role === 'evenement' && /mis en pause par le filet/.test(m.content)), JSON.stringify({ bloque: r.bloque, etat: t2.etat, pass: db.raw.prepare('SELECT COUNT(*) n FROM passations WHERE thread_id = ?').get(th.id).n, ev: db.listMessages(th.id).filter(m => m.role === 'evenement').map(m => m.content) }));
+  check('Fil mis en pause, travail conservé (fiche rangée), carte claire pour l’utilisateur', r.bloque === 'pause' && t2.etat === 'pause_filet' && db.raw.prepare('SELECT COUNT(*) n FROM passations WHERE thread_id = ?').get(th.id).n === 1 && db.listMessages(th.id).some(m => m.role === 'evenement' && /Pause de 10 min/.test(m.content) && /reprise automatique/.test(m.content) && !/[€$]/.test(m.content)),JSON.stringify({ bloque: r.bloque, etat: t2.etat, pass: db.raw.prepare('SELECT COUNT(*) n FROM passations WHERE thread_id = ?').get(th.id).n, ev: db.listMessages(th.id).filter(m => m.role === 'evenement').map(m => m.content) }));
   scenario = 'normal';
   await runner.runTurn({ thread: db.getThread(th.id), sel: 'faux:modele', author: 'proprio', text: 'reprends' });
   check('Reprendre (ou écrire) : le fil repart normalement', !db.getThread(th.id).etat && db.listMessages(th.id).filter(m => m.role === 'assistant').length === 5);

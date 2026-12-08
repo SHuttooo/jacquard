@@ -6,13 +6,13 @@
 #   sh scripts/publier-appli.sh [--monter patch|minor|major | --version X.Y.Z] [--plateformes win,linux] [--essai]
 #
 # À lancer depuis un worktree (next ou chantier), sur l'hôte du NAS. Réglages :
-#   INSTALLEURS   dossier des installeurs (défaut /volume1/@home/utilisateur/Projets/jacquard/installeurs)
+#   INSTALLEURS   dossier des installeurs (défaut Projets/jacquard/installeurs, sinon l'ancien Projets/jacquard/installeurs)
 #   CACHES        caches de construction, HORS du projet (défaut <jacquard>/etat/cache-appli : electron, electron-builder, npm)
 #   LOURD_MEMOIRE plafond mémoire du conteneur (défaut ici 4g : wine + electron-builder)
 # Le changement de version de package.json reste à commiter par l'appelant.
 set -eu
 ICI=$(cd "$(dirname "$0")/.." && pwd)
-INSTALLEURS=${INSTALLEURS:-/volume1/@home/utilisateur/Projets/jacquard/installeurs}
+INSTALLEURS=${INSTALLEURS:-$( [ -d /volume1/@home/utilisateur/Projets/jacquard/installeurs ] && echo /volume1/@home/utilisateur/Projets/jacquard/installeurs || echo /volume1/@home/utilisateur/Projets/jacquard/installeurs )}
 CACHES=${CACHES:-${DOSSIER_JACQUARD:-/volume1/docker/apps/jacquard}/etat/cache-appli}
 IMAGE=${IMAGE_BUILDER:-electronuserland/builder:wine}
 mkdir -p "$INSTALLEURS" "$CACHES/electron" "$CACHES/electron-builder" "$CACHES/npm"

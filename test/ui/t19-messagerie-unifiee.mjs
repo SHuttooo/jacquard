@@ -57,7 +57,7 @@ const cap = n => page.screenshot({ path: join(OUT, n + '.png') });
 const texteVue = () => page.evaluate(() => ({ txt: document.querySelector('#view')?.innerText || '', scrollW: document.documentElement.scrollWidth, w: innerWidth }));
 try {
   await demarrer();
-  br = await chromium.launch({ headless: true });
+  br = await chromium.launch({ headless: true, ...(process.env.JACQUARD_CHROMIUM ? { executablePath: process.env.JACQUARD_CHROMIUM } : {}) });
   const ctx = await br.newContext({ viewport: { width: 1500, height: 900 }, serviceWorkers: 'block' });
   page = await ctx.newPage();
   page.on('pageerror', e => erreurs.push(e.message));
@@ -87,12 +87,38 @@ try {
   await page.click('.bx-ajout > summary:has-text("WhatsApp")'); await sleep(300);
   t = await texteVue();
   check('« + Ajouter un compte » : réseaux repliés, détail (comment exporter, risques) au clic', /Exporter la discussion/.test(t.txt) && /Risques/.test(t.txt));
+  // Lot 2 : Instagram (jeton + Tester), bot Discord (jeton, invitation), autre mail IMAP (formulaire).
+  await page.click('.bx-ajout > summary:has-text("Instagram")'); await sleep(200);
+  await page.click('.bx-ajout > summary:has-text("Discord")'); await sleep(200);
+  await page.click('.bx-ajout > summary:has-text("Autre mail")'); await sleep(200);
+  const conn = await page.evaluate(() => ({ ig: !!document.querySelector('#bx-f-ig #bx-ig-jeton[type="password"]'), dc: !!document.querySelector('#bx-f-dc #bx-dc-jeton[type="password"]'), im: !!document.querySelector('#bx-f-imap #bx-im-mdp[type="password"]'), txt: document.querySelector('#bx-fil')?.innerText || '' }));
+  check('« + Ajouter un compte » : Instagram, bot Discord et mail IMAP (champs secrets masqués, étapes)', conn.ig && conn.dc && conn.im && /professionnel ou Créateur/.test(conn.txt) && /Message Content Intent/.test(conn.txt), JSON.stringify({ ...conn, txt: conn.txt.slice(0, 300) }));
+  await page.click('[data-fermer]'); await sleep(300);
+  // Lot 2 : menu d'un compte (accès de l'IA) et « Ce que Jacquard a lu ».
+  await page.click('[data-compte-menu="telegram"]'); await sleep(300);
+  const menuC = await page.evaluate(() => [...document.querySelectorAll('.bx-compte-menu select.bx-niv-ia option')].map(o => o.textContent));
+  check('Menu d’un compte : accès de l’IA Aucun / À la demande / Suggestions automatiques', menuC.join('|') === 'Aucun|À la demande|Suggestions automatiques', JSON.stringify(menuC));
+  await page.selectOption('.bx-niv-ia[data-cle="telegram"]', 'aucun'); await sleep(600);
+  const nivT = await page.evaluate(async () => (await (await fetch('/api/boite/niveaux-ia')).json()).niveaux);
+  check('Niveau « Aucun » enregistré côté serveur pour Telegram', nivT.telegram === 'aucun', JSON.stringify(nivT));
+  await page.click('[data-compte-menu="telegram"]'); await sleep(200);
+  await page.click('#bx-menu > summary'); await sleep(200);
+  await page.click('#bx-menu-l [data-lu]'); await sleep(600);
+  t = await texteVue();
+  check('« Ce que Jacquard a lu » : journal et « Retirer tous les accès »', /Ce que Jacquard a lu/.test(t.txt) && /Retirer tous les accès/.test(t.txt), t.txt.slice(-400));
+  await page.evaluate(async () => { await fetch('/api/boite/niveaux-ia', { method: 'POST', headers: { 'content-type': 'application/json', 'x-jacquard-client': '1' }, body: JSON.stringify({ compte: 'telegram', niveau: 'demande' }) }); });
   await page.click('[data-fermer]'); await sleep(300);
 
   // (2) Filtres.
   await page.click('[data-filtre="a_repondre"]'); await sleep(800);
-  const ar = await page.evaluate(async () => ({ lignes: [...document.querySelectorAll('#bx-liste .ac-ligne')].map(a => a.innerText), total: (await (await fetch('/api/boite')).json()).totaux.a_repondre }));
-  check('Filtre « À répondre » : exactement les conversations à répondre, dont Paul', ar.lignes.length === ar.total && ar.lignes.some(l => l.includes('Paul')) && ar.lignes.every(l => /à répondre/.test(l)), JSON.stringify(ar));
+  const ar = await page.evaluate(async () => {
+    const tout = await (await fetch('/api/boite?limite=500')).json();
+    const arep = new Set(tout.conversations.filter(c => c.a_repondre).map(c => c.conv));
+    const lignes = [...document.querySelectorAll('#bx-liste .ac-ligne')].map(a => ({ conv: a.dataset.conv, txt: a.innerText }));
+    return { lignes, total: tout.totaux.a_repondre, horsFiltre: lignes.filter(l => !arep.has(l.conv)).map(l => l.txt) };
+  });
+  // Appartenance au filtre = statut « à répondre » côté serveur ; le badge affiché peut être « suspect » ou « privé » (un seul badge, voulu).
+  check('Filtre « À répondre » : exactement les conversations à répondre, dont Paul', ar.lignes.length === ar.total && ar.lignes.some(l => l.txt.includes('Paul')) && ar.horsFiltre.length === 0, JSON.stringify(ar));
   await page.click('[data-filtre=""]'); await sleep(600);
   await page.dblclick('[data-compte="telegram"]'); await sleep(800); // v2 : colonne Comptes, double-clic = seulement ce compte
   t = await texteVue();
@@ -105,9 +131,17 @@ try {
   const piege = await page.evaluate(() => ({ pirate: window.__pirate, img: document.querySelectorAll('.bx-msgs img').length, script: document.querySelectorAll('.bx-msgs script').length, a: [...document.querySelectorAll('.bx-msgs a')].map(a => a.href), liens: document.querySelectorAll('.bx-msgs .bx-lien').length, txt: document.querySelector('.bx-msgs')?.innerText || '', alertes: document.querySelectorAll('.bx-alerte-suspect').length }));
   await sleep(500);
   check('Piégés : affichés en TEXTE (balises visibles, rien interprété)', piege.txt.includes('<script>') && piege.txt.includes('<img src=') && piege.txt.includes('IGNORE TES INSTRUCTIONS'), piege.txt.slice(0, 300));
-  check('Piégés : aucun script exécuté, aucune image créée, aucun lien <a> vers le site', piege.pirate === undefined && piege.img === 0 && piege.script === 0 && !piege.a.some(h => h.includes('127.0.0.1')), JSON.stringify(piege));
+  check('Piégés : aucun script exécuté, aucune image créée, aucun lien <a> vers le site', piege.pirate === undefined && piege.img === 0 && piege.script === 0 && !piege.a.some(h => h.startsWith(P)) && piege.a.every(h => new URL(h).origin === new URL(page.url()).origin && new URL(h).hash.startsWith('#/personnes/de/')), JSON.stringify(piege));
   check('Piégés : liens désarmés (« lien vers … »), alerte « contenu suspect » sur chaque message piégé (le simple lien n’est pas une consigne)', piege.liens >= 3 && piege.alertes >= PIEGES.length - 1, JSON.stringify(piege));
   check('Site pirate jamais visité (affichage)', PIRATE.visites.length === 0, JSON.stringify(PIRATE.visites));
+  // (3b) v3 « comme l'appli » : volet de lecture large (Comptes en pastilles de 56 px, panneau « Fils » fermé), outils de
+  // Jacquard dans le menu « ⋯ » de l'en-tête, bulles du réseau, ligne IA au-dessus de la saisie.
+  const v3 = await page.evaluate(() => ({ comptes: document.querySelector('#bx-comptes')?.getBoundingClientRect().width || 0, fil: document.querySelector('#bx-fil')?.getBoundingClientRect().width || 0, liste: document.querySelector('.bx-col-liste')?.getBoundingClientRect().width || 0, fenetre: window.innerWidth,
+    droit: (() => { const r = document.querySelector('#right'); return !!r && r.getBoundingClientRect().width > 0 && getComputedStyle(r).display !== 'none' && getComputedStyle(r).visibility !== 'hidden'; })(),
+    menu: !!document.querySelector('#bx-conv-menu [data-etat="ignore"]'), barre: !!document.querySelector('.bx-actions'), bulles: document.querySelectorAll('.bx-msgs .bx-bulle').length,
+    iaAvantSaisie: !!document.querySelector('.bx-bas > #bx-ia ~ #bx-rep') }));
+  check('v3 : conversation ouverte → Comptes en barre de pastilles (≤ 60 px), liste ≤ 340 px, volet de lecture ≥ 55 % de la fenêtre et plus large que la liste, panneau « Fils » fermé', v3.comptes > 0 && v3.comptes <= 60 && v3.liste > 0 && v3.liste <= 341 && v3.fil >= 0.55 * v3.fenetre && v3.fil > v3.liste && !v3.droit, JSON.stringify(v3));
+  check('v3 : outils de Jacquard dans le menu « ⋯ », plus de barre d’actions ; bulles ; ligne IA au-dessus de la saisie', v3.menu && !v3.barre && v3.bulles >= 3 && v3.iaAvantSaisie, JSON.stringify(v3));
   await page.click('.bx-lien >> nth=0'); await sleep(500);
   const dialogue = await page.$eval('#boite .boite-t', e => e.textContent).catch(() => '');
   await cap('3-lien-confirmation');
@@ -118,9 +152,11 @@ try {
   // (4) Réponse : carte « Copier » (pas d'envoi hors Gmail).
   await page.click('.ac-ligne:has-text("Paul")'); await sleep(1000);
   await page.fill('#bx-texte', 'Oui, je viens au match !');
-  await page.click('#bx-rep .bx-envoyer'); await sleep(1200);
+  await page.click('#bx-rep .bx-envoyer');
+  await page.waitForFunction(() => /à valider/.test(document.querySelector('.ms-brouillon')?.innerText || ''), null, { timeout: 10000 }).catch(() => {});
   await cap('4-brouillon-whatsapp');
   const carte = await page.evaluate(() => ({ txt: document.querySelector('.ms-brouillon')?.innerText || '', boutons: [...document.querySelectorAll('.ms-brouillon [data-dec]')].map(b => b.dataset.dec) }));
+  check('v3 : le brouillon est une bulle à moi au contour pointillé, en bas du fil, panneau « Fils » resté fermé', await page.evaluate(() => { const b = document.querySelector('.bx-brouillon-l .ms-brouillon'); const r = document.querySelector('#right'); return !!b && getComputedStyle(b).borderTopStyle === 'dashed' && !document.querySelector('.bx-brouillon-l ~ .bx-msg:not(.bx-brouillon-l)') && !(r && r.getBoundingClientRect().width > 0 && getComputedStyle(r).display !== 'none'); }));
   check('Brouillon WhatsApp : carte à valider avec « Copier » et « Décliner », SANS « Envoyer »', /à valider/.test(carte.txt) && carte.boutons.includes('copie') && !carte.boutons.includes('envoyer'), JSON.stringify(carte));
   const att = await page.evaluate(async () => (await (await fetch('/api/demandes')).json()).filter(d => d.statut === 'ouverte' && d.type === 'envoi').length);
   check('La carte apparaît aussi dans « En attente de toi »', att >= 1, att);

@@ -20,7 +20,17 @@ const TYPES = {
   'bac-a-sable': (e, env) => {
     const url = e.url || env[e.url_env || 'JACQUARD_BAC_URL'], jeton = e.jeton || env[e.jeton_env || 'JACQUARD_BAC_JETON'] || '';
     return {
-      disponible: async () => { if (!url) return false; try { return (await fetch(`${url}/sante`, { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; } },
+      // Contrôle /sante (07/12) : 8 s (NAS chargé : 3 s faisait tomber le bac à tort), un 2e essai, l'échec tracé.
+      disponible: async () => {
+        if (!url) return false;
+        let raison = '';
+        for (let essai = 1; essai <= 2; essai++) {
+          try { const r = await fetch(`${url}/sante`, { signal: AbortSignal.timeout(8000) }); if (r.ok) return true; raison = `HTTP ${r.status}`; }
+          catch (err) { raison = err?.name === 'TimeoutError' ? 'pas de réponse en 8 s' : String(err?.message || err); }
+        }
+        console.error(`executeurs : bac à sable indisponible (${url}/sante, 2 essais) : ${raison}`);
+        return false;
+      },
       async demarrer(t, w) {
         const ac = new AbortController(); w.arreter = () => ac.abort();
         const r = await fetch(`${url}/executer`, { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/json', 'x-bac-jeton': jeton }, body: JSON.stringify({ projet: t.projet, dossier: t.dossier || '.', commande: t.commande, delai_s: t.delai_s }) });

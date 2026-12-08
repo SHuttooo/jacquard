@@ -189,10 +189,11 @@ try {
   check('Import refusé : licence GPL', /licence GPL|licence inconnue/.test(raison('code-review-gpl')), imp);
   check('Import refusé : scripts (texte seulement)', /scripts/.test(raison('code-review-scripts')), imp);
   check('Import refusé : contrôles de sécurité (commande dangereuse)', /dangereuse/.test(raison('code-review-danger')), imp);
-  check('Import accepté : skill réécrit en français, ajouté « importé · à l’essai » avec sa source', r.importes[0] === 'relecture-externe' && /origine: importe/.test(readFileSync(join(dir, 'competences', 'skills', 'relecture-externe', 'SKILL.md'), 'utf8')) && /source: https:\/\/github\.com\/collection\/skills/.test(readFileSync(join(dir, 'competences', 'skills', 'relecture-externe', 'SKILL.md'), 'utf8')), { r, imp });
+  check('Import accepté : méthode réécrite en français, enregistrée DÉSACTIVÉE (« à relire ») avec sa source', r.importes[0] === 'relecture-externe' && /origine: importe/.test(readFileSync(join(dir, 'competences', 'skills', 'relecture-externe', 'SKILL.md'), 'utf8')) && /source: https:\/\/github\.com\/collection\/skills/.test(readFileSync(join(dir, 'competences', 'skills', 'relecture-externe', 'SKILL.md'), 'utf8')), { r, imp });
   const kImp = catalogue.chercher({}).skills.find(k => k.nom === 'relecture-externe');
-  check('Bibliothèque : origine « importé », à l’essai, note de départ prudente (50 %)', kImp?.origine === 'importe' && kImp.essai && kImp.note === 0.5 && kImp.licence === 'MIT', kImp);
-  check('Ligne dans le fil du besoin : « Nouveau skill importé à l’essai »', /importé à l'essai : « relecture-externe »/.test(db.raw.prepare(`SELECT content FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1`).get(fil.id).content));
+  check('Bibliothèque (L’utilisateur) : origine « importé », désactivée, à relire, note de départ prudente (50 %)', kImp?.origine === 'importe' && kImp.actif === false && kImp.statut === 'a_relire' && kImp.note === 0.5 && kImp.licence === 'MIT', kImp);
+  check('Agents : la méthode importée n’est ni listée ni cherchable avant validation', !catalogue.chercher({ agent: true }).skills.some(k => k.nom === 'relecture-externe') && !competences.lister(null).some(k => k.nom === 'relecture-externe'));
+  check('Ligne dans le fil du besoin : « méthode importée, désactivée en attendant ta relecture »', /importée, désactivée en attendant ta relecture : « relecture-externe »/.test(db.raw.prepare(`SELECT content FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1`).get(fil.id).content));
   check('Aucun mot de la demande ni donnée personnelle dans les adresses appelées', appels.length && !appels.some(a => /revue|review|jean|dupont|1234|code/i.test(decodeURIComponent(a).replace(/\/(skills\/code-review[\w-]*|repos\/collection)/g, ''))), appels);
   // Plafond par jour.
   veilleR.imports_par_jour = 1;

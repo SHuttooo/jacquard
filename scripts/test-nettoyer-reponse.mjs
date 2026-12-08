@@ -42,5 +42,10 @@ check('activité : executer_sur_pc en mots simples', decrire('mcp__jacquard__exe
 check('activité : pc_lire en mots simples', /^Lit y\.zip sur ton PC/.test(decrire('mcp__jacquard__pc_lire', { chemin: 'C:\\x\\y.zip' })));
 check('activité : outil inconnu sans préfixe mcp__', !/mcp__/.test(decrire('mcp__claude_ai_Gmail__search_threads', {})) && /search threads/.test(decrire('mcp__claude_ai_Gmail__search_threads', {})));
 
+// Phrases d'étape en anglais (07/12, Q252/Q253).
+check('étape anglaise retirée si la réponse est en français', N("There's compiler.sh ·Tools/. I'll read it with pc_lire (no command).\n\nLa compilation attend ta validation dans Q252.") === 'La compilation attend ta validation dans Q252.');
+check('réponse entièrement anglaise gardée', N('Here is the answer. It is fine and I will keep it.') === 'Here is the answer. It is fine and I will keep it.');
+check('code et listes jamais retirés', /the error is in the file/.test(N("Le build passe.\n\n```\nthe error is in the file and it was\n```")) && /run the tests/.test(N('Le build passe et la suite est prête.\n\n- run the tests and fix it')));
+
 console.log(`\n${ok} OK, ${ko} échec(s)`);
 process.exit(ko ? 1 : 0);

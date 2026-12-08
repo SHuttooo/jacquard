@@ -61,7 +61,7 @@ export default {
         let s; try { s = JSON.parse(l); } catch { continue; }
         const base = { id: `${id}:${s.step_index}`, horodatage: iso(s.created_at), parent_id: null, pieces_jointes: (s.media || []).map(x => String(x.uri || '').split('/').pop()).filter(Boolean) };
         // Demandes déposées par un pont automatique (argon-pont, Jacquard) : pas écrites par l’utilisateur.
-        if (s.type === 'USER_INPUT') { const t = demandeUtilisateur(s.content); messages.push({ ...base, role: 'user', auteur: s.source !== 'USER_EXPLICIT' ? 'systeme' : /argon-pont[\\/]demandes|^Tu es un agent de Jacquard/i.test(t) ? 'jacquard' : 'proprio', modele: null, texte: t }); }
+        if (s.type === 'USER_INPUT') { const t = demandeUtilisateur(s.content); messages.push({ ...base, role: 'user', auteur: s.source !== 'USER_EXPLICIT' ? 'systeme' : /argon-pont[\\/]demandes|^Tu es un agent de (?:Jacquard|Jacquard)/i.test(t) ? 'jacquard' : 'proprio', modele: null, texte: t }); }
         else if (s.type === 'PLANNER_RESPONSE') {
           if (s.content) messages.push({ ...base, role: 'assistant', auteur: 'antigravity', modele: s.model || null, texte: s.content });
           (s.tool_calls || []).forEach((t, i) => {

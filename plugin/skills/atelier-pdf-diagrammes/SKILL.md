@@ -29,5 +29,5 @@ Ces outils ne sont pas listés : `chercher_outil({ noms: ['diagramme'] })` puis 
 Exemple Mermaid :
 
     flowchart LR
-      PC[PC Windows] -->|SSH| NAS[(NAS UGREEN)]
+      PC[PC Windows] -->|SSH| NAS[(NAS)]
       NAS --> J[Jacquard] --> A[Atelier]

@@ -6,8 +6,9 @@ import { execFile } from 'node:child_process';
 // « this._cache » ne servait donc jamais. Et plus d'appel synchrone : il bloquait tout le serveur (Réglages, autres fils).
 const cacheEtat = new Map();
 const execAsync = (b, args, timeout) => new Promise(res => execFile(b, args, { encoding: 'utf8', timeout, windowsHide: true, env: envSansCles() }, (err, out, errOut) => res({ err, out: `${out || ''}${errOut || ''}` })));
-import { readdirSync, statSync, existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, statSync, existsSync, readFileSync, mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { planIsolement } from '../bac-isole.mjs';
 import { homedir, tmpdir } from 'node:os';
 import { lireModeleCodex } from '../modele-trace.mjs';
 import { renvoiVersAutreMoteur, ErreurOutilAbsent } from '../capacites-moteurs.mjs';
@@ -26,6 +27,56 @@ export function dossierCodex(cwd) {
   try { if (cwd && statSync(cwd).isDirectory()) return { dir: cwd, temporaire: false }; } catch {}
   return { dir: mkdtempSync(join(tmpdir(), 'jacquard-codex-')), temporaire: true };
 }
+/**
+ * Bac de Codex (07/12, fix/codex-isolement). Le bac natif de Codex (lecture seule comme workspace-write) laisse TOUT
+ * lire : essai sur le NAS, ~/.ssh, ~/.claude/.credentials.json, Suivi/_prive, /app/data/jacquard.db, /run/secrets… Sous
+ * Linux, Codex tourne donc lui-même dans un bac bubblewrap (server/bac-isole.mjs) qui ne voit que :
+ *   - le système en lecture (sans /etc/ssh ni clés TLS) et le paquet de Codex ;
+ *   - les dossiers du fil : écriture seulement si Codex a le droit d'écrire (workspace-write), sinon lecture ;
+ *   - un TMPDIR à lui ;
+ *   - son propre dossier ~/.codex (compte, sessions pour la reprise), monté APRÈS les masques : le reste de HOME est vide.
+ * Le réseau reste ouvert pour joindre OpenAI ; les commandes de Codex restent sans réseau (son bac, network_access=false).
+ * Ses serveurs MCP (outils de Jacquard) ne sont PAS lancés dans ce bac : ils lisent la base et les réglages de Jacquard, qui
+ * n'y sont pas. Rend { bin: 'bwrap', args, plan } ; exporté pour le banc canari (scripts/test-codex-isolement.mjs).
+ */
+export function bacCodex({ bin, args = [], cwd, ecriture = [], lecture = [], ecrire = false, tmp, codexHome = process.env.CODEX_HOME || join(homedir(), '.codex'), racine = '/', env = process.env }) {
+  const paquet = (() => { try { const r = realpathSync(bin).split('\\').join('/'); return /\/node_modules\//.test(r) ? r.replace(/(\/node_modules\/(@[^/]+\/)?[^/]+)\/.*$/, '$1') : dirname(r); } catch { return null; } })();
+  const dossiers = [cwd, ...ecriture].filter(Boolean);
+  const plan = planIsolement({ racine, ecriture: ecrire ? dossiers : [], lecture: [...(ecrire ? [] : dossiers), ...lecture, ...(paquet ? [paquet] : [])], tmp });
+  const a = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session'];
+  for (const p of plan.allowWrite) if (existsSync(p)) a.push('--bind', p, p);
+  const daemon = dossierDaemonCodex();
+  for (const p of plan.denyRead) { if (!existsSync(p) || p === daemon) continue; try { if (statSync(p).isDirectory()) a.push('--tmpfs', p); else a.push('--ro-bind', '/dev/null', p); } catch {} }
+  // Dossier de rendez-vous des sockets de Codex (07/12, fix/codex-socket) : Codex exige /tmp/codex-daemon-<uid> à lui,
+  // en 0700, sinon son bac interne refuse de démarrer (« app-server socket directory must be a user-owned directory with
+  // mode 0700 ») et il ne lance aucun shell. Le masque ordinaire (tmpfs 0755) ne convient pas : un tmpfs vide en 0700, à
+  // l'utilisateur du bac, le remplace. Le dossier de l'hôte (sockets des autres Codex) reste caché.
+  if (daemon) a.push('--perms', '0700', '--tmpfs', daemon);
+  if (codexHome && existsSync(codexHome)) a.push('--bind', codexHome, codexHome);
+  // Environnement vidé : seules des variables sans secret passent (les commandes de Codex héritent de son environnement).
+  a.push('--clearenv');
+  for (const [k, v] of Object.entries(env || {})) if (ENV_BAC_CODEX.test(k) && v != null) a.push('--setenv', k, String(v));
+  if (tmp) a.push('--setenv', 'TMPDIR', tmp);
+  a.push('--chdir', cwd, '--', bin, ...args);
+  return { bin: 'bwrap', args: a, plan };
+}
+/**
+ * /tmp/codex-daemon-<uid> (codex-rs/uds/src/daemon_directory.rs : chemin fixe, sans HOME, TMPDIR ni CODEX_HOME). Créé
+ * en 0700 sur l'hôte s'il manque (ce que fait Codex hors du bac), pour que bwrap puisse y monter le tmpfs : /tmp est en
+ * lecture seule dans le bac. Rend null si impossible (le bac se lance alors comme avant).
+ */
+export function dossierDaemonCodex(uid = typeof process.geteuid === 'function' ? process.geteuid() : null) {
+  if (uid == null) return null;
+  try {
+    const d = join(realpathSync('/tmp'), `codex-daemon-${uid}`);
+    if (!existsSync(d)) mkdirSync(d, { mode: 0o700 });
+    return statSync(d).isDirectory() ? d : null;
+  } catch { return null; }
+}
+/** Variables gardées dans le bac de Codex (aucun jeton, aucune clé). */
+export const ENV_BAC_CODEX = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TZ|TERM|CODEX_HOME|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY)$/;
+/** Isolement de Codex actif ? Linux seulement (bubblewrap) ; fournisseurs.yaml › codex › isolement: false pour revenir. */
+export const codexIsole = (cfg = {}, plateforme = process.platform) => plateforme === 'linux' && cfg.isolement !== false;
 /** Message clair quand le binaire de Codex ne se lance pas (introuvable, ENOENT), sinon le message d'origine. */
 export function erreurCodexClaire(e, bin = 'codex') {
   const m = String(e?.message || e || '');
@@ -123,12 +174,16 @@ export function createCodexCli(cfg) {
       if (!b) throw new Error(`Codex CLI introuvable (commande « ${cfg.commande || 'codex'} » absente du PATH)`);
       // Jamais « -C » sans dossier existant : repli sur un dossier temporaire vide, supprimé à la fin.
       const dossier = dossierCodex(cwd);
-      try { yield* this._chat({ b, prompt, systemPrompt, model, sessionId, cwd: dossier.dir, signal, agent }); }
+      // Bac de Codex (07/12) : sans les serveurs MCP de Jacquard (ils lisent la base, absente du bac) ; un TMPDIR à lui.
+      const isole = codexIsole(cfg);
+      const tmpBac = isole ? mkdtempSync(join(tmpdir(), 'jacquard-codex-bac-')) : null;
+      if (isole && agent.mcpConfig) { agent = { ...agent, mcpConfig: null, ecritureFil: agent.hooksSettings?.sandbox?.filesystem?.allowWrite || [] }; yield { type: 'thinking', text: '(Codex isolé dans son bac : sans les outils de Jacquard, seulement les dossiers du fil)\n' }; }
+      try { yield* this._chat({ b, prompt, systemPrompt, model, sessionId, cwd: dossier.dir, signal, agent, tmpBac }); }
       catch (e) { const m = erreurCodexClaire(e, b); if (m !== e?.message) { const e2 = new Error(m); e2.cause = e; throw e2; } throw e; }
-      finally { if (dossier.temporaire) { try { rmSync(dossier.dir, { recursive: true, force: true }); } catch {} } }
+      finally { for (const d of [dossier.temporaire ? dossier.dir : null, tmpBac]) if (d) { try { rmSync(d, { recursive: true, force: true }); } catch {} } }
     },
 
-    async *_chat({ b, prompt, systemPrompt, model, sessionId, cwd, signal, agent = {} }) {
+    async *_chat({ b, prompt, systemPrompt, model, sessionId, cwd, signal, agent = {}, tmpBac = null }) {
       let args;
       let input = prompt;
       if (sessionId) {
@@ -139,6 +194,10 @@ export function createCodexCli(cfg) {
         // Codex n'a pas d'option de prompt système : on le place en tête du premier message.
         input = `<instructions>\n${systemPrompt}${argsMcpCodex(agent).args.length ? '\n\n' + CONSIGNE_OUTILS_CODEX : ''}\n</instructions>\n\n${prompt}`;
       }
+      // Dans notre bac (fix/codex-socket, 07/12), /tmp est en lecture seule : en workspace-write, le bac interne de Codex
+      // voulait protéger /tmp/.git et échouait (« bwrap: Can't mkdir /tmp/.git: Read-only file system »), sans lancer
+      // aucune commande. /tmp sort donc de ses dossiers d'écriture ; son TMPDIR à lui (tmpBac) y reste.
+      if (tmpBac) args.push('-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
       // Trace du modèle (02/12) : JAMAIS sans modèle explicite. Choix du fil, sinon modele_defaut (fournisseurs.yaml), sinon
       // config du compte, sinon le premier modèle proposé au compte (models_cache.json de Codex). Un modèle que le compte ne
       // propose pas (essai réel : « gpt-5.5 … not supported when using Codex with a ChatGPT account ») est remplacé avant
@@ -157,7 +216,10 @@ export function createCodexCli(cfg) {
         let texteVu = false, outilReussi = false, refusApprobation = false;
         try {
           let enfant = null;
-          for await (const line of runLines(b, argsT, { stdin: input, cwd, signal, sansClesApi: true, onChild: c => { enfant = c; }, ...(mcp.args.length ? { env: mcp.env } : {}) })) {
+          // Bac de Codex : écriture dans les dossiers du fil seulement en workspace-write ; images jointes en lecture.
+          const lance = tmpBac ? bacCodex({ bin: b, args: argsT, cwd, ecriture: (agent.ecritureFil || []).filter(d => d !== tmpBac), lecture: [...new Set(imgs.filter((x, i) => i % 2).map(f => dirname(f)))],
+            ecrire: (agent.sandbox || cfg.bac_a_sable || 'read-only') === 'workspace-write', tmp: tmpBac }) : { bin: b, args: argsT };
+          for await (const line of runLines(lance.bin, lance.args, { stdin: input, cwd, signal, sansClesApi: true, onChild: c => { enfant = c; }, ...(mcp.args.length ? { env: mcp.env } : {}) })) {
             const ev = tryJson(line);
             if (!ev) continue;
             // Modèle annoncé par un événement de la sortie --json (selon la version de Codex) : pris s'il existe.

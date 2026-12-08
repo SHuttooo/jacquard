@@ -18,6 +18,8 @@ const crypto = require('node:crypto');
 let TELECH = null; try { TELECH = require('./telechargements-pc.cjs'); } catch {}
 // pc_lire (01/12) : lecture seule d'un fichier texte ou d'un membre de zip, sans dossier temporaire ni commande.
 let LECT = null; try { LECT = require('./lecture-pc.cjs'); } catch {}
+// 07/12 (Astrolab) : fichiers créés par une commande, dossier existant le plus proche d'un chemin introuvable.
+let FT = null; try { FT = require(path.join(__dirname, '..', 'server', 'fichiers-touches.cjs')); } catch {}
 // Mode jeu (#121) : classement des travaux lourds ou visibles. Absent (appli ancienne) : rien n'est retenu.
 let MJ = null; try { MJ = require('./mode-jeu.cjs'); } catch {}
 const classer = t => MJ ? MJ.classer(t) : { lourd: false, fenetre: false, raison: null };
@@ -198,7 +200,7 @@ function avisGarde({ commande, langage, dossier, root, node }) {
           // Fil principal de l’utilisateur, mode « classique » (le garde d'avant le mode classique retombe sur « demander »).
           JACQUARD_MODE: 'patron', JACQUARD_PERMISSIONS: 'classique', JACQUARD_ALLOW: '',
           // Zones toujours protégées du PC : lues par le garde une fois la proposition noyau N2 acceptée (ignorées avant).
-          ...(ZP && process.platform === 'win32' ? { JACQUARD_INTERDITS: ZP.cheminsReels().join(';') } : {}) } });
+          ...(ZP && process.platform === 'win32' ? { JACQUARD_INTERDITS: (ZP.cheminsSecrets || ZP.cheminsReels)().join(';') } : {}) } });
     } catch (e) { return fin({ decision: 'deny', raison: `garde indisponible (${e.message}) : prudence` }); }
     const t = setTimeout(() => { tuerArbre(p); fin({ decision: 'deny', raison: 'le garde n’a pas répondu à temps : prudence' }); }, 60000);
     p.stdout.on('data', d => { out += d; });
@@ -255,7 +257,11 @@ function creerExecuteur(o) {
   const jeton = () => fs.readFileSync(o.jetonFichier, 'utf8').trim();
   // x-pc-jeu (03/12) : le serveur ne rejoue pas les gestes PC mis en attente pendant un jeu en plein écran.
   const jeu = () => { try { return o.modeJeu?.actif?.() ? '1' : '0'; } catch { return '0'; } };
-  const h = () => ({ 'x-pc-jeton': jeton(), 'x-pc-os': plateforme === 'win32' ? 'windows' : 'ubuntu', 'x-pc-capacites': CAPACITES.join(','), 'x-pc-jeu': jeu(), 'x-jacquard-client': '1', 'content-type': 'application/json' });
+  // Empreinte du garde qui juge les commandes de ce PC (07/12 soir : Documents\Projets\jacquard était resté 560 commits
+  // derrière le NAS, d'où de faux refus). Le NAS la compare à la sienne et prévient l’utilisateur ; relue au plus une fois par minute.
+  let gardeEmp = { t: 0, v: '' };
+  const empreinteGarde = () => { if (Date.now() - gardeEmp.t > 60000) { let v = ''; try { v = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(o.root || '', 'server', 'garde.mjs'))).update(fs.readFileSync(path.join(o.root || '', 'config', 'regles.yaml'))).digest('hex').slice(0, 16); } catch {} gardeEmp = { t: Date.now(), v }; } return gardeEmp.v; };
+  const h = () => ({ 'x-pc-jeton': jeton(), 'x-pc-os': plateforme === 'win32' ? 'windows' : 'ubuntu', 'x-pc-capacites': CAPACITES.join(','), 'x-pc-jeu': jeu(), 'x-pc-garde': empreinteGarde(), 'x-jacquard-client': '1', 'content-type': 'application/json' });
   const envoyer = (id, corps) => f(`${o.origin}/api/pc/travail/${id}`, { method: 'POST', headers: h(), body: JSON.stringify(corps), signal: AbortSignal.timeout(15000) }).then(r => r.json()).catch(() => ({}));
   const noter = l => { try { fs.appendFileSync(o.journal, JSON.stringify({ at: new Date().toISOString(), ...l }) + '\n'); } catch {} };
 
@@ -288,7 +294,7 @@ function creerExecuteur(o) {
     const p = t.params || {};
     const permis = chemin => {
       if (!chemin || typeof chemin !== 'string') return { raison: 'chemin manquant' };
-      const c = P.resolve(chemin);
+      let c = P.resolve(chemin); try { c = fs.realpathSync.native(c); } catch {}  // lien ou jonction vers une zone : jugé sur le vrai chemin
       const z = ZP ? ZP.zoneDe(c) : null; if (z) return { raison: `zone toujours protégée : ${z}` };
       let estDossier = false; try { estDossier = fs.statSync(c).isDirectory(); } catch {}
       const ch = choisirDossier({ acces: t.acces, dossier: estDossier ? c : P.dirname(c) }, { racine: o.racine, plateforme });
@@ -330,6 +336,7 @@ function creerExecuteur(o) {
         const v = permis(p.chemin); if (v.raison) return fin({ erreur: v.raison }, 1);
         if (v.estDossier) return fin({ erreur: 'c’est un dossier : donne un fichier' }, 1);
         const r = LECT.lireFichier({ ...p, chemin: v.chemin });
+        if (r.erreur && FT && !fs.existsSync(v.chemin)) { try { const n = FT.parentExistant(v.chemin, { P, permis: d => !permis(d).raison }); if (n) r.erreur = `${r.erreur}. ${n}`; } catch {} }
         // Journal du PC : quoi et combien, jamais le contenu lu.
         noter({ id: t.id, etape: 'pc_lire', chemin: v.chemin, membre: r.membre || null, chercher: p.chercher ? String(p.chercher).slice(0, 200) : null, lignes: r.resultats?.length ?? 0, erreur: r.erreur || null });
         return fin(r, r.erreur ? 1 : 0);
@@ -509,7 +516,7 @@ function creerExecuteur(o) {
     const choix = choisirDossier(t, { racine: o.racine, plateforme });
     const dossier = choix.dossier || null;
     // Une commande qui cite une zone de secrets (clés, identifiants Windows, navigateurs, coffre) est refusée ici, avant le garde.
-    const zone = ZP ? ZP.zoneCitee(t.commande) : null;
+    const zone = ZP ? (ZP.zoneCitee(t.commande) || (ZP.claudeRelatif && ZP.claudeRelatif(t.commande, dossier) ? `${ZP.claudeRelatif(t.commande, dossier)} (.claude cité de façon relative : donne le chemin absolu du dépôt)` : null)) : null;
     const refusAcces = !dossier ? choix.raison : zone ? `zone toujours protégée : ${zone}` : null;
     if (t.mode === 'analyse') {
       const avis = !langage ? { decision: 'deny', raison: `langage inconnu : ${t.langage}` }
@@ -548,7 +555,9 @@ function creerExecuteur(o) {
       const r = await envoiPartiel; envoiPartiel = null;
       if (r?.arreter) ctrl.abort();
     }, 1500) : null;
+    const depuis = Date.now();
     const r = await executer({ langage, commande: t.commande, dossier, signal: ctrl.signal, plateforme, surSortie: s => { cumul = s; } });
+    if (FT && dossier) { try { const tx = FT.texteFichiersTouches(FT.fichiersTouches(dossier, { depuis })); if (tx) r.sortie = `${r.sortie}\n\n${tx}`; } catch {} }
     if (partiel) clearInterval(partiel);
     enCours.delete(t.id); etat.en_cours = enCours.size;
     noter({ id: t.id, etape: 'fin', origine: t.origine || 'agent', langage, commande: t.commande, dossier, garde: avis.decision, force, code: r.code, duree_ms: r.duree_ms, arrete: r.arrete, sortie: r.sortie.slice(0, 2000) });

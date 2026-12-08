@@ -33,5 +33,8 @@ contextBridge.exposeInMainWorld('jacquardDesktop', {
     ipcRenderer.on('jacquard:maj-appli', handler);
     return () => ipcRenderer.removeListener('jacquard:maj-appli', handler);
   },
+  // Barre de titre de Jacquard (07/12) : la fenêtre est sans barre Windows ; la page dessine la sienne et donne ici les
+  // couleurs du thème pour les boutons réduire / agrandir / fermer du système.
+  barreTitre: c => ipcRenderer.send('jacquard:barre-titre', { couleur: String(c?.couleur || ''), symboles: String(c?.symboles || '') }),
   version: process.versions.electron,
 });

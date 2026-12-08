@@ -5,6 +5,8 @@
 // - niveau : lecture | edition | execution, au plus le niveau effectif du parent.
 // - outils : outils de Jacquard donnés au fil, sous-ensemble de ceux du parent (sa liste réelle, après ses propres réductions).
 import { NIVEAUX } from './heritage.mjs';
+import { lstatSync, realpathSync, existsSync } from 'node:fs';
+import { resolve, relative, isAbsolute, dirname, sep, basename } from 'node:path';
 
 const rang = n => NIVEAUX.indexOf(n);
 const nettoyer = l => [...new Set([].concat(l || []).flatMap(x => String(x).split(/[,\s]+/)).map(x => x.replace(/^mcp__jacquard__/, '').trim()).filter(Boolean))];
@@ -34,6 +36,58 @@ export function verifierDroits(demande, parent = {}) {
     }
   }
   return { ok: true, niveau, outils };
+}
+
+// Cherche une demande de production dans le brief, sans utiliser le contexte ni les consignes génériques du rôle.
+export function demandeEcritureLivrable(brief) {
+  const action = /(?<![\p{L}\p{N}_])(?:[ée]cri(?:re|s|vez)|r[ée]dig(?:er|e|ez)|produi(?:re|s|sez)|cr[ée](?:er|e|ez)|enregistr(?:er|e|ez))\s+[^.!?\n]{0,160}(?:\bfichiers?\b|\blivrables?\b|[\w/-]+\.(?:md|txt|docx|pdf|pptx|xlsx|csv|json|ya?ml|html|py|mjs)\b)/iu;
+  return [brief.but, brief.consigne, brief.fini_quand].some(texte =>
+    String(texte || '').split(/(?<=[.!?;])\s+|\n/).some(phrase =>
+      action.test(phrase) && !/\b(?:ne pas|sans|n['’])\s*[^.!?\n]{0,45}(?:[ée]cri|r[ée]dig|produi|cr[ée]|enregistr)/i.test(phrase)));
+}
+
+// Livrable d'un fil en Lecture (point 8 Astrolab, accord écrit de l’utilisateur du 07/12 : « J'autorise un fil en Lecture à écrire le
+// seul fichier livrable nommé dans son brief, et rien d'autre (droits.mjs et runner.mjs). ») : le brief doit nommer UN seul
+// fichier ; zéro ou plusieurs → rien ne change (refus d'avant). Le fil reçoit Write sur ce chemin exact (runner.mjs), sans
+// Edit ni Bash ; JACQUARD_DIRS ne contient que ce fichier, que le garde juge comme avant (liens résolus).
+const EXT_LIVRABLE = 'md|txt|docx|pdf|pptx|xlsx|csv|json|ya?ml|html';
+export function livrableUnique(brief) {
+  const re = new RegExp(`(?:^|[\\s«"'\`(])((?:[\\w.-]+/)*[\\w-][\\w.-]*\\.(?:${EXT_LIVRABLE}))(?=$|[\\s»"'\`),;:.!?])`, 'gi');
+  const vus = new Set();
+  for (const t of [brief?.but, brief?.consigne, brief?.fini_quand]) for (const m of String(t || '').matchAll(re)) vus.add(m[1].replace(/^\.\//, ''));
+  return vus.size === 1 ? [...vus][0] : null;
+}
+const INTERDIT_LIVRABLE = /(^|\/)(\.[^/]*|_prive|_privé|secrets?|credentials?)(\/|$)|secret|credential|password|mot.?de.?passe|token|\.env\b|id_rsa|\.(pem|key)$/i;
+/** Chemin absolu du livrable d'un fil en Lecture, ou null s'il sort du projet, passe par un lien, vise un fichier caché, _prive ou un secret. */
+export function fichierLivrableLecture(chemin, dossierProjet) {
+  try {
+    if (!chemin || !dossierProjet || typeof chemin !== 'string' || /[\0\\]/.test(chemin) || isAbsolute(chemin)) return null;
+    if (!new RegExp(`\\.(${EXT_LIVRABLE})$`, 'i').test(chemin) || INTERDIT_LIVRABLE.test(chemin)) return null;
+    const base = realpathSync(dossierProjet), abs = resolve(base, chemin), r = relative(base, abs);
+    if (!r || r.startsWith('..') || isAbsolute(r) || r.split(sep).includes('..')) return null;
+    if (existsSync(abs) || (() => { try { lstatSync(abs); return true; } catch { return false; } })()) { const st = lstatSync(abs); if (st.isSymbolicLink() || !st.isFile()) return null; }
+    let d = dirname(abs); while (!existsSync(d)) d = dirname(d);
+    for (let x = d; x !== base && x.startsWith(base + sep); x = dirname(x)) if (lstatSync(x).isSymbolicLink()) return null;
+    const rd = relative(base, realpathSync(d)); if (rd.startsWith('..') || isAbsolute(rd)) return null;
+    return abs;
+  } catch { return null; }
+}
+
+export function droitsPourLivrable(brief, niveauParent, niveauCible, niveauPrefere = 'edition') {
+  const d = verifierDroits(brief.droits, { niveau: niveauParent });
+  if (!d.ok) return { erreur: d.erreur };
+  const enLecture = brief.lecture_seule === true || d.niveau === 'lecture' || rang(niveauParent) < rang('edition');
+  const seul = enLecture ? livrableUnique(brief) : null;
+  if (seul) return { droits: { ...(brief.droits && typeof brief.droits === 'object' ? brief.droits : {}), niveau: 'lecture' }, livrable_lecture: seul };
+  if (brief.lecture_seule === true || d.niveau === 'lecture') {
+    return { erreur: 'Le brief demande un fichier à écrire, ce qui contredit la Lecture seule demandée pour le fil (en Lecture, nomme un seul fichier livrable : il sera le seul écrit).' };
+  }
+  if (rang(niveauParent) < rang('edition')) {
+    return { erreur: 'Le brief demande un fichier à écrire, mais le fil parent est en Lecture et ne peut pas déléguer l’Édition (nomme un seul fichier livrable : le fil, en Lecture, n’écrira que lui).' };
+  }
+  if (d.niveau || rang(niveauCible) >= rang('edition')) return { droits: brief.droits };
+  const niveau = NIVEAUX[Math.min(rang(niveauParent), rang(niveauPrefere))];
+  return { droits: { ...brief.droits, niveau } };
 }
 
 /** Niveau final d'un enfant : le plus prudent entre l'héritage (parent, projet cible) et ce que le parent donne. */

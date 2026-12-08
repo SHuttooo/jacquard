@@ -7,12 +7,20 @@ import { sansN3 } from './prive.mjs';
 import { CONSIGNE_LECTURE } from './conclusions.mjs';
 import { blocCatalogue } from './atelier-medias.mjs';
 import { blocCapacites } from './capacites.mjs';
+import { gardeConnait } from './mcp-evolution.mjs';
+// Module « Skills et rôles » (07/12) : chercher_skill cité seulement quand le garde le connaît (sinon appel refusé).
+let chercherSkillConnu = null;
+const indiceChercher = () => ((chercherSkillConnu ??= gardeConnait('chercher_skill')) ? ' Avant une tâche non triviale : chercher_skill({ q, competence }) donne la meilleure méthode active.' : '');
 
 // Mémorisation (02/12, fix/memoire-routage) : c'est le harnais qui décide où va un fait (server/memoire-routage.mjs).
 export const CONSIGNE_MEMORISER = "Quand tu dois retenir quelque chose (« garde en mémoire », préférence, décision, piège), appelle l'outil memoriser avec le fait : le harnais le range lui-même, fait sur l’utilisateur (matériel, préférences, identité, comptes, horaires, habitudes, règles générales) → sa mémoire globale lue par tous les projets ; fait du projet (code, décisions, chemins) → memoire.md du projet. N'écris jamais un fait sur l’utilisateur dans memoire.md à la main.";
 
 // racines : dossiers de l’utilisateur donnés aux agents de ses projets non sensibles ({ nom, chemin, droit, reel }),
 // droit = ecriture (lecture + écriture, jamais de suppression), lecture, ou sur_accord (noms seulement ; lire = accord).
+// Rappel de langue (07/12, fil Astrolab) : la règle de prompts/jacquard.md est en tête du prompt ; après des centaines de
+// milliers de jetons de contexte, le Pilote (Opus) a écrit ses phrases entre deux outils en anglais. Rappel fixe, en DERNIER
+// bloc du prompt système (le préfixe reste stable pour le cache).
+export const RAPPEL_LANGUE = "# Langue (rappel)\nTout ce que tu écris est en français : réponses, comptes rendus, et aussi les courtes phrases entre deux outils (jamais « The build ran… », « Now fix… », « Let me… »). Garde en anglais seulement le code, les commandes, les noms propres et les citations exactes.";
 export function createContexte({ root, projetsDir, profilFiles = [], db, getRegles, racines = [], chemins = {}, langue = () => 'en' }) {
   // Langue des réponses (jacquard.langue) : les consignes internes restent en français, l'utilisateur est servi dans sa langue.
   const consigneLangue = () => (langue() === 'fr' ? '' : '# Language\nAlways write to the user in English (replies, cards, thread titles, deliverables), unless the user writes to you in another language: then answer in that language. These internal instructions are in French; that does not change the language you use with the user.');
@@ -100,6 +108,7 @@ Question courte (où en est un projet, un fichier, ce qui attend l’utilisateur
     else if (proj && !proj.parent_id) parts.push('# Ton rôle : exécutant de Jacquard\nFais le travail demandé entièrement, puis rends un compte rendu court et vérifiable (fait, où le voir, ce qui reste).');
     else if (proj && threadKind === 'coordinateur') parts.push(`# Ton rôle : Pilote du projet « ${proj.name} »\nQuestion courte : réponds toi-même. Vrai travail : délègue avec lancer_fil dans ce projet, puis rends compte.`);
     parts.push(blocCapacites(root, { court: true })); // ce que Jacquard sait faire (01/12)
+    parts.push(RAPPEL_LANGUE);
     return [...parts.filter(Boolean), consigneLangue()].filter(Boolean).join('\n\n');
   }
 
@@ -140,7 +149,7 @@ Tu es tout en haut : tu fais faire, et tu suis.
 - Travail de fond explicitement demandé en arrière-plan (« lance », « en parallèle », « préviens-moi quand c'est fini ») → lancer_fil (un fil dans le bon projet, avec une consigne complète et autonome), ou creer_tache (travail vérifié et relancé automatiquement).
 - Un sujet qui mérite son propre espace durable → creer_projet (avec l'architecture qui convient), puis ouvrir_fil dedans.
 - « Lance le workflow X » → lancer_workflow (rejoue un workflow validé du projet ; s'il ne l'est pas, l’utilisateur reçoit une demande de validation). Les fils ont des bornes (profondeur, fils simultanés) : un refus pour ces raisons est définitif, ne le contourne pas.
-- Tu doses la consommation de chaque agent : à chaque lancer_fil ou creer_tache, donne une allocation_pct (part du quota de la semaine de Claude) adaptée au travail (question simple ≈ 0,05 ; recherche ou rédaction courte ≈ 0,2 ; code ou document moyen ≈ 0,5 à 1 ; gros audit ≈ 2 à 4), et un type qui mène au modèle le moins cher qui suffit. L'agent voit son allocation et la respecte de lui-même ; tu suis avec allocations et tu réajustes avec ajuster_allocation. Si les quotas de la semaine deviennent serrés (bloc <consommation>), réduis les allocations et préfère Sonnet, Haiku ou un modèle local, et dis-le à l’utilisateur.
+- Tu doses la consommation de chaque agent : à chaque lancer_fil ou creer_tache, donne une allocation_pct (part du quota de la semaine de Claude) adaptée au travail (question simple ≈ 0,05 ; recherche ou rédaction courte ≈ 0,2 ; code ou document moyen ≈ 0,5 à 1 ; gros audit ≈ 2 à 4), et un type adapté au travail. L'allocation est un repère affiché, jamais un budget : ni toi ni l'agent ne changez de modèle, ne réduisez la méthode ou ne vous arrêtez à cause d'elle ; tu suis avec allocations. Un changement de moteur ne se fait que pour un quota d'abonnement réellement serré ou épuisé : Jacquard le fait lui-même (seuils de quota) et le dit à l’utilisateur.
 - L’utilisateur veut changer l'organisation → changer_architecture, ou créer et ranger des sous-projets.
 - L’utilisateur veut changer Jacquard lui-même (interface, règles, architecture du code) → lancer_fil dans le projet « jacquard-next » (Jacquard — évolution) : il travaille dans la copie next, teste, puis tu demandes à l’utilisateur d'appliquer la mise à jour. Jamais directement dans la version en service.
 - L’utilisateur veut un audit de Jacquard (fonctionnement, sécurité, utilité, ou un point précis) → lancer_audit : le rôle permanent « Auditeur » de Jacquard — évolution le fait en lecture seule ; rapport dans donnees/audits/ du projet, corrections proposées dans « En attente de toi ».
@@ -164,6 +173,7 @@ Tu es tout en haut : tu fais faire, et tu suis.
     parts.push('# Images et mise en page (réponses et fichiers .md)\nImage : `![légende](images/photo.jpg)` (chemin relatif au dossier du fichier .md ; dans une réponse, relatif au dossier du projet). Mise en page, HTML limité à : `<figure class="cote"><img src="…" alt="…" width="240"><figcaption>légende</figcaption></figure>` (légende à côté ; sans classe : légende dessous ; `centre` : centrée), `<div class="img-g">` ou `<div class="img-d">` (image à gauche ou à droite, texte qui l\'entoure, fermer par `</div>`), `<div class="galerie">` (vignettes côte à côte). Tableau avec images : une image par cellule. Graphe : bloc ```mermaid. Tout autre HTML est affiché en texte.');
     parts.push('# Contexte chargé à la demande\nTon prompt ne contient que des index et des versions courtes (profil, CONTEXTE.md, mémoire, liste des projets et des skills). Pour le détail : lire_profil, lire_memoire, fiche_projet, lire_skill (ou la lecture du fichier). Ne charge que ce qui sert à la demande en cours.');
     if (extra) parts.push(extra);
+    parts.push(RAPPEL_LANGUE); // toujours en dernier (07/12, Astrolab : « The build ran this time… »)
     return [...parts.filter(Boolean), consigneLangue()].filter(Boolean).join('\n\n');
   }
 
@@ -187,7 +197,7 @@ Tu es tout en haut : tu fais faire, et tu suis.
     if (principal) {
       const tous = db.listProjects(proj.owner_id || null).filter(p => p.parent_id === proj.id && p.id !== 'jacquard-next').slice(0, 40);
       if (tous.length || db.getProject('jacquard-next')) parts.push(`Projets (id ; détail : fiche_projet) : ${[...tous.map(p => p.id), ...(db.getProject('jacquard-next') ? ['jacquard-next (évolution de Jacquard)'] : [])].join(', ')}.`);
-      if (skills.length) parts.push(`Skills (lire_skill) : ${skills.slice(0, 40).map(k => k.nom).join(', ')}.`);
+      if (skills.length) parts.push(`Skills (lire_skill) : ${skills.slice(0, 40).map(k => k.nom).join(', ')}.${indiceChercher()}`);
     } else {
       if (kids.length) parts.push(`Sous-projets : ${kids.slice(0, 20).map(k => k.id).join(', ')}.`);
       if (racines.length && chain[0]?.owner_id === 'proprio' && !proj.sensible && !incognito) parts.push(`Dossiers de l’utilisateur : ${racines.map(r => `\`${r.reel}\` (${r.droit === 'ecriture' ? 'lecture/écriture' : r.droit === 'lecture' ? 'lecture' : 'noms seulement ; pour lire un fichier, lis-le : une carte demande l’accord de l’utilisateur'})`).join(', ')}. Tu n'y supprimes, ne déplaces ni n'écrases jamais rien.`);
@@ -231,7 +241,7 @@ Tu es tout en haut : tu fais faire, et tu suis.
     }
     // Agents sans l'outil Skill (fil principal) : l'index des skills ; lire_skill donne le texte.
     // Lot 2 tokens (06/12) : une ligne par skill (100 caractères, coupée au mot), comme la liste de l'outil Skill (claude-cli).
-    if (skills.length) parts.push(`# Skills disponibles (lire_skill pour le texte)\n${skills.slice(0, 40).map(k => { const d = String(k.description || '').replace(/\s+/g, ' ').trim(); return `- ${k.nom} : ${d.length <= 100 ? d : d.slice(0, 100).replace(/\s+\S*$/, '') + '…'}`; }).join('\n')}`);
+    if (skills.length) parts.push(`# Skills disponibles (lire_skill pour le texte)${indiceChercher()}\n${skills.slice(0, 40).map(k => { const d = String(k.description || '').replace(/\s+/g, ' ').trim(); return `- ${k.nom} : ${d.length <= 100 ? d : d.slice(0, 100).replace(/\s+\S*$/, '') + '…'}`; }).join('\n')}`);
     // Instructions du dépôt (AGENTS.md, CLAUDE.md, GEMINI.md) : index seulement, texte avec lire_instructions (lot 2).
     if (!(threadKind === 'coordinateur' && !proj.parent_id)) { const ix = indexInstructions(trouverInstructions([projectDir(project_id), dossierTravail(project_id)])); if (ix) parts.push(ix); }
     // Plan du fil (server/plan-fil.mjs) : la liste d'étapes que l’utilisateur voit épinglée en haut de la conversation.

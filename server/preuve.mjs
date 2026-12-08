@@ -274,7 +274,9 @@ const SYSTEME = `Tu contrôles une annonce de résultat d'un agent, à partir de
 ligne 1 : VÉRIFIÉ ou NON VÉRIFIÉ
 ligne 2 : Manque : <ce qui manque, concret, 200 caractères au plus> (ou « Manque : rien »)
 Git : tu juges l'état git (branches, commits, fichiers modifiés) UNIQUEMENT sur les sections git des preuves, lues par le serveur dans le vrai dépôt, hors du bac à sable de l'agent : elles font foi. Ce que l'agent dit avoir vu dans son propre git status ne compte pas. Une branche existe si les preuves le disent (nom complet, ex. chantier/<id> ou refs/heads/…) ; un id de fil n'est pas un commit. Les fichiers masqués par le bac à sable (.env*, *credentials*, .claude/…) ne sont jamais un changement à reprocher.
-Périmètre strict : l'agent ne modifie QUE ce qui est demandé. Si la section « Périmètre » des preuves montre un changement que la demande ne vise pas (fichier ou élément retiré, fichier touché sans rapport avec la demande), réponds NON VÉRIFIÉ et « Manque : hors périmètre : <liste> », même si le reste est prouvé.`;
+Périmètre strict : l'agent ne modifie QUE ce qui est demandé. Si la section « Périmètre » des preuves montre un changement que la demande ne vise pas (fichier ou élément retiré, fichier touché sans rapport avec la demande), réponds NON VÉRIFIÉ et « Manque : hors périmètre : <liste> », même si le reste est prouvé.
+Le périmètre est le dossier du PROJET entier, pas seulement donnees/ : un fichier créé ou écrit dans le projet à un chemin que la demande donne (ex. architecture/ARCHITECTURE.md), ou pour faire ce qu'elle demande, n'est jamais hors périmètre. Les consignes de rôle (« écris tes plans dans donnees/ ») sont des habitudes, pas des limites : ne juge jamais hors périmètre un fichier parce qu'il est en dehors de donnees/. Hors périmètre = un changement que la demande ne vise pas (élément retiré, fichier sans rapport avec elle).`;
+export const SYSTEME_PREUVE = SYSTEME;
 
 /** Lit la réponse courte du modèle : { verifie, manque } ; null si illisible. */
 export function lireVerdict(texte) {

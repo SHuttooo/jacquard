@@ -112,7 +112,7 @@ export function createAtelier({ root, contexte, runner = null, journalGarde = nu
     const full = resolve(contexte.dossierTravail(from), brut.replace(/\\/g, '/'));
     if (!existsSync(full)) throw Object.assign(new Error(`fichier introuvable : ${brut} (chemin relatif au dossier du projet)`), { code: 404 });
     const reel = realpathSync(full);
-    if (!racines(from).some(r => dedans(r, reel))) throw Object.assign(new Error(`hors des dossiers du projet : ${brut}`), { code: 403 });
+    if (!racines(from).some(r => dedans(r, reel))) throw Object.assign(new Error(`hors des dossiers du projet : ${brut}. L'atelier ne lit que les dossiers du projet : demande ce dossier à l’utilisateur (demander_dossier), ou fais d'abord copier le fichier dans le projet, puis relance avec son chemin dans le projet.`), { code: 403 });
     if (/(^|[\\/])\.(git|claude|jacquard|codex|gemini)([\\/]|$)|\.env$|token|credentials|secret/i.test(reel)) throw Object.assign(new Error(`fichier protégé : ${brut}`), { code: 403 });
     const st = statSync(reel);
     if (!st.isFile()) throw Object.assign(new Error(`ce n'est pas un fichier : ${brut}`), { code: 400 });

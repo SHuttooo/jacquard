@@ -4,11 +4,7 @@
 // « Ouvrir dans Images » mène à la bibliothèque ; « Télécharger » enregistre le fichier.
 // Ctrl, Cmd, Maj ou Alt + clic et le clic du milieu gardent le comportement normal du lien.
 
-const SVG = {
-  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
-  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
-  x: '<path d="M6 6l12 12M18 6 6 18"/>',
-};
+import { ICONS as SVG } from './icones.js'; // jeu commun (V1 Jacquard)
 const ic = n => `<i data-i="${n}"><svg viewBox="0 0 24 24">${SVG[n]}</svg></i>`;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 

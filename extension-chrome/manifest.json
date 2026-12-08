@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Jacquard — navigateur",
+  "short_name": "Jacquard",
+  "version": "0.1.0",
+  "description": "Laisse les agents de Jacquard lire et agir dans le groupe d'onglets « Jacquard » de ce Chrome. Un interrupteur coupe tout.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "tabGroups", "scripting", "storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Jacquard", "default_icon": { "16": "icone-16.png", "48": "icone-48.png", "128": "icone-128.png" } },
+  "icons": { "16": "icone-16.png", "48": "icone-48.png", "128": "icone-128.png" }
+}

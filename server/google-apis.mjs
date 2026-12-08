@@ -258,7 +258,10 @@ export function creerApis({ appel, exiger, B }) {
     async drive_creer(c, i) {
       const meta = { name: i.nom, ...(i.dossier_id ? { parents: [i.dossier_id] } : {}), ...(i.type === 'document' ? { mimeType: MIMES.document } : i.type === 'tableur' ? { mimeType: MIMES.tableur } : {}) };
       // Google Sheet : le contenu est un CSV converti par Drive.
-      const r = await appel(c, url(B.upload, 'files', { uploadType: 'multipart', supportsAllDrives: 'true', fields: 'id,name,webViewLink' }), { method: 'POST', brut: multipart(meta, i.contenu, i.type === 'tableur' ? 'text/csv' : 'text/plain') });
+      // Conversion en Doc / Sheet : Drive ignore le « charset=UTF-8 » et lit le texte en Latin-1 (« crÃ©ation », essai réel du
+      // 07/12) ; une marque d'ordre des octets (BOM) en tête le fait lire en UTF-8, et elle n'apparaît pas dans le fichier converti.
+      const conversion = i.type === 'document' || i.type === 'tableur';
+      const r = await appel(c, url(B.upload, 'files', { uploadType: 'multipart', supportsAllDrives: 'true', fields: 'id,name,webViewLink' }), { method: 'POST', brut: multipart(meta, conversion ? `﻿${i.contenu}` : i.contenu, i.type === 'tableur' ? 'text/csv' : 'text/plain') });
       return `fichier « ${r.name} » créé dans Drive (id ${r.id})${r.webViewLink ? ` : ${r.webViewLink}` : ''}`;
     },
     async drive_modifier(c, i) {

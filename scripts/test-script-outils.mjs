@@ -78,7 +78,7 @@ try { await jacquard.outil('lister_projets', {}); console.log('PASSE'); } catch 
   check('Arguments vérifiés comme un appel direct ; erreur du script rendue avec le code de sortie', /ERR .*tous/.test(t3) && /Code de sortie 1/.test(t3) && /boum/.test(t3), t3);
   // 4. Rôle sans exécution : outil absent.
   const lp = await new Promise(ok_ => { const p = spawn(process.execPath, [join(ROOT, 'server', 'mcp.mjs')], { env: { ...process.env, JACQUARD_ROLE: 'fil', JACQUARD_URL: 'http://127.0.0.1:1', JACQUARD_TOKEN: 'x', JACQUARD_OUTILS_MODE: 'complet' }, stdio: ['pipe', 'pipe', 'ignore'] }); let b = ''; p.stdout.on('data', d => { b += d; for (const l of b.split('\n')) { try { const x = JSON.parse(l); if (x.id === 2) { p.kill(); ok_(x.result.tools.map(t => t.name)); } } catch {} } }); p.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'); });
-  // executer_code est donné au fil ordinaire depuis la simulation du 01/12 (carte « Exécution pour ce fil » côté serveur) ;
+  // executer_code est donné au fil ordinaire depuis la simulation du 01/12 (en Édition : direct dans le bac à sable depuis le 07/12, le garde juge la commande) ;
   // executer_script reste aux rôles de code.
   check('executer_script réservé aux rôles de code (pas un fil ordinaire)', !lp.includes('executer_script') && lp.includes('executer_code'));
 } catch (e) { ko++; console.log('✗ ERREUR', e.stack); }

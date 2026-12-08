@@ -97,10 +97,10 @@ bibliotheque:
   pas_quand: "L'audit régulier de Jacquard lui-même (rôle permanent : lancer_audit) ; une simple relecture de livrable (« relecteur »)."
   mots: [audit, controle, securite, conformite, fonctionnement, utilite, preuve]
   droits:
-    profil: auditeur
+    profil: fil   # 07/12 : pc_lire et executer_sur_pc (lecture seule : niveau lecture, le garde du PC et les cartes s'appliquent)
     niveau_max: lecture
     reseau: aucun
-    outils_jacquard: [demander_a_utilisateur, fait_pour_utilisateur, voir_attente, lire_contexte_projet, lire_memoire, lire_profil, lire_skill, chercher_archive, chercher_conversations, lire_fil, lire_boite, chercher_lecons, afficher_fichier, lister_taches, etat_chantiers]
+    outils_jacquard: [demander_a_utilisateur, fait_pour_utilisateur, voir_attente, lire_contexte_projet, lire_memoire, lire_profil, lire_skill, chercher_archive, chercher_conversations, lire_fil, lire_boite, chercher_lecons, afficher_fichier, lister_taches, etat_chantiers, pc_lire, executer_sur_pc]
   modele:
     type: tache
     conseille: ['claude:opus', 'claude:sonnet']

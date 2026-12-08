@@ -11,16 +11,23 @@
 //      mot de la demande n'est envoyé), licence vérifiée (MIT, Apache-2.0, CC-BY), réputation (étoiles, dépôt actif),
 //      texte seulement (un skill accompagné de scripts est refusé), contrôles de sécurité (controlerSkill) avant et après
 //      réécriture en français par un petit modèle, puis ajout aux skills de Jacquard marqué « importé · à l'essai » avec sa
-//      source. Pour les serveurs MCP : des SUGGESTIONS seulement (un MCP exécute du code) — l’utilisateur installe lui-même ;
+//      source. DEPUIS LE 07/12 (module « Skills et rôles », règle absolue de l’utilisateur) : la méthode réécrite est en plus
+//      nettoyée (ni script, ni lien, ni commande, ni bloc de code : server/methodes-sures.mjs, refusée s'il en reste) et
+//      enregistrée DÉSACTIVÉE, « à relire » : rien n'est donné aux agents avant la validation de l’utilisateur dans le module.
+//      La veille ne passe plus toutes les heures : une fois par semaine, menée par le module (server/skills-module.mjs),
+//      sauf réglage veille_skills.immediat: true. Pour les serveurs MCP : des SUGGESTIONS seulement (un MCP exécute du code) — l’utilisateur installe lui-même ;
 //      la recherche n'envoie que des mots du lexique générique ci-dessous (jamais un mot de la demande hors lexique).
 //   Réseau : requêtes GET du serveur vers api.github.com et raw.githubusercontent.com seulement (liste fermée) ; ce n'est
 //   pas un outil d'agent, le garde n'intervient pas ; rien n'est écrit dehors.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { createHash } from 'node:crypto';
 import { controlerSkill, mots, jaccard } from './auto-amelioration.mjs';
+import { preparerMethode } from './methodes-sures.mjs';
 
 export const REGLAGES_VEILLE = {
   actif: true, imports_par_jour: 3, passes_par_jour: 6, besoins_par_jour: 20, etoiles_min: 100, etoiles_min_source_connue: 20,
+  immediat: false, // 07/12 : la veille passe une fois par semaine (module « Skills et rôles ») ; true = à chaque besoin + toutes les heures
   index_jours: 7, skills_par_depot: 60, modeles: ['claude:haiku', 'antigravity:flash'],
   // Collections reconnues (lues en entier, comparées ici). D'autres sont découvertes par le sujet GitHub « claude-skills ».
   sources: ['anthropics/skills', 'obra/superpowers', 'ComposioHQ/awesome-claude-skills'],
@@ -152,13 +159,18 @@ export function createSkillsVivants({ db, classement, competences, runner = null
 
   // Usages : lire_skill (routes des agents) et outil Skill des CLI (bus). Ligne de retour à la fin du tour.
   const aNoter = new Map(); // fil → Map(nom → usage)
+  // Module « Skills et rôles » (07/12) : compétence cherchée juste avant par ce fil (chercher_skill) → l'usage est noté
+  // pour cette compétence (tache « c:<compétence> »), ce qui donne la note par compétence.
+  let competenceDuFil = () => null;
+  const brancherCompetence = f => { competenceDuFil = typeof f === 'function' ? f : () => null; };
   function usage(nom, { thread_id = null, project_id = null, source = 'lire_skill' } = {}) {
     nom = String(nom || '').replace(/^.*:/, '').trim(); if (!nom) return null;
     const th = thread_id ? db.getThread(thread_id) : null;
     if (th?.incognito) return null;
     const pid = project_id || th?.project_id || null;
     if (!listeDe(pid).some(k => k.nom === nom)) return null;
-    const id = classement.usage({ categorie: 'skill', tache: groupeDe(nom, pid), candidat: nom, thread_id, project_id: pid, source });
+    let comp = null; try { comp = thread_id ? competenceDuFil(thread_id, nom) : null; } catch {}
+    const id = classement.usage({ categorie: 'skill', tache: comp ? `c:${comp}` : groupeDe(nom, pid), candidat: nom, thread_id, project_id: pid, source });
     if (id && thread_id) { if (!aNoter.has(thread_id)) aNoter.set(thread_id, new Map()); aNoter.get(thread_id).set(nom, id); }
     return id;
   }
@@ -206,7 +218,8 @@ export function createSkillsVivants({ db, classement, competences, runner = null
     if (db.raw.prepare(`SELECT COUNT(*) n FROM skill_besoins WHERE at >= ?`).get(jour()).n >= R().besoins_par_jour) return null;
     const id = Number(db.raw.prepare(`INSERT INTO skill_besoins(cle, fr, en, source, thread_id, project_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
       .run(cle, g.fr.join(' '), g.en.join(' '), source, thread_id, project_id, iso()).lastInsertRowid);
-    if (R().actif) planifier(() => veille().catch(() => {}), 30e3);
+    // 07/12 : le besoin attend la veille de la semaine (module « Skills et rôles »), sauf réglage immediat.
+    if (R().actif && R().immediat) planifier(() => veille().catch(() => {}), 30e3);
     return id;
   }
 
@@ -264,6 +277,24 @@ export function createSkillsVivants({ db, classement, competences, runner = null
 
   // Réécriture en français par un petit modèle (même façon que la rétrospective), sans outil.
   const SYSTEME_TRAD = `Tu réécris en français un « skill » (méthode pour un agent IA) venu d'une collection publique. Garde la méthode, enlève tout ce qui installe, télécharge ou exécute un script, tout lien vers des fichiers absents, toute mention de clés ou de comptes. Texte seulement, 6000 caractères au plus. Réponds UNIQUEMENT en JSON : {"nom":"minuscules-et-tirets","description":"Quand utiliser ce skill (une phrase)","corps":"texte en Markdown"}`;
+  /** Demande à un petit modèle (sans outil) ; → texte de la réponse, ou null si aucun modèle n'a répondu. */
+  async function demander(systeme, prompt, { modeles = R().modeles, delai_ms = 120e3 } = {}) {
+    for (const sel of modeles) {
+      let chain = []; try { chain = resolveChain(sel, { role: 'verification' }); } catch {}
+      for (const { provider, model } of chain.slice(0, 1)) {
+        try {
+          if (!(await provider.status().catch(() => ({ ok: false }))).ok) continue;
+          const req = provider.supportsHistory ? { history: [{ role: 'system', content: systeme }, { role: 'user', content: prompt }] } : { prompt };
+          let text = '';
+          for await (const ev of provider.chat({ ...req, systemPrompt: systeme, model, signal: AbortSignal.timeout(delai_ms), agent: provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {} })) {
+            if (ev.type === 'text') text += ev.text; else if (ev.type === 'done' && !text.trim() && ev.final) text = ev.final;
+          }
+          if (text.trim()) return { texte: text, modele: sel };
+        } catch {}
+      }
+    }
+    return null;
+  }
   async function traduireParDefaut({ nom, description, corps }) {
     for (const sel of R().modeles) {
       let chain = []; try { chain = resolveChain(sel, { role: 'verification' }); } catch {}
@@ -305,16 +336,19 @@ export function createSkillsVivants({ db, classement, competences, runner = null
     const existants = new Set(listeDe(null).map(k => k.nom));
     let nom = sansAccents(t.nom || e.nom).replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'skill-importe';
     if (existants.has(nom)) nom = `${nom.slice(0, 31)}-importe`;
-    const c = controlerSkill({ nom, description: t.description, corps: t.corps });
+    // Règle absolue (07/12) : méthode nettoyée (ni script, ni lien, ni commande, ni bloc de code), refusée s'il en reste.
+    const c = preparerMethode({ nom, description: t.description, corps: t.corps });
     if (!c.ok) { noterImport(e, 'refuse', { raisons: c.raisons, licence, besoin_id, nom }); return { ok: false, raisons: c.raisons }; }
     const url = `https://github.com/${e.depot}/blob/${e.branche}/${e.chemin}`;
-    competences.ecrire('jacquard', nom, { description: t.description, corps: `${String(t.corps).trim()}\n\n---\nSource : ${url} (licence ${licence}), réécrit en français par Jacquard.`, entete: { origine: 'importe', source: url, licence } });
+    // DÉSACTIVÉE avant même d'être écrite (aucun agent ne la voit), « à relire » dans le module ; la source est dans l'en-tête.
+    competences.etats?.regler('skill', nom, { actif: false, statut: 'a_relire', par: 'veille', info: { origine: 'veille', source: url, licence, empreinte: empreinte(a.corps), retraits: c.retraits } });
+    competences.ecrire('jacquard', nom, { description: c.description, corps: c.corps, entete: { origine: 'importe', source: url, licence } });
     classement.declarer('skill', nom, { prior: 0.5, essai: true, info: { source: url, licence } });
     noterImport(e, 'importe', { licence, besoin_id, nom });
-    journal(`Skill importé à l'essai : « ${nom} » (${e.depot}, ${licence})`);
+    journal(`Méthode importée, désactivée et à relire : « ${nom} » (${e.depot}, ${licence})`);
     const th = thread_id ? db.getThread(thread_id) : null;
     if (th && !th.incognito) {
-      const m = db.addMessage({ thread_id, role: 'evenement', author: 'jacquard', content: `📚 Nouveau skill importé à l'essai : « ${nom} » (${e.depot}, licence ${licence}) — il sera noté à l'usage.`, meta: { skill_importe: { nom, url } } });
+      const m = db.addMessage({ thread_id, role: 'evenement', author: 'jacquard', content: `📚 Nouvelle méthode importée, désactivée en attendant ta relecture : « ${nom} » (${e.depot}, licence ${licence}) — module Skills et rôles › À relire.`, meta: { skill_importe: { nom, url } } });
       emit({ type: 'message', thread_id, project_id: th.project_id, message: m });
     }
     emit({ type: 'competence' });
@@ -373,7 +407,23 @@ export function createSkillsVivants({ db, classement, competences, runner = null
     })().finally(() => { enCours = null; });
     return enCours;
   }
-  const minuterie = setInterval(() => { if (R().actif) veille().catch(() => {}); }, 3600e3); minuterie.unref?.();
+  const minuterie = setInterval(() => { if (R().actif && R().immediat) veille().catch(() => {}); }, 3600e3); minuterie.unref?.();
+
+  // ------------------------------------------------------------------ Pour le module « Skills et rôles » (07/12)
+  const empreinte = t => createHash('sha1').update(String(t || '')).digest('hex').slice(0, 16);
+  /** Lien GitHub (page ou fichier brut) → texte du fichier, en lecture seule, hôtes GitHub seulement. */
+  async function lireSource(url) {
+    let u; try { u = new URL(String(url || '').trim()); } catch { throw new Error('lien illisible'); }
+    if (u.protocol !== 'https:') throw new Error('lien https seulement');
+    let brut = null;
+    if (u.hostname === 'raw.githubusercontent.com') brut = u.href;
+    else if (u.hostname === 'github.com') { const m = /^\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/.exec(u.pathname); if (m) brut = `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}/${m[4]}`; }
+    if (!brut) throw new Error('lien non permis : seulement un fichier GitHub (github.com/…/blob/… ou raw.githubusercontent.com) ; sinon colle le texte');
+    const texte = await obtenir(brut, { json: false, max: 60000 });
+    return { url: u.href, brut, texte, empreinte: empreinte(texte) };
+  }
+  /** Réécriture en français (même modèle que la veille). → { nom, description, corps } ou null */
+  const reecrire = x => (traduire || traduireParDefaut)(x);
 
   function etatVeille() {
     return {
@@ -386,5 +436,6 @@ export function createSkillsVivants({ db, classement, competences, runner = null
   const ecarterSuggestion = id => db.raw.prepare(`UPDATE veille_suggestions SET statut = 'ecartee' WHERE id = ?`).run(Number(id)).changes;
   const arreter = () => clearInterval(minuterie);
 
-  return { ordonner, enrichir, usage, finDeTour, voterLigne, besoin, veille, indexer, importer, etatVeille, ecarterSuggestion, observer, groupeDe, arreter, reglages: R };
+  return { ordonner, enrichir, usage, finDeTour, voterLigne, besoin, veille, indexer, importer, etatVeille, ecarterSuggestion, observer, groupeDe, arreter, reglages: R,
+    lireSource, reecrire, demander, empreinte, brancherCompetence };
 }

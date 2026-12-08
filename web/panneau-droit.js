@@ -52,7 +52,7 @@ export function court(iso) {
   if (s < 3600) return `${Math.floor(s / 60)} min`;
   if (s < 86400) return `${Math.floor(s / 3600)} h`;
   if (s < 7 * 86400) return `${Math.floor(s / 86400)} j`;
-  return new Date(t).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: '2-digit', month: '2-digit' });
+  return new Date(t).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: '2-digit', month: '2-digit' });
 }
 const quand = n => n.derniere?.at || n.maj_le || n.cree_le || null;
 // Rangement d'un fil inactif (en vue ou dans « Terminés ») : web/statut-fil.js › rangement.

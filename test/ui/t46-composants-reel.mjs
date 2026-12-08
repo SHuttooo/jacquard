@@ -67,15 +67,16 @@ try {
   await page.goto(`${B}/#/p/jacquard/t/${F}`); await page.waitForSelector('#input', { timeout: 15000 }); await sleep(800);
   await dire('OUTIL:ecrire_fichier:' + JSON.stringify({ chemin: 'notes/CARNET.md', contenu: '# Carnet — Choisir imprimante et scanner\n\nPremière sélection proposée.\n' }));
   await dire('Trouve-moi la meilleure imprimante / scanner pas trop chère. REPONDS:' + Buffer.from(REPONSE).toString('base64'));
-  await page.waitForSelector('#view .cc-carte', { timeout: 15000 }); await sleep(1200);
-  check('Réponse du modèle : 5 cartes produit dans le fil', await page.locator('#view .cc-carte').count() === 5);
-  check('« Mon choix » sur le duo Brother', (await page.locator('#view .cc-carte.cc-choisi .cc-nom').textContent())?.includes('ADS-1300'));
+  // Vue Boutique par défaut depuis le 07/12 (« une sorte d'Amazon intégré »).
+  await page.waitForSelector('#view .cc-bt', { timeout: 15000 }); await sleep(1200);
+  check('Réponse du modèle : 5 produits en vitrine dans le fil', await page.locator('#view .cc-bt').count() === 5);
+  check('« Mon choix » sur le duo Brother', (await page.locator('#view .cc-bt.cc-choisi .cc-bt-nom').textContent())?.includes('ADS-1300'));
   const vigOk = await page.evaluate(() => [...document.querySelectorAll('#view .cc-vig img')].filter(i => i.complete && i.naturalWidth > 0).length);
   check(`Vignettes servies par Jacquard (${vigOk}/5)`, VIG ? vigOk === 5 : true, vigOk);
   const nu = page.locator('#view a.lien-site').last();
   check('Adresse nue affichée comme nom du site', (await nu.textContent()) === 'idealo.fr' && (await nu.getAttribute('title')).startsWith('https://www.idealo.fr/prix/'));
   check('Fichier cité : carte avec icône', await page.locator('#view a.fichier-cite svg').count() >= 1 && (await page.locator('#view a.fichier-cite .fc-nom').last().textContent()) === 'CARNET.md');
-  const msg = page.locator('#view .m-body', { has: page.locator('.cc-carte') }).last();
+  const msg = page.locator('#view .m-body', { has: page.locator('.cc-bt') }).last();
   await msg.screenshot({ path: join(OUT, 'reponse-produits.png') });
   await page.locator('#view a.fichier-cite').last().click(); await sleep(1200);
   check('Clic sur le fichier : aperçu ouvert À CÔTÉ du chat, pas la page Fichiers', !(await page.locator('#apercu').isHidden()) && (await page.locator('#ap-nom').textContent()) === 'CARNET.md' && (await page.evaluate(() => location.hash)).includes(`/t/${F}`));

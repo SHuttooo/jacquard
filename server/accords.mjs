@@ -87,7 +87,7 @@ export function cibleNormale(outil, input = {}) {
   return brut == null || !String(brut).trim() ? null : `${String(outil || '')}|${String(brut).replace(/\s+/g, ' ').trim()}`;
 }
 
-export function createAccords({ db, runner, root, notifier = () => {}, titreFil = () => 'Jacquard', lienFil = () => '/', journalGarde = null, reglages = () => ({}), executeurs = {}, estimer = null, surFin = null, transmis = null }) {
+export function createAccords({ db, runner, root, notifier = () => {}, titreFil = () => 'Jacquard', lienFil = () => '/', journalGarde = null, reglages = () => ({}), executeurs = {}, estimer = null, surFin = null, transmis = null, absence = null, delaiRepriseMs = 20000 }) {
   const R = db.raw;
   // Réglages (jacquard.yaml ou local.yaml, clé accords) : expiration_h, relancer (tour court après validation), relancer_sur_refus.
   // JACQUARD_ACCORDS_RELANCER=0 : ne relance aucun agent (tests automatiques, sans appel de modèle).
@@ -179,15 +179,22 @@ export function createAccords({ db, runner, root, notifier = () => {}, titreFil 
     runner.emit({ type: 'demande', cle, statut: 'ouverte', id, thread_id: th, project_id: from, titre: String(phrase).slice(0, 300), nouvelle: true });
     journalGarde?.noter({ fil: th, projet: from, outil, cible: detail.cible, decision: 'demandé', regle: `Q${id}, sans attendre : ${raisons.join(' ; ')}${suppression ? ' (SUPPRESSION)' : ''}` });
     runner.logActivity({ project_id: from, thread_id: th, agent: 'jacquard', texte: `Accord demandé (Q${id}) : ${phrase}`, niveau: suppression ? 'alerte' : 'info' });
-    // Notification « a besoin de toi » (téléphone + cloche) : pas de bouton Autoriser dans la notification.
-    try {
-      notifier(proprio, { type: 'attente', titre: `Jacquard a besoin de toi · ${titreFil(th)}`, corps: `${suppression ? 'Suppression' : 'Accord'} Q${id} : ${phrase}`,
-        url: `/#/attente/${id}`, tag: `q-${id}`, thread_id: th, demande: id, refusable: true });
-    } catch {}
+    // Fiche 11 : pendant l'absence de l’utilisateur, les actions exigeant son accord écrit sont mises de côté sans notification, pour être présentées à son retour.
+    const estAbsent = !!absence?.estAbsent?.(proprio);
+    if (estAbsent) {
+      try { absence.mettreDeCote(proprio, { demande_id: id, cle, type: suppression ? 'suppression' : 'permission', titre: String(phrase).slice(0, 300), thread_id: th, project_id: from }); } catch {}
+    } else {
+      // Notification « a besoin de toi » (téléphone + cloche) : pas de bouton Autoriser dans la notification.
+      try {
+        notifier(proprio, { type: 'attente', titre: `Jacquard a besoin de toi · ${titreFil(th)}`, corps: `${suppression ? 'Suppression' : 'Accord'} Q${id} : ${phrase}`,
+          url: `/#/attente/${id}`, tag: `q-${id}`, thread_id: th, demande: id, refusable: true });
+      } catch {}
+    }
     // Audit du 30/11 : un fil qui accumule les demandes ne doit pas en déposer des variantes en boucle.
     let ouvertes = 0; try { ouvertes = th ? R.prepare(`SELECT COUNT(*) n FROM demandes WHERE thread_id = ? AND statut = 'ouverte'`).get(th).n : 0; } catch {}
     const enPlus = ouvertes >= 2 ? ` Tu as maintenant ${ouvertes} demandes en attente dans ce fil : n'en dépose PAS de variante (autre écriture de la même commande) ; continue ce qui ne dépend pas d'elles, ou termine ton tour en le disant.` : '';
-    return { id, numero: `Q${id}`, deja: false, texte: texteDepot(id, phrase, false) + enPlus };
+    const noteAbsent = estAbsent ? ' (L’utilisateur est absent : mis de côté sans notification, présenté à son retour.)' : '';
+    return { id, numero: `Q${id}`, deja: false, ...(estAbsent ? { mis_de_cote: true } : {}), texte: texteDepot(id, phrase, false) + noteAbsent + enPlus };
   }
   const texteDepot = (id, phrase, deja) => `${deja ? 'Cette action est DÉJÀ en attente' : 'Demande'} Q${id} ${deja ? '' : 'déposée '}dans « En attente de toi » : « ${String(phrase).slice(0, 300)} ». L’utilisateur validera plus tard ; si c'est validé, Jacquard exécutera lui-même cette action exacte et le résultat t'arrivera dans ce fil. NE REFAIS PAS cette action et ne la contourne pas : continue le reste de ton travail (ou termine ton tour en signalant que Q${id} attend l’utilisateur).`;
 
@@ -438,7 +445,11 @@ export function createAccords({ db, runner, root, notifier = () => {}, titreFil 
     for (const d of l) {
       if (!changer(d, 'echec', 'interrompue par un redémarrage pendant l’exécution : non rejouée (pas de double exécution)')) continue;
       ligne(d.thread_id, `Échec : ${d.titre} (Q${d.id}) — interrompue par un redémarrage, non rejouée`, { id: d.id, statut: 'echec' });
-      prevenirAgent({ ...d }, `[Demande Q${d.id}] « ${d.titre} » : Jacquard a redémarré pendant son exécution. Elle n'est pas rejouée (pour éviter de la faire deux fois). Vérifie son effet réel avant de la redemander.`, { relancer: false });
+      // Q253 (Astrolab, 07/12) : le message était posé SANS relancer l'agent ; son tour était fini (accord différé), donc le
+      // fil restait figé jusqu'à un « ok continue » de l’utilisateur (45 min). L'agent est maintenant relancé (comme après une
+      // validation), un peu après le démarrage pour ne pas croiser la reprise des tours ; l'action n'est toujours pas rejouée.
+      const texte = `[Demande Q${d.id}] « ${d.titre} » : Jacquard a redémarré pendant son exécution. Elle n'est pas rejouée automatiquement (pour éviter de la faire deux fois). Vérifie son effet réel : si elle n'a rien changé (lecture), redemande-la ; sinon continue ton travail sans elle.`;
+      const t = setTimeout(() => { try { prevenirAgent({ ...d }, texte); } catch (e) { console.error('accords', e.message); } }, delaiRepriseMs); t.unref?.();
     }
     return l.length;
   }

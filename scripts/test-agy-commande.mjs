@@ -86,7 +86,9 @@ const src = readFileSync(join(root, 'server', 'mcp-fichiers.mjs'), 'utf8');
 const bloc = src.slice(src.indexOf("name: 'commande'"), src.indexOf('].filter(o => ENV.JACQUARD_DIRS'));
 t('source : garde et lancement dans le même dossier réel, passé en cwd (rien interpolé)', /dossier = realpathSync\(dossier\)/.test(bloc) && /garde\('Bash', \{ command: a\.commande \}, dossier\)/.test(bloc) && /lancer\(g\.entree\?\.command \|\| a\.commande, dossier,/.test(bloc) && /evaluer\(\{ tool_name, tool_input, cwd, env: \{\}, tool_use_id \}\)/.test(src));
 t('passage de nuit : fiches a_verifier écartées sur tout le classement avant de garder les 3 premières', /prioritaires\(Infinity\)\.filter\(d => [^\n]*'a_verifier'[^\n]*\.slice\(0, 3\)/.test(readFileSync(join(root, 'server', 'feedback-erreurs.mjs'), 'utf8')));
-t('source : bubblewrap sans réseau, jeton vidé', /'--unshare-net'/.test(src) && /JACQUARD_TOKEN: ''/.test(src) && /bac à sable indisponible : commande refusée par prudence/.test(src));
+// Le lanceur bwrap est dans server/bac-isole.mjs (argsBwrap) depuis le garde par isolement (07/12).
+const srcBac = (() => { try { return readFileSync(new URL('../server/bac-isole.mjs', import.meta.url), 'utf8'); } catch { return ''; } })();
+t('source : bubblewrap sans réseau, jeton vidé', /'--unshare-net'/.test(src + srcBac) && /JACQUARD_TOKEN: ''/.test(src) && /bac à sable indisponible : commande refusée par prudence/.test(src));
 const agy = readFileSync(join(root, 'server', 'providers', 'agy-cli.mjs'), 'utf8'), codex = readFileSync(join(root, 'server', 'providers', 'codex-cli.mjs'), 'utf8');
 const bac = /JACQUARD_OUTILS: \(agent\.tools \|\| \[\]\)\.join\(','\)[^\n]*agent\.hooksSettings\?\.sandbox \? \{ JACQUARD_BAC_BASH: JSON\.stringify\(agent\.hooksSettings\.sandbox\) \}/;
 t('Antigravity et Codex : même bac à sable et mêmes outils du fil', bac.test(agy) && bac.test(codex));

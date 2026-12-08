@@ -111,7 +111,7 @@ function majSortie(bloc) {
   const etat = r.statut === 'pret' ? 'En attente du PC…' : r.statut === 'en_cours' ? (r.arret ? 'Arrêt en cours…' : 'En cours sur le PC…')
     : r.statut === 'refuse' ? 'Refusée sur le PC' : r.statut === 'expire' ? 'Pas de réponse du PC'
     : r.code === 0 ? 'Terminée' : r.code == null ? 'Arrêtée' : `Terminée avec une erreur (code ${r.code})`;
-  const quand = r.fini_le ? new Date(r.fini_le).toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : '';
+  const quand = r.fini_le ? new Date(r.fini_le).toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : '';
   const ouvert = !plies.has(bloc.dataset.cle);
   el.className = `cmd-run ${enCours ? 'run' : ok ? 'ok' : 'ko'}`;
   el.innerHTML = `<div class="cmd-run-h"><span class="cmd-pastille"></span><b>${X.esc(etat)}</b><span class="muted">${[duree(r.duree_ms), quand, r.force ? 'lancée malgré l’avis du garde' : ''].filter(Boolean).map(X.esc).join(' · ')}</span><span class="grow"></span>${enCours && !r.arret ? `<button type="button" class="btn sm" data-cmd-arreter="${r.id}">Arrêter</button>` : ''}${r.sortie ? `<button type="button" class="btn sm" data-cmd-copier-sortie>Copier la sortie</button><button type="button" class="btn sm" data-cmd-plier>${ouvert ? 'Masquer' : 'Afficher'}</button>` : ''}</div>${r.sortie && ouvert ? `<pre class="cmd-sortie">${X.esc(r.sortie)}</pre>` : !r.sortie && !enCours ? '<div class="muted cmd-vide">(aucune sortie)</div>' : ''}`;

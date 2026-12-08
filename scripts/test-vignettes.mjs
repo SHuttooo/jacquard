@@ -108,5 +108,50 @@ for (const u of ['ftp://a.com/x.png', 'gopher://a.com/', 'data:image/png;base64,
   const t0 = Date.now(); const rl = await vl.vignette('https://lent.shop.fr/x.png');
   check('Serveur qui ne répond pas : abandon au délai (6 s)', rl === null && Date.now() - t0 < 8000 && Date.now() - t0 >= 5500, String(Date.now() - t0)); }
 
+// ---------- 07/12 : « les images étaient toutes les mêmes » ----------
+{ const { imagesDePage, dimensions, imageDouteuse } = await import('../server/vignettes.mjs');
+  const png = (l, h) => { const b = Buffer.alloc(33); Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(b); b.writeUInt32BE(l, 16); b.writeUInt32BE(h, 20); return b; };
+  const page = '<meta property="og:image" content="https://cdn.x.fr/og.png"><script type="application/ld+json">{"@type":"Product","name":"RTX","image":["https://cdn.x.fr/rtx.jpg"]}</script>';
+  const l = imagesDePage(page, 'https://x.fr/p');
+  check('07/12 : photo du produit (JSON-LD) AVANT l\'og:image', l[0]?.url === 'https://cdn.x.fr/rtx.jpg' && l[1]?.url === 'https://cdn.x.fr/og.png', JSON.stringify(l));
+  check('07/12 : dimensions PNG lues', JSON.stringify(dimensions(png(1200, 630))) === '{"l":1200,"h":630}');
+  check('07/12 : bannière de partage 1200×630 jugée douteuse', !!imageDouteuse('https://x.fr/og.png', { l: 1200, h: 630 }, 'partage'));
+  check('07/12 : photo produit large (GPU 1200×630) gardée si elle vient du JSON-LD', !imageDouteuse('https://x.fr/gpu.png', { l: 1200, h: 630 }, 'produit'));
+  check('07/12 : logo jugé douteux', !!imageDouteuse('https://x.fr/img/logo-site.png', null));
+  check('07/12 : photo carrée normale acceptée', !imageDouteuse('https://x.fr/p/123.jpg', { l: 800, h: 800 }, 'partage'));
+
+  const BAN = png(1200, 630), CARRE = png(600, 600);
+  const P = {
+    'https://agreg.fr/a': () => rep(200, 'text/html', '<meta property="og:image" content="https://agreg.fr/og/a.png">'),
+    'https://agreg.fr/og/a.png': () => rep(200, 'image/png', BAN),
+    'https://agreg.fr/b': () => rep(200, 'text/html', '<meta property="og:image" content="https://agreg.fr/og/a.png">'),
+    'https://site.fr/c': () => rep(200, 'text/html', '<meta property="og:image" content="https://site.fr/share.png">'),
+    'https://site.fr/d': () => rep(200, 'text/html', '<meta property="og:image" content="https://site.fr/share.png">'),
+    'https://site.fr/share.png': () => rep(200, 'image/png', CARRE),
+    'https://shop2.fr/p': () => rep(200, 'text/html', '<meta property="og:image" content="https://shop2.fr/og.png"><img itemprop="image" src="/photo.png">'),
+    'https://shop2.fr/og.png': () => rep(200, 'image/png', BAN),
+    'https://shop2.fr/photo.png': () => rep(200, 'image/png', CARRE),
+    'https://amz.fr/dp/1': () => ({ ...rep(200, 'text/html; charset=utf-8', ''), headers: new Headers({ 'content-type': 'text/html', 'content-encoding': 'gzip' }), body: (async function* () { yield (await import('node:zlib')).gzipSync('<img id="landingImage" data-old-hires="https://m.amz.fr/I/71.png">'); })() }),
+    'https://m.amz.fr/I/71.png': () => rep(200, 'image/png', CARRE),
+  };
+  const v7 = createVignettes({ dataDir: mkdtempSync(join(tmpdir(), 'vig-')), lookup, fetch: async u => { const f = P[u]; if (!f) throw new Error('inconnu ' + u); return f(); } });
+  const ra = await v7.vignette('https://agreg.fr/a');
+  check('07/12 : bannière d\'agrégateur rendue mais marquée faible', ra && ra.faible === true, JSON.stringify(ra && { faible: ra.faible }));
+  await v7.vignette('https://site.fr/c'); const rd = await v7.vignette('https://site.fr/d');
+  check('07/12 : même image pour 2 pages d\'un site → générique (faible)', rd?.faible === true);
+  const rc = await v7.vignette('https://site.fr/c');
+  check('07/12 : … et la 1re page est requalifiée générique (cache)', rc?.faible === true);
+  const r2 = await v7.vignette('https://shop2.fr/p');
+  check('07/12 : photo itemprop préférée à la bannière og:image', r2 && !r2.faible && r2.corps.equals(CARRE));
+  const rz = await v7.vignette('https://amz.fr/dp/1');
+  check('07/12 : page compressée (gzip, Amazon) lue → photo trouvée', rz && rz.corps.equals(CARRE));
+
+  // Route : ?p=1 (carte produit) refuse une image faible ; essaie les adresses dans l'ordre.
+  const appelRoute = async url => { let st = 0, corps = null; const res = { writeHead: s => { st = s; }, end: b => { corps = b; } }; await v7.route({ url }, res, {}); return { st, corps }; };
+  check('07/12 : route p=1, seule une bannière → 404 (vignette propre côté carte)', (await appelRoute('/api/vignette?p=1&u=' + encodeURIComponent('https://agreg.fr/a'))).st === 404);
+  check('07/12 : route sans p, bannière acceptée (carte de lien)', (await appelRoute('/api/vignette?u=' + encodeURIComponent('https://agreg.fr/a'))).st === 200);
+  const rr = await appelRoute('/api/vignette?p=1&u=' + encodeURIComponent('https://agreg.fr/b') + '&u=' + encodeURIComponent('https://shop2.fr/p'));
+  check('07/12 : route p=1, 1re adresse faible → 2e adresse (marchand) utilisée', rr.st === 200 && rr.corps?.equals(CARRE)); }
+
 console.log(`\n${ok} OK, ${ko} échec(s)`);
 process.exit(ko ? 1 : 0);

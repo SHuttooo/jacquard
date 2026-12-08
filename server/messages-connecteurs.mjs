@@ -8,7 +8,7 @@
 // - Aucun connecteur n'expose d'outil aux agents. Les connecteurs non officiels (ponts WhatsApp, selfbots) ne sont PAS
 //   implémentés : risque de bannissement et contraires aux CGU (voir RESEAUX_INFO.risques).
 import { sourceGmail } from './messagerie.mjs';
-import { decoderEntites } from './messages-modele.mjs';
+import { decoderEntites, enTetesAutomatiques, corpsAutomatique } from './messages-modele.mjs';
 
 export const RESEAUX_INFO = {
   gmail: { lecture: 'api', envoi: 'carte', comment: 'Déjà relié (Réglages › Messagerie). « Synchroniser » range les mails récents dans la boîte unifiée.', risques: 'Faible : API officielle Google. Jeton du mode Test : 7 jours.' },
@@ -34,19 +34,24 @@ export async function synchroniserGmail(boite, gmail, compte, { requete = '', ma
   const liste = await s.lister({ requete, max });
   const moi = adresses.map(a => String(a).toLowerCase());
   const nouveaux = [];
+  let reclasses = 0;
   for (const m of liste) {
     const existe = boite.db.prepare('SELECT 1 FROM messages WHERE reseau = ? AND compte = ? AND id = ?').get('gmail', compte, String(m.id));
-    if (existe) continue;
+    // En-têtes d'envoi en nombre (List-Unsubscribe, List-Id, Auto-Submitted, Precedence) lus dans les métadonnées de la liste :
+    // un mail déjà rangé est reclassé « automatique » (plus « à répondre ») sans être relu.
+    const autoListe = enTetesAutomatiques(m.entetes_auto);
+    if (existe) { if (autoListe && boite.marquerAutomatique?.('gmail', compte, m.id, autoListe)) reclasses++; continue; }
     let l; try { l = await s.lire(m.id); } catch { continue; }
+    const auto = autoListe || enTetesAutomatiques(l.entetes_auto) || corpsAutomatique(l.texte); // 07/12 : lien de désinscription dans le corps
     l = { ...l, objet: decoderEntites(l.objet || ''), de_nom: l.de_nom ? decoderEntites(l.de_nom) : l.de_nom, texte: l.texte ? decoderEntites(l.texte) : l.texte, extrait: l.extrait ? decoderEntites(l.extrait) : l.extrait };
     nouveaux.push({ reseau: 'gmail', compte, conversation: l.fil || m.fil || m.id, conversation_titre: String(l.objet || '').replace(/^\s*((re|ré|rép|tr|fwd?)\s*:\s*)+/i, '') || l.objet, id: m.id,
       de: { nom: l.de_nom || l.de, id: l.de_adresse || '' }, moi: moi.includes(String(l.de_adresse || '').toLowerCase()), date: l.date, texte: `${l.objet}\n\n${l.texte || l.extrait || ''}`.trim(),
       lu: !m.non_lu, pieces_jointes: (l.pieces_jointes || []).map(p => ({ nom: p.nom || p.filename || 'piece-jointe', type: p.type || p.mimeType || null, taille: p.taille || null })),
-      meta: { message_id: l.message_id, references: l.references, repondre_a: l.repondre_a, fil: l.fil || m.fil, objet: l.objet, a: l.a, cc: l.cc } });
+      meta: { message_id: l.message_id, references: l.references, repondre_a: l.repondre_a, fil: l.fil || m.fil, objet: l.objet, a: l.a, cc: l.cc, ...(auto ? { auto } : {}), ...(l.images_distantes?.length ? { images_distantes: l.images_distantes } : {}) } });
   }
   const r = boite.ajouter(nouveaux, { origine: 'gmail', nom: `gmail:${compte}`, format: 'gmail-api' });
   boite.curseur(`gmail:${compte}`, new Date().toISOString());
-  return { ...r, vus: liste.length };
+  return { ...r, vus: liste.length, reclasses };
 }
 
 // ---------------- Discord : bot officiel (prêt, pas relié) ----------------
@@ -76,7 +81,7 @@ export function connecteurDiscordBot({ jeton, salons = [], fetch: f = globalThis
           l.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
           for (const m of l) msgs.push({ reseau: 'discord', compte: 'bot', conversation: salon, conversation_titre: info.name ? `#${info.name}` : `Salon ${salon}`, id: m.id,
             de: { nom: m.author?.global_name || m.author?.username || 'inconnu', id: m.author?.id || '' }, moi: moiIds.includes(m.author?.id), date: m.timestamp, texte: m.content || '',
-            pieces_jointes: (m.attachments || []).map(a => ({ nom: a.filename, type: a.content_type || null, taille: a.size || null })), meta: { salon: info.name || salon } });
+            pieces_jointes: (m.attachments || []).map(a => ({ nom: a.filename, type: a.content_type || null, taille: a.size || null, ...(a.url ? { source: a.url } : {}) })), meta: { salon: info.name || salon } });
           apres = l.at(-1).id;
           if (l.length < 100) break;
         }

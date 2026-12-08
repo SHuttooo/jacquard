@@ -8,11 +8,12 @@ const PAGE = 60, PAGE_FIL = 200;
 const PERIODES = [['', 'Tout'], ['7j', '7 jours'], ['30j', '30 jours'], ['3m', '3 mois'], ['12m', '12 mois']];
 const COULEURS = { 'claude-code': '#d97757', 'claude-ai': '#c96442', chatgpt: '#10a37f', gemini: '#4285f4', antigravity: '#8b5cf6', codex: '#0ea5e9', discord: '#5865f2', jacquard: '#e5b32b', vocal: '#94a3b8' };
 const couleur = s => COULEURS[String(s || '').split('/')[0]] || '#94a3b8';
-const jour = iso => iso ? new Date(iso).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-const quand = iso => iso ? new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-const court = iso => { if (!iso) return ''; const d = new Date(iso), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : d.getFullYear() === n.getFullYear() ? d.toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' }) : d.toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: '2-digit' }); };
+const jour = iso => iso ? new Date(iso).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const quand = iso => iso ? new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const court = iso => { if (!iso) return ''; const d = new Date(iso), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : d.getFullYear() === n.getFullYear() ? d.toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' }) : d.toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: '2-digit' }); };
 const TEL = () => matchMedia('(max-width: 760px)').matches;
 
+import { ic } from './icones.js'; // jeu d'icônes commun (V1 Jacquard)
 export async function renderArchives(v, { api, esc, md, toast, confirmer = async t => confirm(t), focus = null }) {
   const params = (extra = {}) => {
     const u = new URLSearchParams();
@@ -102,7 +103,7 @@ export async function renderArchives(v, { api, esc, md, toast, confirmer = async
   const nomAuteur = m => m.auteur === 'proprio' ? 'Toi' : m.role === 'assistant' ? (m.modele || m.auteur || 'Assistant') : m.role === 'tool' ? 'Outil' : m.role === 'system' ? 'Système' : (m.auteur || 'Inconnu');
   function message(m) {
     const moi = m.auteur === 'proprio';
-    const pj = m.pieces_jointes?.length ? `<div class="ac-pj">${m.pieces_jointes.map(p => `<span class="chip">📎 ${esc(p)}</span>`).join('')}</div>` : '';
+    const pj = m.pieces_jointes?.length ? `<div class="ac-pj">${m.pieces_jointes.map(p => `<span class="chip">${ic('clip')} ${esc(p)}</span>`).join('')}</div>` : '';
     const etiquettes = [m.branche_alternative ? '<span class="ac-etq" title="Réponse régénérée ou message modifié : pas sur la branche finale">branche alternative</span>' : '', m.dicte ? '<span class="ac-etq">dicté</span>' : '', m.tronque ? `<span class="ac-etq">tronqué (${Math.round(m.tronque / 1000)} k caractères)</span>` : ''].join('');
     const corps = m.masque ? `<div class="ac-masque">${esc(m.texte)}</div>` : m.role === 'tool' || m.role === 'system' ? `<pre class="ac-outil">${esc(m.texte)}</pre>` : moi ? `<div class="m-user">${esc(m.texte)}</div>` : `<div class="m-body">${md(m.texte)}</div>`;
     return `<div class="ac-msg ${moi ? 'moi' : m.role === 'tool' || m.role === 'system' ? 'outil' : 'autre'}" data-n="${m.n}">

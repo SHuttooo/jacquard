@@ -47,7 +47,7 @@ const duree = ms => {
 };
 const depuis = iso => iso ? duree(Date.now() - Date.parse(iso)) : '';
 // #96 : euros (équivalent API, comme la page Usage), calculés par le serveur.
-const eur = v => v == null ? '' : `${Number(v).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { minimumFractionDigits: v > 0 && v < 0.1 ? 3 : 2, maximumFractionDigits: v > 0 && v < 0.1 ? 3 : 2 })} €`;
+const eur = v => v == null ? '' : `${Number(v).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { minimumFractionDigits: v > 0 && v < 0.1 ? 3 : 2, maximumFractionDigits: v > 0 && v < 0.1 ? 3 : 2 })} €`;
 const coutAgent = c => !c || (c.session_eur == null && c.fil_eur == null) ? '' : `<span class="ec-cout" title="Coût en équivalent API (tes abonnements ne sont pas facturés à l’usage) : session en cours de l’agent, puis tout son fil (${c.tours || 0} tour${(c.tours || 0) > 1 ? 's' : ''})">${c.session_eur != null ? `${eur(c.session_eur)} session` : ''}${c.session_eur != null && c.fil_eur != null && c.fil_eur !== c.session_eur ? ' · ' : ''}${c.fil_eur != null && c.fil_eur !== c.session_eur ? `${eur(c.fil_eur)} fil` : ''}</span>`;
 const portTxt = p => `${p.ecoute === 'localhost' ? 'localhost' : p.ecoute === 'toutes' ? '0.0.0.0' : ''}:${p.port}`;
 const ETAT = { en_cours: 'travaille', file: 'en file', attend: 'attend ton accord', verification: 'vérification', pret: 'part vers le PC', analyse: 'vérification du garde', analyse_en_cours: 'vérification du garde' };

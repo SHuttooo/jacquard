@@ -37,7 +37,7 @@ const long = n => { let t = ''; const b = 'Remplissage sur la locomotion des hum
   const gros = preparerAppelAgy(t2, {});
   const c2 = JSON.parse(gros.stdin).message.content;
   check(`200 000 caractères (> ${AGY_MAX_DIRECT} o) : fichier de contexte + --add-dir`, gros.dossier && existsSync(join(gros.dossier, 'contexte.md')) && gros.args[gros.args.indexOf('--add-dir') + 1] === gros.dossier, gros.args.join(' '));
-  check('Le message court désigne le fichier, aucun argument long', c2.includes(join(gros.dossier, 'contexte.md')) && c2.length < 1000 && gros.args.every(a => a.length < 1000), c2);
+  check('Le message désigne le fichier (milieu omis), sous le seuil direct (point 17, 07/12 : début et fin dans le message), aucun argument long', c2.includes(join(gros.dossier, 'contexte.md')) && Buffer.byteLength(c2, 'utf8') <= AGY_MAX_DIRECT && gros.args.every(a => a.length < 1000), c2);
   rmSync(gros.dossier, { recursive: true, force: true });
 }
 
@@ -53,7 +53,7 @@ let entree = ''; process.stdin.on('data', d => entree += d); process.stdin.on('e
   if (a.includes('-p') || a[a.indexOf('--input-format') + 1] !== 'stream-json') { console.error('mauvais appel'); process.exit(2); }
   const m = JSON.parse(entree.trim().split('\\n')[0]);
   let t = m.message.content;
-  const f = /dans le fichier (\\S+contexte\\.md)/.exec(t); if (f) t = fs.readFileSync(f[1], 'utf8');
+  const f = /(?:dans le|du) fichier (\\S+contexte\\.md)/.exec(t); if (f) t = fs.readFileSync(f[1], 'utf8');
   if (fs.existsSync(${JSON.stringify(join(dir, 'panne'))}) || t.endsWith('PANNE')) { console.error('panne simulée de Gemini'); process.exit(1); }
   const cid = a.includes('--conversation') ? a[a.indexOf('--conversation') + 1] : 'cid-1';
   const delai = /LENT/.test(t) ? 500 : 0;

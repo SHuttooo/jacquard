@@ -90,7 +90,15 @@ try {
   const c2 = await nas.f('/api/projects', { method: 'POST', body: { name: 'Essai', rediger: false } });
   const pid = c2.project?.id;
   const d1 = pid ? await nas.f(`/api/projects/${pid}`, { method: 'PATCH', body: { niveau: 'execution' } }) : { status: 0 };
-  check('NAS : passer un projet en niveau Exécution SANS jeton → phrase exigée', d1.status === 403 && d1.confiance === true, JSON.stringify(d1));
+  // 07/12 (L’utilisateur : « si je suis connecté, je peux faire ce que je veux ») : Exécution sans phrase, mais journalisé.
+  check('NAS : passer un projet en niveau Exécution avec sa session, SANS jeton → accepté sans phrase', d1.status === 200 && d1.niveau === 'execution', JSON.stringify(d1));
+  // 07/12 : un changement de connecteurs sans confiance n'est plus retiré en silence (200 trompeur) : phrase exigée.
+  const k1 = pid ? await nas.f(`/api/projects/${pid}`, { method: 'PATCH', body: { connecteurs: ['drive'] } }) : { status: 0 };
+  check('NAS : activer un connecteur SANS jeton → phrase exigée (403 confiance), pas un faux succès', k1.status === 403 && k1.confiance === true, JSON.stringify(k1));
+  const k2 = pid ? await nas.f(`/api/projects/${pid}`, { method: 'PATCH', body: { name: 'Essai renommé', connecteurs: [] } }) : { status: 0 };
+  check('NAS : formulaire qui renvoie les mêmes connecteurs SANS jeton → le reste s\'enregistre', k2.status === 200 && k2.name === 'Essai renommé', JSON.stringify(k2));
+  const k3 = pid ? await nas.f(`/api/projects/${pid}`, { method: 'PATCH', body: { connecteurs: ['drive'] }, headers: I }) : { status: 0 };
+  check('NAS : activer un connecteur AVEC le jeton interne → enregistré', k3.status === 200 && JSON.parse(k3.connecteurs || '[]').includes('drive'), JSON.stringify(k3));
   const c3 = await nas.f('/api/comptes', { method: 'POST', body: { identifiant: 'invite', nom: 'Invité', phrase: 'une autre phrase longue' }, headers: I });
   check('NAS : même action AVEC le jeton interne → acceptée (201)', c3.status === 201, JSON.stringify(c3));
   const A = join(nas.dir, 'secrets', 'audit');

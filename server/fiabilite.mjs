@@ -161,6 +161,8 @@ export const attendre = (ms, signal) => new Promise(ok => {
 });
 
 // ---------- Journal des tours ----------
+export const CAUSE_ARRET_CONTROLE = 'arret_controle';
+export const MAX_REPRISES_GRATUITES = 5;
 export function createFiabilite({ db, instance = randomUUID().slice(0, 8), tailleTampon = 1000 }) {
   db.raw.exec(`CREATE TABLE IF NOT EXISTS tours (
     id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, project_id TEXT, message_id INTEGER, kind TEXT,
@@ -174,9 +176,18 @@ export function createFiabilite({ db, instance = randomUUID().slice(0, 8), taill
   // Reprise exacte (lot G, 06/12) : lien vers le tour coupé que ce tour reprend (chaîne des reprises, server/etapes-tour.mjs).
   try { if (!db.raw.prepare(`PRAGMA table_info(tours)`).all().some(c => c.name === 'reprise_de')) db.raw.exec(`ALTER TABLE tours ADD COLUMN reprise_de INTEGER`); } catch {}
   const now = () => new Date().toISOString();
+  // Arrêt CONTRÔLÉ (07/12, fix/reprise-apres-maj) : un tour coupé par une mise en service ou un redémarrage voulu (SIGTERM :
+  // maj.sh, mise-en-service-nas.sh, docker restart) porte la cause « arret_controle ». Sa reprise ne consomme pas une des
+  // reprises automatiques du fil (au plus MAX_REPRISES_GRATUITES d'affilée dans une chaîne : un tour qui provoquerait
+  // lui-même chaque redémarrage ne repart pas sans fin).
+  const gratuitesChaine = id => { let n = 0, t = db.raw.prepare(`SELECT cause, reprise_de FROM tours WHERE id = ?`).get(id); const vus = new Set();
+    while (t && t.cause === CAUSE_ARRET_CONTROLE && !vus.has(id)) { vus.add(id); n++; id = t.reprise_de; t = id ? db.raw.prepare(`SELECT cause, reprise_de FROM tours WHERE id = ?`).get(id) : null; } return n; };
   const tours = {
+    gratuitesChaine,
     debut: ({ thread_id, project_id, message_id, kind, reprise_de = null }) => {
-      const reprises = reprise_de ? (db.raw.prepare(`SELECT reprises FROM tours WHERE id = ?`).get(reprise_de)?.reprises || 0) + 1 : 0;
+      const p = reprise_de ? db.raw.prepare(`SELECT reprises, cause FROM tours WHERE id = ?`).get(reprise_de) : null;
+      const gratuite = p?.cause === CAUSE_ARRET_CONTROLE && gratuitesChaine(reprise_de) <= MAX_REPRISES_GRATUITES;
+      const reprises = p ? (p.reprises || 0) + (gratuite ? 0 : 1) : 0;
       return Number(db.raw.prepare(`INSERT INTO tours(thread_id, project_id, message_id, kind, instance, reprises, reprise_de, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(thread_id, project_id ?? null, message_id ?? null, kind ?? null, instance, reprises, reprise_de ?? null, now()).lastInsertRowid);
     },
@@ -191,6 +202,8 @@ export function createFiabilite({ db, instance = randomUUID().slice(0, 8), taill
         .run(etat, erreur ? String(erreur).slice(0, 2000) : null, cause ?? (erreur ? classerErreur(erreur) : null), now(), id),
     marquer: (id, etat, cause) => db.raw.prepare(`UPDATE tours SET etat = ?, cause = COALESCE(?, cause), ended_at = COALESCE(ended_at, ?) WHERE id = ?`).run(etat, cause ?? null, now(), id),
     get: id => db.raw.prepare(`SELECT * FROM tours WHERE id = ?`).get(id),
+    /** Arrêt contrôlé (SIGTERM) : les tours encore en cours sont notés « arret_controle », toujours en cours (repris au démarrage). */
+    arretControle: ids => { let n = 0; for (const id of ids) n += db.raw.prepare(`UPDATE tours SET cause = ? WHERE id = ? AND etat = 'en_cours'`).run(CAUSE_ARRET_CONTROLE, id).changes; return n; },
     /** Tours « en cours » qui ne tournent plus : instance précédente (redémarrage) ou fil absent de `running`. */
     orphelins: (running) => db.raw.prepare(`SELECT * FROM tours WHERE etat = 'en_cours' ORDER BY id`).all()
       .filter(t => t.instance !== instance || !running.has(t.thread_id)),

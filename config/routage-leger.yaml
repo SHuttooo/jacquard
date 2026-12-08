@@ -32,12 +32,13 @@ types:
     effort: low
   achat:
     nom: comparatif d'achat
-    # Second audit du 03/12 (défaut 21) : intention d'ACHAT (verbe, budget, prix) + un OBJET à acheter + un choix ; un seul
-    # mot matériel (« routeur ») ou un prix cité dans un audit ne suffit plus.
+    # Second audit du 03/12 (défaut 21) + essai réel du 07/12 : intention d'ACHAT (verbe, budget, prix, pas/moins cher,
+    # bons plans, marchand) + un OBJET à acheter (y compris composants PC, consoles, bons plans) + une action/demande ;
+    # un seul mot matériel (« routeur ») ou un prix cité dans un audit ne suffit pas.
     detecter:
-      - '(\b(achats?|acheter|achete\w*|commander|m.offrir|budget|prix|promo\w*|soldes?|amazon|fnac|boulanger|ldlc|cdiscount)\b|moins de \d+ ?(€|euros?)|€)'
-      - '\b(souris|claviers?|casques?|ecouteurs?|ecrans?|moniteurs?|ordinateurs?|portables?|pc|smartphones?|telephones?|tablettes?|imprimantes?|disques?|ssd|chargeurs?|cables?|webcams?|enceintes?|routeurs?|aspirateurs?|montres?|appareils?|produits?|modeles?|articles?)\b'
-      - '\b(compar\w*|choisi\w*|lequel|laquelle|lesquel\w*|meilleur\w*|conseill\w*|recommand\w*|quel|quelle|quels|quelles|vaut|vaux|acheter|achete\w*|commander)\b'
+      - '(\b(achats?|acheter|achete\w*|commander|m.offrir|budget|prix|pas cher\w*|moins cher\w*|bons? plans?|promo\w*|soldes?|dealabs|amazon|fnac|boulanger|ldlc|materiel\.net|cdiscount|topachat|grosbill|idealo|ledenicheur|cadeau\w*|ou acheter)\b|moins de \d+ ?(€|euros?)|€)'
+      - '\b(souris|claviers?|casques?|ecouteurs?|ecrans?|moniteurs?|ordinateurs?|portables?|pc|smartphones?|telephones?|tablettes?|imprimantes?|disques?|ssd|nvme|cartes? graphiques?|gpu|processeurs?|cpu|ram|cartes? meres?|alimentations?|boitiers?|consoles?|switch|ps5|xbox|manettes?|chargeurs?|cables?|webcams?|micros?|enceintes?|routeurs?|aspirateurs?|montres?|tv|teles?|videoprojecteurs?|appareils?|produits?|modeles?|articles?|bons? plans?|dealabs)\b'
+      - '\b(compar\w*|choisi\w*|lequel|laquelle|lesquel\w*|meilleur\w*|conseill\w*|recommand\w*|quel|quelle|quels|quelles|vaut|vaux|acheter|achete\w*|commander|trouve\w*|cherche\w*|liste\w*|pas cher\w*|moins cher\w*|bons? plans?|promo\w*|soldes?|dealabs|ou acheter)\b'
     modele: sonnet
     effort: low
   tri:

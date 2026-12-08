@@ -157,6 +157,17 @@ try {
   ex.demarrer(); for (let i = 0; i < 40 && !envois.length; i++) await new Promise(ok => setTimeout(ok, 50)); ex.arreter();
   check('Exécuteur : « Aucun accès » → refus renvoyé au NAS, rien lancé', envois[0]?.refus === true && /coupé/.test(envois[0]?.sortie || ''), JSON.stringify(envois));
   check('Exécuteur annonce la capacité « acces »', ex.capacites.includes('acces'));
+  // 07/12 soir (Q250, Build.bat) : skills d'un dépôt lisibles, secrets de .claude toujours protégés ; Program Files hors
+  // des zones « secrets » données au garde (lancer Build.bat permis), toujours zone pour un dossier de travail.
+  check('Zone : <dépôt>\\.claude\\skills\\…\\SKILL.md lisible', !ZP.zoneDe('C:/Users/M/Documents/Projets/Astrolab/.claude/skills/x/SKILL.md') && !ZP.zoneCitee('Get-Content "C:\\P\\Astrolab\\.claude\\skills\\x\\SKILL.md"'));
+  check('Zone : .claude (jetons, réglages, hooks) toujours protégé', ['C:/Users/M/.claude/.credentials.json', 'C:/Users/M/.claude', 'C:/P/Astrolab/.claude/settings.json', 'C:/P/Astrolab/.claude/hooks/g.ps1'].every(c => ZP.zoneDe(c)) && !!ZP.zoneCitee('type C:\\Users\\M\\.claude\\.credentials.json'));
+  { const s = ZP.cheminsSecrets({ SystemDrive: 'C:' }, 'C:\\Users\\M');
+    check('Garde : Program Files hors des secrets, .ssh et .claude dedans', !s.some(c => /program files/i.test(c)) && s.some(c => /\.ssh$/.test(c)) && s.some(c => /\.claude$/.test(c)));
+    check('Dossier de travail dans Program Files : toujours zone protégée', !!ZP.zoneDe('C:/Program Files/Epic Games/UE_5.6')); }
+  check('Zone : .claude de la maison protégé même pour skills, « .. » résolu',
+    ['C:/Users/M/.claude/skills/x/SKILL.md', 'C:/Users/M/.claude/commands/a.md', 'C:/P/Astrolab/.claude/skills/../settings.json', 'C:/P/Astrolab/.claude/skills/x/../../hooks/g.ps1', '/home/m/.claude/skills/x'].every(c => ZP.zoneDe(c))
+    && ['Get-Content ~\\.claude\\skills\\x\\SKILL.md', 'type %USERPROFILE%\\.claude\\skills\\a', 'gc $env:USERPROFILE\\.claude\\agents\\a.md', 'cat C:\\Users\\M\\.claude\\skills\\a', 'cat /home/m/.claude/skills/a', 'cat $HOME/.claude/skills/a'].every(c => ZP.zoneCitee(c))
+    && !ZP.zoneDe('C:/Users/M/Jacquard/code/.claude/skills/a/SKILL.md') && !ZP.zoneCitee('Get-Content C:\\Users\\M\\Jacquard\\code\\.claude\\skills\\a\\SKILL.md'));
 } catch (e) { check('Banc sans exception', false, e.stack || e.message); }
 finally { srv.kill(); try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 console.log(`\ntest-mode-acces : ${ok} OK, ${ko} échec(s)`);

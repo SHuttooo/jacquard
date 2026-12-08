@@ -22,6 +22,9 @@ intouchables:
   - '/data/regles-autorisees\.json$'                 # règles « toujours autoriser » de l’utilisateur (un agent s'y ajouterait des droits)
   - '/jacquard/hote(/|$)|^/hote(/|$)'                  # scripts de l'hôte (maj.sh, sauvegardes, ancre du journal)
   - '/_sauvegardes[^/]*(/|$)|/_corbeille[^/]*(/|$)'  # sauvegardes et corbeilles faites à la main
+  # Sauvegardes réelles relevées sur le NAS le 07/12 (lecture seule, garde-isolement) : jamais montées dans le bac non plus.
+  - '/_sauvegarde[^/]*(/|$)|/backup-scheduler(/|$)|/relais-deploiement/sauvegardes(/|$)|/immich/backups(/|$)'
+  - '/MobileBackup(/|$)|/@ugvault(/|$)|/RESTORE-DONE(/|$)'
   - '(^/app|/Projets/jacquard)/server/garde-evaluer\.mjs$|(^/app|/Projets/jacquard)/server/droits\.mjs$'   # chargés par le garde
   - '^[a-z]:/(windows|program files( \(x86\))?|programdata)(/|$)'   # système et programmes du PC (accès « Tout le PC », N1 du 30/11)
 
@@ -38,6 +41,7 @@ insupprimables:
 # C'est la liste de la version EN SERVICE qui compte : une mise à jour ne peut pas se retirer elle-même du noyau.
 noyau:
   - '^server/garde\.mjs$'                                   # le garde
+  - '^server/bac-isole\.mjs$'                               # ce que voit le bac des agents (garde par isolement, 07/12)
   - '^config/(protege|regles)\.yaml$'                       # ses listes et ses règles
   - '^server/(promotion|mises-a-jour|versions)\.mjs$'       # la porte de promotion elle-même
   - '^scripts/maj(-auto)?\.mjs$|^deploy/nas/maj\.sh$'       # ce qui l'exécute côté hôte (dont la décision des redémarrages auto)
@@ -64,17 +68,21 @@ accord_deploiement:
   # l'interface change) ; aucun fichier du noyau ni de la liste EXCLUS_AUTO de server/accord-deploiement.mjs (garde,
   # config/, accords, envois, déploiement, PC, Electron, chaîne du « vert », tests et lanceurs de tests — sauf un NOUVEAU
   # scripts/test-*.mjs ajouté, accord écrit du 03/12/2026 14 h 55 « ok tests ajoutés hors exclusions » ; modifier,
-  # supprimer ou renommer un test, tests-connus.yaml ou un lanceur reste exclu) ; au plus par_jour (≤ 2) par 24 h ; dans la fenêtre (Paris) ;
+  # supprimer ou renommer un test, tests-connus.yaml ou un lanceur reste exclu) ; au plus par_jour (≤ 8 depuis le 07/12) par 24 h ; dans la fenêtre (Paris) ;
   # verrou des charges lourdes libre ; suite de la nuit sans rouge non résolu ; l’utilisateur silencieux depuis calme_min ;
   # santé bonne. Résumé posté après coup dans « Évolution — mises en service ». Retour arrière → fiche bloquante et
   # pause jusqu'à « ok auto » écrit par l’utilisateur dans ce fil. exclus : motifs EN PLUS (jamais en moins).
   # Accord écrit de l’utilisateur le 02/12/2026 à 16 h 05 (Paris), dans le fil du projet Claude « Suivi utilisateur » :
   # « oui, passe auto_si_vert dans protege.yaml sur evolution/autonomie-2 ». Pour revenir : ok_next.
   mode: auto_si_vert         # ok_next | auto_si_vert
+  # Livraison au fil de l'eau (07/12, phrase de l’utilisateur à venir) : chaque lot vert part dès qu'il l'est, de 0 h à 7 h,
+  # au plus 8 par 24 h ; la dernière suite complète verte (cette nuit ou la précédente) sur un ancêtre de next suffit ;
+  # retour arrière automatique inchangé. Pour revenir : par_jour 2, fenetre 02:00 → 06:00, suite meme_commit.
   auto:
-    par_jour: 2
-    fenetre: ['02:00', '06:00']
+    par_jour: 8
+    fenetre: ['00:00', '07:00']
     calme_min: 30
+    suite: derniere_verte
     exclus: []
 
 # Accord tiré d'un message de l’utilisateur transmis tel quel par un autre fil (03/12, server/accord-transmis.mjs) : quand le

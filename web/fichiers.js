@@ -99,7 +99,7 @@ async function chargerLieux() {
 //    groupe ; retenu sur cet appareil, « Ordre par défaut » le remet.
 const LS_ORDRE = 'jacquard.fichiers.ordre';
 const lireOrdre = () => { try { const o = JSON.parse(localStorage.getItem(LS_ORDRE) || '[]'); return Array.isArray(o) ? o : []; } catch { return []; } };
-const ORDRE_PC = ['Bureau', 'Documents', 'Téléchargements', 'Projets', 'Dossier de Jacquard', 'Dossier personnel'];
+const ORDRE_PC = ['Bureau', 'Documents', 'Téléchargements', 'Projets', 'Dossier de Jacquard', 'Dossier de Jacquard', 'Dossier personnel'];
 /** Lieux du PC → { rapides, disques }, sans doublon (même chemin, casse et barre finale ignorées). Pur, testé. */
 export function rangerLieuxPC(lieux = []) {
   const vus = new Set(), rapides = [], disques = [];

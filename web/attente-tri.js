@@ -46,7 +46,7 @@ export function trierTachesFond(taches = []) {
 export function texteReprise(t, { maintenant = Date.now() } = {}) {
   const q = t?.reprise_le ? Date.parse(t.reprise_le) : NaN;
   if (Number.isFinite(q) && q > maintenant) {
-    const h = new Date(q).toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).replace(':', 'h');
+    const h = new Date(q).toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).replace(':', 'h');
     return `reprend à ${h}`;
   }
   if (Number.isFinite(q)) return 'reprend dès que possible';
@@ -120,4 +120,16 @@ export const texteTachesFond = n => `${n} tâche${n > 1 ? 's' : ''} de fond n’
 export function titreCourt(s, max = 70) {
   const t = String(s || '').replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max - 1).replace(/\s+\S*$/, '') + '…' : t;
+}
+/** Le verdict des tâches arrive en objet ou en JSON depuis SQLite. */
+export function lireVerdictTache(verdict) {
+  if (typeof verdict !== 'string') return verdict;
+  try { return JSON.parse(verdict); } catch { return null; }
+}
+
+export function bilanVerdictTache(valeur) {
+  const verdict = lireVerdictTache(valeur);
+  const manque = Array.isArray(verdict?.manque) ? verdict.manque.filter(Boolean) : [];
+  const reste = manque.length ? `Reste à faire : ${manque.join(' ; ').replace(/\.$/, '')}.` : '';
+  return [verdict?.probleme, reste].filter(Boolean).join(' ');
 }

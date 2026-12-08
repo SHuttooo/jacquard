@@ -14,7 +14,7 @@ import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const sansAccents = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '');
-const forme = s => ` ${sansAccents(s).toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
+const forme = s => ` ${sansAccents(s).toLowerCase().replace(/[’']/g, "'").replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2').replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
 const VIDES = new Set('dans pour avec sans sous plus moins tres tout tous toute toutes cette celle celui leur leurs nous vous elle elles sont etre avoir fait faire aussi comme mais donc alors depuis entre chez vers quand dont que qui quoi les des une un le la de du et en au aux il je mon ma mes son sa ses est'.split(' '));
 const mots = t => (forme(t).match(/[a-z0-9]+/g) || []).filter(w => (w.length >= 3 || /\d/.test(w)) && !VIDES.has(w));
 const empreinte = t => createHash('sha256').update(forme(t)).digest('hex');
@@ -31,7 +31,9 @@ export function correspond(ligne, texte) {
   const mx = [...new Set(mots(texte))];
   if (mx.length < 2) return false;
   const ml = new Set(fl.match(/[a-z0-9]+/g) || []);
-  return mx.every(w => ml.has(w));
+  if (mx.every(w => ml.has(w))) return true;
+  // Reformulation (« réponses courtes » pour « réponses très courtes ») : au moins 3 mots porteurs et 75 % présents.
+  return mx.length >= 3 && mx.filter(w => ml.has(w)).length / mx.length >= 0.75;
 }
 
 /** Lignes d'un texte qui parlent de X : [{ n (1-based), ligne }]. Pur. */

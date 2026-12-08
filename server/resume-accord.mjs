@@ -51,7 +51,9 @@ function analyserSegment(seg, ch) {
   }
   if (cmd === 'sed') return /(^|\s)-\w*i/.test(argsTexte) ? { categorie: 'ecriture', quoi: `modifie ${cibles.join(', ') || 'un fichier'} sur place (sed -i)`, cibles } : { categorie: 'lecture', quoi: 'transforme du texte (sed, sans écrire)', cibles };
   if (cmd === 'git') {
-    const sous = args.find(a => !/^-/.test(a)) || '';
+    // 08/12 (carte Q263) : « git -C <dossier> log » donnait la sous-commande « <dossier> » → « modifie le dépôt ».
+    // Les options globales à valeur (-C, -c, --git-dir, --work-tree, --namespace) sont sautées avec leur valeur.
+    const sous = args.find((a, i) => !/^-/.test(a) && !/^(-C|-c|--git-dir|--work-tree|--namespace)$/.test(args[i - 1] || '')) || '';
     if (GIT_RESEAU.has(sous)) return { categorie: 'reseau', quoi: `git ${sous}${sous === 'push' ? ' (envoie des commits)' : ' (télécharge)'}`, cibles, envoi: sous === 'push' };
     if (GIT_SUPPR.has(sous) || (sous === 'reset' && /--hard/.test(argsTexte)) || (sous === 'checkout' && /\s--\s|(^|\s)\.$/.test(` ${argsTexte}`))) return { categorie: 'suppression', quoi: `git ${sous} (efface des modifications ou des fichiers)`, cibles };
     if (sous === 'config' && !/--(get|list|l)\b|-l\b/.test(argsTexte) && args.filter(a => !/^-/.test(a)).length >= 3) return { categorie: 'ecriture', quoi: 'change la configuration git', cibles: [] };

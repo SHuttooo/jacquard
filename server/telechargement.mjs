@@ -19,6 +19,7 @@
 //  - seul le texte visible de la page est gardé (2 Mo au plus) ; l'adresse finale est recontrôlée.
 import http from 'node:http';
 import https from 'node:https';
+import zlib from 'node:zlib';
 import dns from 'node:dns';
 import net from 'node:net';
 import { mkdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
@@ -33,6 +34,52 @@ export const TYPES_PERMIS = [/^image\//, /^application\/pdf$/, /^text\/plain$/, 
 import { offreDePage, produitsDeListe, TUILES_JS, estRechercheMarchande } from './offres.mjs'; // prix, port, stock, vendeur, avis lus dans la page (03/12)
 
 export const TYPES_PAGE = [/^text\/html$/, /^application\/xhtml\+xml$/];
+// Flux RSS / Atom (07/12) : bons plans Dealabs, nouveautés d'un marchand… lus comme une liste de produits.
+export const TYPES_FLUX = [/^application\/(rss|atom)\+xml$/, /^(text|application)\/xml$/];
+const estFlux = (type, donnees) => TYPES_FLUX.some(rx => rx.test(type)) && /<(rss|feed|rdf:RDF)\b/i.test(donnees.subarray(0, 2000).toString('utf8'));
+
+/** Corps décompressé (gzip, deflate, br), borné à max octets ; tel quel sinon. */
+export function decompresser(donnees, encodage, max = MAX_OCTETS) {
+  const e = String(encodage || '').trim().toLowerCase();
+  if (!/^(gzip|x-gzip|deflate|br)$/.test(e)) return donnees;
+  try {
+    if (e === 'br') return zlib.brotliDecompressSync(donnees, { maxOutputLength: max });
+    const o = { maxOutputLength: max, finishFlush: zlib.constants.Z_SYNC_FLUSH };
+    return e === 'deflate' ? zlib.inflateSync(donnees, o) : zlib.gunzipSync(donnees, o);
+  } catch (err) { if (/maxOutputLength|buffer|Cannot create a Buffer/i.test(String(err?.message))) refus(`fichier trop gros une fois décompressé (plus de ${Math.round(max / 1048576)} Mo)`); throw new Error('réponse compressée illisible'); }
+}
+
+/** Articles d'un flux RSS/Atom → [{ nom, lien, prix?, image?, date?, resume? }] (prix lu dans le titre : « … 349,99 € »). Pur. */
+export function itemsDeFlux(xml, base = '') {
+  const dec = t => String(t || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, '&');
+  const champ = (b, n) => { const m = b.match(new RegExp(`<${n}\\b[^>]*>([\\s\\S]*?)</${n}>`, 'i')); return m ? dec(m[1]).trim() : ''; };
+  const sansBalises = t => t.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const abs = v => { try { const x = new URL(v, base || undefined); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+  const prixDe = t => { const m = String(t).match(/(\d{1,3}(?:[ \u00a0\u202f.]\d{3})*(?:[.,]\d{1,2})?)\s?€/); if (!m) return null; let x = m[1].replace(/[\s\u00a0\u202f]/g, ''); if (/,\d{1,2}$/.test(x)) x = x.replace(/\./g, '').replace(',', '.'); const n = Number(x); return Number.isFinite(n) ? n : null; };
+  const out = [];
+  for (const m of String(xml).matchAll(/<(item|entry)\b[\s\S]*?<\/\1>/gi)) {
+    const b = m[0];
+    const nom = sansBalises(champ(b, 'title')); if (!nom) continue;
+    const lien = abs(champ(b, 'link') || (b.match(/<link[^>]+href=["']([^"']+)["']/i) || [])[1] || champ(b, 'guid'));
+    const desc = champ(b, 'description') || champ(b, 'summary') || champ(b, 'content');
+    const img = (b.match(/<(?:media:content|media:thumbnail|enclosure)[^>]+url=["']([^"']+)["'][^>]*>/i) || [])[1] || (dec(desc).match(/<img[^>]+src=["']([^"']+)["']/i) || [])[1];
+    // Dealabs (Pepper) : <pepper:merchant price="314,30€" name="E.Leclerc"/> (le € est dans l'attribut price).
+    const pepperAttrs = (b.match(/<pepper:merchant\b([^>]*)>/i) || [])[1] || '';
+    const pepperPrixBrut = (pepperAttrs.match(/\bprice=["']([^"']+)["']/i) || [])[1];
+    const pepperVendeur = dec((pepperAttrs.match(/\bname=["']([^"']+)["']/i) || [])[1] || '').trim() || null;
+    const descTxt = sansBalises(dec(desc));
+    const debutDeal = descTxt.match(/^(\d{1,3}(?:[ \u00a0\u202f.]\d{3})*(?:[.,]\d{1,2})?)\s?€\s*[-–—]\s*([^.,\n]{2,40})/);
+    const prixPepper = pepperPrixBrut ? prixDe(`${pepperPrixBrut} €`) : null;
+    const prixDebut = debutDeal ? prixDe(`${debutDeal[1]} €`) : null;
+    const vendeur = pepperVendeur || (debutDeal ? debutDeal[2].trim().split(/\s{2,}/)[0] : null);
+    const x = { nom: nom.slice(0, 200), lien, prix: prixPepper ?? prixDebut ?? prixDe(nom) ?? prixDe(descTxt.slice(0, 400)), vendeur, image: img ? abs(dec(img)) : null,
+      date: champ(b, 'pubDate') || champ(b, 'updated') || champ(b, 'published') || null, resume: descTxt.slice(0, 200) || null };
+    for (const k of Object.keys(x)) if (x[k] == null || x[k] === '') delete x[k];
+    out.push(x); if (out.length >= 40) break;
+  }
+  return out;
+}
+
 export const STATUTS_ROBOTS = [401, 403, 429, 503];
 export const MAX_TEXTE_PAGE = 2 * 1024 * 1024;
 const EXT = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/svg+xml': '.svg', 'application/pdf': '.pdf', 'text/plain': '.txt', 'text/csv': '.csv', 'text/markdown': '.md', 'text/x-markdown': '.md', 'application/json': '.json' };
@@ -116,7 +163,7 @@ export function requeteHttp(u, { resoudre = dns.lookup, delaiMs = 30000 } = {}) 
         cb(null, l[0].address, l[0].family);
       });
     };
-    const r = lib.request(u, { method: 'GET', lookup, agent: false, timeout: delaiMs, headers: { 'user-agent': 'Jacquard-telechargement', accept: 'text/html,image/*,application/pdf,text/plain,text/csv,application/json;q=0.9' } }, res => ok({ status: res.statusCode, headers: res.headers, corps: res, fermer: () => res.destroy() }));
+    const r = lib.request(u, { method: 'GET', lookup, agent: false, timeout: delaiMs, headers: { 'user-agent': 'Jacquard-telechargement', accept: 'text/html,image/*,application/pdf,text/plain,text/csv,application/json;q=0.9,application/rss+xml;q=0.8,application/xml;q=0.5' } }, res => ok({ status: res.statusCode, headers: res.headers, corps: res, fermer: () => res.destroy() }));
     r.on('timeout', () => r.destroy(new Error('délai dépassé')));
     r.on('error', e => ko(e.refus ? new RefusTelechargement(e.message) : e));
     r.end();
@@ -130,13 +177,15 @@ async function lireBorne(corps, max) {
 }
 
 /** Texte lisible d'une page HTML (sans scripts, styles ni balises ; entités courantes décodées). Pur. */
-export function texteDeHtml(html) {
+export function texteDeHtml(html, { paragraphes = false } = {}) {
   const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', eacute: 'é', egrave: 'è', ecirc: 'ê', agrave: 'à', acirc: 'â', ccedil: 'ç', ocirc: 'ô', ucirc: 'û', ugrave: 'ù', icirc: 'î', iuml: 'ï', euml: 'ë', laquo: '«', raquo: '»', rsquo: '’', lsquo: '‘', hellip: '…', euro: '€', ndash: '–', mdash: '—' };
   const titre = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1] || '';
-  let t = String(html || '')
+  const source = String(html || '');
+  let t = (paragraphes ? source.replace(/[\r\n]+/g, ' ') : source)
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(script|style|noscript|template|svg|head|iframe)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<(br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<br\b[^>]*>/gi, paragraphes ? ' ' : '\n')
+    .replace(/<hr\b[^>]*>/gi, '\n')
     .replace(/<\/?(p|div|section|article|header|footer|main|nav|aside|li|ul|ol|tr|table|h[1-6]|blockquote|pre|dt|dd|figure|figcaption)\b[^>]*>/gi, '\n')
     .replace(/<\/t[dh]\s*>/gi, ' | ')
     .replace(/<[^>]+>/g, ' ');
@@ -146,7 +195,7 @@ export function texteDeHtml(html) {
     try { return String.fromCodePoint(n); } catch { return ' '; }
   };
   const dec = x => x.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, entite);
-  t = dec(t).split('\n').map(l => l.replace(/[\s ]+/g, ' ').trim()).filter(Boolean).join('\n');
+  t = dec(t).split('\n').map(l => l.replace(/[\s ]+/g, ' ').trim()).filter(Boolean).join(paragraphes ? '\n\n' : '\n');
   const tt = dec(titre).replace(/\s+/g, ' ').trim();
   return (tt ? `# ${tt}\n\n` : '') + t;
 }
@@ -221,6 +270,8 @@ export async function lirePageNavigateur(u, { interdits = [], domaines = null, s
     const texte = await page.evaluate(() => `${document.title ? `# ${document.title}\n\n` : ''}${document.body ? document.body.innerText : ''}`);
     const html = await page.content().catch(() => '');
     // Page de recherche d'une marketplace (03/12) : les tuiles de résultats (nom, prix, lien, image, port, note) lues dans la page rendue.
+    // Défilement rapide d'abord : les vignettes chargées « à la demande » reçoivent leur vraie adresse (07/12).
+    if (estRechercheMarchande(page.url())) { await page.evaluate(async () => { for (let i = 0; i < 6; i++) { window.scrollBy(0, window.innerHeight); await new Promise(r => setTimeout(r, 150)); } window.scrollTo(0, 0); }).catch(() => {}); }
     const tuiles = estRechercheMarchande(page.url()) ? await page.evaluate(TUILES_JS).catch(() => []) : [];
     return { tuiles: Array.isArray(tuiles) ? tuiles : [], status: rep ? rep.status() : 0, type: String(type || rep?.headers()['content-type'] || '').split(';')[0].trim().toLowerCase(), texte: String(texte || ''), html: String(html || '').slice(0, 3e6), adresse_finale: `${fin.origin}${fin.pathname}` };
   } finally {
@@ -251,8 +302,8 @@ function nomPage(nom, adresse) {
  * navigateur(u, opts) : repli des pages qui refusent les robots (défaut : lirePageNavigateur ; null = pas de repli).
  * Rend { fichier (relatif au projet), taille, type, adresse_finale, page?, par_navigateur? }. Lève RefusTelechargement (ou Error).
  */
-export async function telecharger({ adresse, nom = '', base, interdits = [], domaines = null, souille = false, requete = u => requeteHttp(u), max = MAX_OCTETS, navigateur = lirePageNavigateur } = {}) {
-  if (!base) refus('dossier du projet inconnu');
+export async function telecharger({ adresse, nom = '', base, interdits = [], domaines = null, souille = false, requete = u => requeteHttp(u), max = MAX_OCTETS, navigateur = lirePageNavigateur, texteSeul = false } = {}) {
+  if (!base && !texteSeul) refus('dossier du projet inconnu');
   let u = verifierAdresse(adresse, { interdits, domaines, souille });
   let rep;
   for (let saut = 0; ; saut++) {
@@ -271,10 +322,15 @@ export async function telecharger({ adresse, nom = '', base, interdits = [], dom
   if ((STATUTS_ROBOTS.includes(rep.status) || recherche) && navigateur) {
     rep.fermer?.();
     let p;
+    let echec = null;
     try { p = await navigateur(u, { interdits, domaines, souille }); }
-    catch (e) { if (e.refus) throw e; throw new Error(`le site a répondu ${rep.status} (refus des robots) et le navigateur sans tête n'a pas pu lire la page : ${String(e.message || e).split('\n')[0].slice(0, 200)}`); }
-    if (!p || p.status >= 400 || !String(p.texte || '').trim()) throw new Error(`le site a répondu ${rep.status}, et ${p?.status || '?'} au navigateur sans tête : page illisible sans compte ou sans intervention humaine`);
+    catch (e) { if (e.refus) throw e; echec = new Error(`le site a répondu ${rep.status} (refus des robots) et le navigateur sans tête n'a pas pu lire la page : ${String(e.message || e).split('\n')[0].slice(0, 200)}`); }
+    if (!echec && (!p || p.status >= 400 || !String(p.texte || '').trim())) echec = new Error(`le site a répondu ${rep.status}, et ${p?.status || '?'} au navigateur sans tête : page illisible sans compte ou sans intervention humaine`);
+    // Page de recherche qui répondait 200 à la lecture simple (LDLC, Materiel.net…) : si le navigateur échoue, on la relit simplement (07/12).
+    if (echec && rep.status === 200) return telecharger({ adresse: u.href, nom, base, interdits, domaines, souille, requete, max, navigateur: null });
+    if (echec) throw echec;
     if (p.type && !TYPES_PAGE.some(rx => rx.test(p.type)) && !/^text\//.test(p.type)) refus(`type non permis par le navigateur (${p.type}) : seulement des pages web`);
+    if (texteSeul) return { texte: String(p.texte).slice(0, MAX_TEXTE_PAGE) };
     const donnees = Buffer.from(String(p.texte).slice(0, MAX_TEXTE_PAGE), 'utf8');
     const fichier = ecrireDans(base, nomPage(nom, u.href), 'text/plain', donnees, u.href);
     const offre = p.html ? offreDePage(p.html, u.href) : null; let produits = p.html ? produitsDeListe(p.html, u.href) : [];
@@ -284,11 +340,26 @@ export async function telecharger({ adresse, nom = '', base, interdits = [], dom
   if (rep.status !== 200) { rep.fermer?.(); throw Object.assign(new Error(`le site a répondu ${rep.status}`), { status: rep.status, adresse_finale: u.href }); }
   const type = String(rep.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase();
   const estPage = TYPES_PAGE.some(rx => rx.test(type));
-  if (!estPage && !TYPES_PERMIS.some(rx => rx.test(type))) { rep.fermer?.(); refus(`type de fichier non permis (${type || 'inconnu'}) : pages web (rangées en texte), images, PDF, texte, Markdown, CSV et JSON seulement`); }
+  if (texteSeul && !estPage && !/^text\//.test(type)) { rep.fermer?.(); refus('seules les pages texte peuvent être recherchées'); }
+  if (!estPage && !TYPES_PERMIS.some(rx => rx.test(type)) && !TYPES_FLUX.some(rx => rx.test(type))) { rep.fermer?.(); refus(`type de fichier non permis (${type || 'inconnu'}) : pages web (rangées en texte), images, PDF, texte, Markdown, CSV, JSON et flux RSS/Atom seulement`); }
   const len = Number(rep.headers?.['content-length']);
   if (Number.isFinite(len) && len > max) { rep.fermer?.(); refus(`fichier trop gros (${Math.round(len / 1048576)} Mo, maximum ${Math.round(max / 1048576)} Mo)`); }
   let donnees;
   try { donnees = await lireBorne(rep.corps, max); } catch (e) { rep.fermer?.(); throw e; }
+  // Réponse compressée sans qu'on l'ait demandé (Amazon, 07/12 : « texte illisible ») : décompressée, bornée à max.
+  donnees = decompresser(donnees, rep.headers?.['content-encoding'], max);
+  if (TYPES_FLUX.some(rx => rx.test(type)) && !estFlux(type, donnees)) refus(`type de fichier non permis (${type}) : seuls les flux RSS/Atom sont lus parmi les fichiers XML`);
+  if (texteSeul) {
+    const contenu = donnees.toString('utf8');
+    return { texte: (estPage ? texteDeHtml(contenu, { paragraphes: true }) : contenu).slice(0, MAX_TEXTE_PAGE) };
+  }
+  if (estFlux(type, donnees)) {
+    const xml = donnees.toString('utf8');
+    const produits = itemsDeFlux(xml, u.href);
+    const texte = Buffer.from(produits.map(x => `- ${x.nom}${x.prix != null ? ` — ${String(x.prix).replace('.', ',')} €` : ''}${x.date ? ` (${x.date})` : ''}\n  ${x.lien || ''}`).join('\n') || texteDeHtml(xml).slice(0, MAX_TEXTE_PAGE), 'utf8');
+    const fichier = ecrireDans(base, nomPage(nom, u.href), 'text/plain', texte, u.href);
+    return { fichier, taille: texte.length, type, page: true, flux: true, adresse_finale: `${u.origin}${u.pathname}`, ...(produits.length ? { produits } : {}) };
+  }
   if (estPage) {
     const html = donnees.toString('utf8');
     const texte = Buffer.from(texteDeHtml(html).slice(0, MAX_TEXTE_PAGE), 'utf8');

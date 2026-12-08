@@ -186,7 +186,7 @@ check('Bascule local → Codex (session neuve) : le second modèle cite le fait 
 check('Bascule Codex → local (fenêtre 32 k) : le modèle local cite le fait du début', new RegExp(FAIT).test(apres.local || ''), apres.local);
 check('Bascule vers le local : la requête tient dans sa fenêtre', apres.local_taille && apres.local_taille < FENETRE_LOCALE, apres.local_taille);
 check('Retour à Codex (session reprise) : il cite le fait donné sous l’autre modèle', new RegExp(FAIT2).test(apres.codex_reprise || ''), apres.codex_reprise);
-check('Repère « ↔ passé à … » dans le fil à chaque changement (3 changements)', (apres.repere || []).length === 3 && apres.repere.every(c => /^↔ passé à /.test(c)), JSON.stringify(apres.repere));
+check('Repère « ↔ Moteur : avant → après (raison) » dans le fil à chaque changement (3 changements)', (apres.repere || []).length === 3 && apres.repere.every(c => /^↔ Moteur : .+ → .+ \(.+\)$/.test(c)), JSON.stringify(apres.repere));
 check('Mesure : l’ancien comportement perdait quelque chose (au moins un des trois cas)', !new RegExp(FAIT).test(avant.local || '') || !new RegExp(FAIT2).test(avant.codex_reprise || '') || !new RegExp(FAIT).test(avant.codex_neuf || ''), JSON.stringify(avant));
 
 // ---------- Idées 1 et 3 : modifs, valider, PR par la carte ; remontée des demandes ----------

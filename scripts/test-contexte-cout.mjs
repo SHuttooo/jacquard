@@ -171,10 +171,10 @@ check('Quota Codex lu dans les événements de codex exec : 5 h 42 %, semaine 91
   check('Sous-agent : même avec une limite propre plus grande, il reste borné par le parent (reste 20)', eC.restant.tokens === 20 && eC.borne_par === A.id, JSON.stringify(eC.restant));
   check('Parent : sa dépense compte celle de ses enfants (200 + 80)', eA.depense.tokens === 280, JSON.stringify(eA.depense));
   db.addRun({ thread_id: C.id, project_id: 'jacquard', kind: 'chat', provider: 'x', input_tokens: 30, output_tokens: 0 });
-  check('Dépassement de l\'enfant : le parent et l\'enfant sont « épuisés »', B.etatFil(C.id).epuise && B.etatFil(A.id).epuise);
+  check('Dépassement de l\'enfant : allocation dépassée chez le parent et l\'enfant (info ; « epuise » = filet 10×, 07/12)', B.etatFil(C.id).allocation_depassee && B.etatFil(A.id).allocation_depassee && !B.etatFil(A.id).epuise);
   const tk = db.createTask({ project_id: 'jacquard', titre: 't', consigne: 'c' });
   db.raw.prepare('UPDATE tasks SET parent_thread_id = ? WHERE id = ?').run(A.id, tk.id);
-  check('Tâche créée par un fil épuisé : épuisée aussi', B.etatTache(tk.id).epuise);
+  check('Tâche créée par un fil à l\'allocation dépassée : dépassée aussi (info)', B.etatTache(tk.id).allocation_depassee);
   B.relever(A.id, { tokens: 1000 });
   check('« Continuer avec +X » relève la limite (300 → 1 300) et libère parent et enfant', !B.etatFil(A.id).epuise && !B.etatFil(C.id).epuise && B.etatFil(A.id).limite.tokens === 1300, JSON.stringify(B.etatFil(A.id).limite));
 }
@@ -384,7 +384,7 @@ try {
   const rq5 = String((derniereConv(av5)?.messages || []).at(-1)?.content || '');
   check('Contexte de l’agent : bloc <consommation> en FIN de message (quotas, part du fil, allocation et part utilisée)', /<consommation>[\s\S]*Ton allocation[\s\S]*350 tokens[\s\S]*utilisé 1\d\d %[\s\S]*<\/consommation>\s*$/.test(rq5) && rq5.indexOf('tour 5') < rq5.indexOf('<consommation>'), rq5.slice(-600));
   const sys5 = String((derniereConv(av5)?.messages || [])[0]?.content || '');
-  check('Consignes stables (prompt système) : l’agent gère lui-même sa consommation, sans plafond', /c'est toi qui gères|you manage it/.test(sys5) && !/Quotas d'abonnement utilisés/.test(sys5), sys5.slice(0, 300));
+  check('Consignes stables (prompt système) : l’agent gère lui-même sa consommation, sans plafond', /pas un budget|not a budget|c'est toi qui gères|you manage it/.test(sys5) && !/Quotas d'abonnement utilisés/.test(sys5), sys5.slice(0, 300));
 
   // --- Allocation donnée par le coordinateur à un fil lancé : cible visible, non bornée, consommation remontée ---
   const t5 = await f('/api/threads', { method: 'POST', body: { project_id: pr.id } });

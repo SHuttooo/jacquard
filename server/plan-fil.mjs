@@ -8,12 +8,12 @@
 // Chaque mise à jour REMPLACE la liste entière (comme TodoWrite) ; elle est gardée en base (survit au redémarrage) et
 // poussée au client par l'événement « plan » du flux direct (SSE). Rien ici n'écrit ailleurs que dans sa propre table.
 
-export const ETATS = ['a_faire', 'en_cours', 'fait'];
+export const ETATS = ['a_faire', 'en_cours', 'fait', 'non_fait', 'attend'];
 const MAX_ETAPES = 40, MAX_TEXTE = 200;
 
 const ALIAS = { pending: 'a_faire', todo: 'a_faire', 'a faire': 'a_faire', 'à faire': 'a_faire', a_faire: 'a_faire',
   in_progress: 'en_cours', 'en cours': 'en_cours', en_cours: 'en_cours', doing: 'en_cours',
-  completed: 'fait', done: 'fait', fait: 'fait', termine: 'fait', terminé: 'fait' };
+  completed: 'fait', done: 'fait', fait: 'fait', termine: 'fait', terminé: 'fait', non_fait: 'non_fait', attend: 'attend' };
 const nette = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXTE);
 
 /** Normalise une liste d'étapes (formats TodoWrite ou plan_du_fil) → [{ texte, etat, actif? }] ; jamais d'erreur levée. */
@@ -41,7 +41,7 @@ export function planMarkdown(plan, titre = '', quand = new Date().toISOString())
   const c = comptes(items);
   return `# Plan du fil${titre ? ` : ${String(titre).replace(/\s+/g, ' ').trim()}` : ''}\n\n`
     + `_${c.faits}/${c.total} étapes faites. Copie tenue par Jacquard à chaque mise à jour (${quand.slice(0, 16).replace('T', ' ')} UTC) : ne pas éditer à la main, passer par plan_du_fil ou TodoWrite._\n\n`
-    + items.map(i => `- [${i.etat === 'fait' ? 'x' : ' '}] ${i.texte}${i.etat === 'en_cours' ? ' ← en cours' : ''}`).join('\n') + '\n';
+    + items.map(i => `- [${i.etat === 'fait' ? 'x' : ' '}] ${i.texte}${i.etat === 'en_cours' ? ' ← en cours' : i.etat === 'non_fait' ? ' ← non faite' : ''}`).join('\n') + '\n';
 }
 
 export function createPlanFil({ db, emit = () => {}, fichier = null }) {
@@ -138,7 +138,7 @@ export function createPlanFil({ db, emit = () => {}, fichier = null }) {
       const n = Number(b.numero), i = n - 1;
       if (!Number.isInteger(n) || !p.items[i]) return { ok: false, erreur: `étape ${b.numero} inconnue (1 à ${p.items.length})` };
       const etat = ALIAS[String(b.etat || '').toLowerCase().trim()];
-      if (!etat) return { ok: false, erreur: 'etat attendu : a_faire, en_cours ou fait' };
+      if (!etat) return { ok: false, erreur: 'etat attendu : a_faire, en_cours, fait ou non_fait' };
       const items = p.items.map((x, k) => k === i ? { ...x, etat } : x);
       return { ok: true, plan: remplacer(threadId, items, 'plan_du_fil') };
     }
@@ -154,5 +154,20 @@ export function createPlanFil({ db, emit = () => {}, fichier = null }) {
     return remplacer(threadId, items, source);
   }
 
-  return { lire, remplacer, arreter, depuisOutil, depuisResultat, agir };
+  /** Clôt le plan du tour sans perdre les étapes cochées ni la provenance du plan.
+   *  Fiche 7 (07/12) : aucune étape faite et rien n'attend l’utilisateur (tour « rien à modifier ») → le plan est retiré ;
+   *  sinon l'étape en cours devient « attend » (une demande à l’utilisateur est ouverte) ou « non_fait », jamais « en_cours ». */
+  function cloreTour(threadId, { attend = false } = {}) {
+    const p = lire(threadId);
+    if (!p) return null;
+    // Plan validé par l’utilisateur depuis le brouillon et pas encore commencé : c'est sa feuille de route, on le garde tel quel.
+    if (!p.faits && !attend && p.source === 'brouillon') return p.en_cours ? remplacer(threadId, p.items.map(x => x.etat === 'en_cours' ? { ...x, etat: 'a_faire', actif: '' } : x), p.source) : null;
+    if (!p.faits && !attend) return remplacer(threadId, [], p.source);
+    if (!p.en_cours && !p.a_faire) return null;
+    const items = p.items.map(x => x.etat === 'en_cours' ? { ...x, etat: attend ? 'attend' : 'non_fait', actif: '' }
+      : x.etat === 'a_faire' ? { ...x, etat: 'non_fait', actif: '' } : x);
+    return remplacer(threadId, items, p.source);
+  }
+
+  return { lire, remplacer, arreter, cloreTour, depuisOutil, depuisResultat, agir };
 }

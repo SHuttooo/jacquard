@@ -49,7 +49,8 @@ const zone = () => page.evaluate(() => {
   const pf = document.querySelector('#view .plan-fil'), conv = document.querySelector('#view .conv');
   const enfants = conv ? [...conv.children] : [], iPlan = enfants.findIndex(c => c.contains(pf)), iMsg = enfants.map((c, i) => c.querySelector?.('.m-bot, .m-user-wrap') || c.matches?.('.m-bot, .m-user-wrap') ? i : -1).filter(i => i >= 0).at(-1);
   const sticky = pf ? getComputedStyle(pf).position : '';
-  return { plan: g(pf), box: g(document.querySelector('#composer .comp-box')), apresMessages: iPlan > iMsg, sticky, lignes: pf ? [...pf.querySelectorAll('.pf-i')].map(l => l.className.replace('pf-i ', '')) : [], plus: pf?.querySelector('.pf-plus')?.innerText || '', entete: !!pf?.querySelector('.pf-h'), tourne: pf ? getComputedStyle(pf.querySelector('.pf-en_cours .pf-c') || pf).animationName : '', defil: document.documentElement.scrollWidth <= innerWidth + 1 };
+  const av = enfants[iPlan - 1], ap = enfants[iPlan + 1];
+  return { plan: g(pf), box: g(document.querySelector('#composer .comp-box')), apresMessages: iPlan > iMsg, enTete: !!(av && (av.matches?.('.m-user-wrap') || av.querySelector?.('.m-user-wrap'))) && !(ap && (ap.matches?.('.m-user-wrap') || ap.querySelector?.('.m-user-wrap'))), sticky, lignes: pf ? [...pf.querySelectorAll('.pf-i')].map(l => l.className.replace('pf-i ', '')) : [], plus: pf?.querySelector('.pf-plus')?.innerText || '', entete: !!pf?.querySelector('.pf-h'), tourne: pf ? getComputedStyle(pf.querySelector('.pf-en_cours .pf-c') || pf).animationName : '', defil: document.documentElement.scrollWidth <= innerWidth + 1 };
 });
 
 try {
@@ -124,7 +125,7 @@ try {
   let z = await zone();
   await page.$eval('#view .plan-fil', e => e.scrollIntoView({ block: 'center' })).catch(() => {});
   await page.screenshot({ path: join(OUT, 'bureau-plan.png') });
-  check('Plan : une carte DANS le fil, après le dernier message (plus de bandeau en haut)', z.plan && z.apresMessages && z.sticky !== 'sticky' && z.sticky !== 'fixed' && !z.entete, JSON.stringify(z));
+  check('Plan : une carte DANS le fil, en haut de la réponse (juste sous le message de l’utilisateur ; plus de bandeau en haut)', z.plan && z.enTete && z.sticky !== 'sticky' && z.sticky !== 'fixed' && !z.entete, JSON.stringify(z));
   check('Plan : 5 lignes (fait, en cours qui tourne, à faire) + « Afficher 3 de plus »', z.lignes.length === 5 && z.lignes[0] === 'pf-fait' && z.lignes[1] === 'pf-en_cours' && z.lignes[2] === 'pf-a_faire' && z.tourne === 'pf-tourne' && /Afficher 3 de plus/.test(z.plus), JSON.stringify(z));
   await page.click('#view .plan-fil .pf-plus'); await sleep(300); z = await zone();
   check('Plan : « Afficher 3 de plus » montre les 8 étapes, puis « Réduire »', z.lignes.length === 8 && /Réduire/.test(z.plus), JSON.stringify(z));

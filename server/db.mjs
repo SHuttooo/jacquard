@@ -274,6 +274,22 @@ export function openDb(path, { migrations } = {}) {
       return api.getThread(id);
     },
 
+    // Fil vide (07/12, demande de l’utilisateur) : un « Nouveau fil » ouvert puis quitté sans rien écrire ne doit pas exister.
+    // Seulement un fil ordinaire, au titre d'origine, sans AUCUN message (même masqué). Effacé ; s'il est référencé
+    // ailleurs (clé étrangère), simplement archivé.
+    filVide(id) {
+      const t = id ? one(`SELECT * FROM threads WHERE id = ?`, id) : null;
+      return t && t.kind === 'fil' && t.title === 'Nouveau fil' && !one(`SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1`, id) ? t : null;
+    },
+    effacerFilVide(id) {
+      if (!api.filVide(id)) return false;
+      try { run(`DELETE FROM threads WHERE id = ?`, id); } catch { run(`UPDATE threads SET archive = 1 WHERE id = ?`, id); }
+      return true;
+    },
+    filsVidesAvant(avant) {
+      return all(`SELECT t.id FROM threads t WHERE t.kind = 'fil' AND t.title = 'Nouveau fil' AND t.archive = 0 AND t.updated_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id)`, avant).map(r => r.id);
+    },
+
     // ---------- Messages ----------
     listMessages(thread_id, afterId = 0, { masques = false } = {}) { return all(`SELECT * FROM messages WHERE thread_id = ? AND id > ? ${masques ? '' : 'AND masque IS NULL'} ORDER BY id`, thread_id, afterId); },
     addMessage({ thread_id, role, author, model = null, content, thinking = null, meta = null }) {

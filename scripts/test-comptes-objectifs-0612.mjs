@@ -1,0 +1,16 @@
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NOYAU_CLAUDE } from '../server/mcp-socle.mjs';
+const R = join(dirname(fileURLToPath(import.meta.url)), '..');
+const lire = f => readFileSync(join(R, f), 'utf8');
+let ko = 0; const ok = (c, m) => { console.log((c ? 'OK   ' : 'ÉCHEC ') + m); if (!c) ko++; };
+ok(NOYAU_CLAUDE.has('comptes_google'), 'comptes_google toujours chargé sous Claude (plus de « No such tool available »)');
+ok(NOYAU_CLAUDE.has('lister_objectifs'), 'lister_objectifs toujours chargé sous Claude');
+const mcp = lire('server/mcp.mjs');
+ok(/name: 'lister_objectifs'/.test(mcp) && /gardeConnait\('lister_objectifs'\)/.test(mcp), 'outil lister_objectifs défini, proposé quand le garde le connaît');
+ok(/OUTILS_PAR_ROLE\[k\]\?\.push\('lister_objectifs'\)/.test(mcp), 'rôles qui le reçoivent');
+const ra = lire('server/routes-agents.mjs');
+ok(/case 'lister_objectifs'/.test(ra) && /voirPrive: false/.test(ra) && /niveau !== 'N3'/.test(ra), 'route en lecture seule, sans objectifs privés');
+ok(/deuxiemeAvis, objectifs \}/.test(lire('server/index.mjs')), 'le store des objectifs est passé aux routes des agents');
+process.exit(ko ? 1 : 0);

@@ -11,6 +11,7 @@
 //   avant le premier affichage par web/theme-init.js.
 // - Détails techniques (durée, tokens, modèle exact, compteurs) : masqués par défaut (classe .tech), visibles au survol
 //   de leur ligne ou d'un toucher sur « i » ; réglage « Afficher les détails techniques ».
+import { ic } from './icones.js'; // jeu d'icônes commun (V1 Jacquard)
 import { deriverTheme, variablesCommunes, GALERIE_DERIVES, estHex, contraste } from '/teintes.js';
 const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('jacquard.' + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('jacquard.' + k, JSON.stringify(v)); } catch {} } };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -18,6 +19,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 // a : fond, panneau, carte, texte, accent, en attente, fini, échec (vignettes).
 const ES = ['#ffc46b', '#79e0b5', '#ff7b8a'];
 export const THEMES = { // écrits à la main (CSS)
+  // Thèmes Jacquard (07/12, en option) : les teintes du logo d'origine, adoucies ; « en cours » = violet du logo.
+  jacquard: { nom: 'Jacquard', idee: 'Sombre, aux couleurs du logo, adoucies', groupe: 'jacquard', ton: 'sombre', a: ['#15171d', '#1a1d25', '#222631', '#e7eaf0', '#94bde0', '#f0b46c', '#98d0a4', '#e79ba5'], vars: variablesCommunes('sombre', '#aaa1e6') },
+  'jacquard-clair': { nom: 'Jacquard clair', idee: 'Blanc, aux couleurs du logo', groupe: 'jacquard', ton: 'clair', a: ['#ffffff', '#f4f6fa', '#eef1f6', '#171b23', '#33628f', '#8a5200', '#276443', '#a8323f'], vars: variablesCommunes('clair', '#5446b8') },
   sombre: { nom: 'Sombre', idee: 'Anthracite doux, accent bleu', groupe: 'sombres', ton: 'sombre', a: ['#1a1b1e', '#212226', '#2a2b30', '#e8e9ec', '#9fb2ff', ...ES] },
   clair: { nom: 'Clair', idee: 'Blanc net, accent bleu', groupe: 'clairs', ton: 'clair', a: ['#ffffff', '#f5f6f8', '#f0f1f4', '#1b1d22', '#3552d4', '#8a5200', '#1c7246', '#b8283a'] },
   gris: { nom: 'Gris', idee: 'Gris perle, calme', groupe: 'clairs', ton: 'clair', a: ['#eceef1', '#e1e4e8', '#f7f8f9', '#1d2025', '#45569e', '#7d4a00', '#175e39', '#a82535'] },
@@ -37,7 +41,7 @@ const persos = () => (LS.get('themesPerso', []) || []).filter(t => t && t.id && 
 const PERSOS = () => Object.fromEntries(persos().map(t => { const r = deriverTheme(t.spec); return [t.id, { nom: t.nom || 'Mon thème', idee: 'Créé par toi', groupe: 'perso', ton: r.ton, a: r.apercu, vars: r.vars, spec: t.spec }]; }));
 export const tous = () => ({ ...THEMES, ...DERIVES, ...PERSOS() });
 export const PAR_DEFAUT = 'sombre';
-const GROUPES = [['clairs', 'Clairs'], ['sombres', 'Sombres'], ['caractere', 'Caractère'], ['perso', 'Mes thèmes']];
+const GROUPES = [['clairs', 'Clairs'], ['sombres', 'Sombres'], ['jacquard', 'Jacquard'], ['caractere', 'Caractère'], ['perso', 'Mes thèmes']];
 const sysClair = () => { try { return matchMedia('(prefers-color-scheme: light)').matches; } catch { return false; } };
 
 // Pose un thème (sans le retenir) : attribut data-palette pour un thème CSS, variables en style pour un dérivé.
@@ -83,6 +87,12 @@ document.addEventListener('click', e => {
 }, true);
 export const boutonTech = () => '<button type="button" class="tech-i" data-tech-i aria-expanded="false" title="Détails techniques : durée, tokens, modèle" aria-label="Détails techniques">i</button>';
 
+// ---------- Taille du texte (07/12) ----------
+// Attribut data-taille sur <html> (posé aussi par theme-init.js avant le premier affichage) ; le CSS en déduit --ech.
+const TAILLES = [['compacte', 'Compacte'], ['normale', 'Normale'], ['grande', 'Grande']];
+export const tailleChoisie = () => { const t = LS.get('taille', 'normale'); return TAILLES.some(([id]) => id === t) ? t : 'normale'; };
+export function choisirTaille(t) { if (!TAILLES.some(([id]) => id === t)) t = 'normale'; LS.set('taille', t); document.documentElement.dataset.taille = t; return t; }
+
 // ---------- Galerie (Réglages › Apparence) ----------
 // Vignette : barre latérale, fil, une carte (texte, accent), points d'état (attente, fini, échec).
 const vignette = a => `<span class="th-mini" aria-hidden="true" style="--m0:${a[0]};--m1:${a[1]};--m2:${a[2]};--m3:${a[3]};--m4:${a[4]};--m5:${a[5]};--m6:${a[6]};--m7:${a[7]}"><i class="th-side"><b></b><b></b><b></b></i><i class="th-card"><b></b><b></b></i><i class="th-dot"></i><i class="th-etats"><b></b><b></b><b></b></i></span>`;
@@ -97,12 +107,14 @@ export function apparenceHtml() {
   }).join('');
   return `<p class="muted" style="margin-top:0">${Object.keys(T).length} thèmes : fais défiler, un clic l’applique tout de suite. Les couleurs des projets et des états (en attente, en cours, fini, échec) suivent chaque thème, toujours lisibles.</p>
     <div class="th-galerie">${rails}</div>
+    <div class="reg-row"><span><span class="lbl">Taille du texte</span><div class="sub">Pour tout Jacquard : conversation, barre latérale, panneaux. Normale par défaut.</div></span><span class="taille-choix" role="group" aria-label="Taille du texte">${TAILLES.map(([id, nom]) => `<button type="button" data-taille="${id}" class="${tailleChoisie() === id ? 'on' : ''}" aria-pressed="${tailleChoisie() === id}">${nom}</button>`).join('')}</span></div>
     <label class="reg-row" style="cursor:pointer"><span><span class="lbl">Afficher les détails techniques</span><div class="sub">Durée, tokens lus et écrits, part de quota, modèle exact, compteurs. Désactivé : ils restent à portée, au survol de la ligne du haut d’une réponse (ordinateur) ou d’un toucher sur « i » (téléphone).</div></span><input type="checkbox" data-tech-toggle ${detailsTech() ? 'checked' : ''}></label>
-    <p class="muted">Le thème et ce réglage sont gardés sur cet appareil.</p>`;
+    <p class="muted">Le thème et ces réglages sont gardés sur cet appareil.</p>`;
 }
 function marquer(el, c) { el.querySelectorAll('[data-palette]').forEach(x => { x.classList.toggle('on', x.dataset.palette === c); x.setAttribute('aria-pressed', String(x.dataset.palette === c)); }); }
 export function brancherApparence(el) {
   el.querySelectorAll('[data-palette]').forEach(b => b.onclick = () => marquer(el, choisirTheme(b.dataset.palette)));
+  el.querySelectorAll('.taille-choix [data-taille]').forEach(b => b.onclick = () => { choisirTaille(b.dataset.taille); el.querySelectorAll('.taille-choix [data-taille]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }); });
   const t = el.querySelector('[data-tech-toggle]'); if (t) t.onchange = () => montrerDetailsTech(t.checked);
   el.querySelectorAll('[data-th-suppr]').forEach(b => b.onclick = () => {
     const id = b.dataset.thSuppr; LS.set('themesPerso', persos().filter(x => x.id !== id));
@@ -133,7 +145,7 @@ function editeur(el) {
     poser('apercu', { ton: r.ton, a: r.apercu }, r.vars);
     CHAMPS.forEach(([k]) => { z.querySelector(`[data-th-v="${k}"]`).textContent = s[k]; });
     z.querySelector('[data-th-apercu]').innerHTML = `${vignette(r.apercu)}<span class="th-ed-cr">Texte sur fond : <b>${contraste(s.texte, s.fond).toFixed(1)}:1</b> · sur les cartes : <b>${contraste(s.texte, r.vars['--o-surface']).toFixed(1)}:1</b></span>`;
-    z.querySelector('[data-th-alertes]').innerHTML = r.alertes.length ? r.alertes.map(a => `<li class="${a.grave ? 'grave' : ''}">${a.grave ? '⚠ ' : ''}${esc(a.msg)}</li>`).join('') : '<li class="ok">✓ Tout est lisible (contrastes AA).</li>';
+    z.querySelector('[data-th-alertes]').innerHTML = r.alertes.length ? r.alertes.map(a => `<li class="${a.grave ? 'grave' : ''}">${a.grave ? ic('alert') + ' ' : ''}${esc(a.msg)}</li>`).join('') : '<li class="ok">✓ Tout est lisible (contrastes AA).</li>';
     z.querySelector('[data-th-garder]').disabled = r.alertes.some(a => a.grave);
     return r;
   };

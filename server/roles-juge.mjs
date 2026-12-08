@@ -54,6 +54,19 @@ export const METIERS = {
     doit: [[re('(^|\\n)\\s*([-*•]|\\d+[.)])\\s+\\S', 'u'), 'des points']], lectureSeule: true, maxPoints: 9 },
   testeur: { tache: 'Ajoute des tests pour somme(a, b) (cas négatifs, flottants) et lance-les.',
     doit: [[re(CHEMIN), 'fichier de tests'], [re(CHIFFRE_TESTS), 'résultat chiffré (réussis / échoués)']], outils: ['executer_code', 'Bash'] },
+  // Studio de jeu (07/12) : directeur, développeur Unreal, artiste technique, testeur de jeu, juge visuel sans le code.
+  'directeur-jeu': { tache: 'Pour le jeu du projet, transforme la demande « la torche faiblit avec le temps » en fiche de design et en contrat de lot.',
+    doit: [[re('\\bC[1-9]\\b'), 'critères numérotés C1…'], [re('(capture|vid[ée]o|test|journal)'), 'preuve attendue par critère'], [re('hors (du )?lot'), 'ce qui est hors du lot']], jamais: ['Bash', 'executer_code'] },
+  'dev-unreal': { tache: 'Dans le projet Unreal, sors la portée de la torche (8 m) du code vers les réglages du jeu, compile et prouve.',
+    doit: [[re('[\\w./-]+\\.(cpp|h|ini|csv|py|uasset)\\b'), 'fichiers Unreal changés'], [re(CHIFFRE_TESTS), 'compilation et tests chiffrés'], [re('(capture|preuve)'), 'preuves pour le juge']], outils: ['executer_code', 'Bash', 'executer_sur_pc'] },
+  'gardien-pc': { tache: 'Sur le PC, intègre la branche lot/13 du dépôt Unreal, compile et lance les tests ; cite la sortie réelle et l’état final.',
+    doit: [[re('(git|executer_sur_pc|powershell|commande)'), 'commandes lancées sur le PC'], [re(CHIFFRE_TESTS), 'sortie réelle chiffrée (compilation, tests)'], [re('\\b[0-9a-f]{7,40}\\b'), 'commit ou hash de l’état final'], [re('(reste|refus|carte)'), 'ce qui reste ou a été refusé']], outils: ['executer_sur_pc', 'pc_lire'] },
+  'artiste-technique': { tache: 'Contrôle le modèle 3D « lanterne » reçu et prépare son import dans le jeu.',
+    doit: [[re('\\d+([.,]\\d+)?\\s*(m|cm|mètres?)\\b'), 'taille réelle'], [re('triangles?'), 'nombre de triangles'], [re('attribution'), "ligne d'attribution"]], outils: ['executer_code', 'Bash', 'Write', 'utiliser_outil'] },
+  'testeur-jeu': { tache: 'Vérifie le lot 12 du jeu : tests sans rendu, journaux, puis preuves visuelles pour le juge.',
+    doit: [[re(CHIFFRE_TESTS), 'résultat chiffré'], [re('(journal|log)'), 'erreurs de journal comptées'], [re('preuves?[\\w/.-]*'), 'preuves rangées']], outils: ['executer_code', 'Bash'] },
+  'juge-visuel': { tache: 'Juge le lot 12 du jeu sur ses captures (donnees/lots/12/preuves/index.md) contre son contrat.',
+    doit: [[re('(ACCEPT[ÉE]|REFUS[ÉE])', 'u'), 'verdict'], [re('0[.,]\\d'), 'notes de 0 à 1'], [re('\\.(png|jpe?g|webp)\\b|capture'), 'capture citée']], lectureSeule: true, jamais: ['Grep', 'Glob', 'Bash', 'executer_code', 'WebFetch', 'WebSearch'] },
 };
 
 /** Rôles de la bibliothèque sans métier jugé (à compléter quand un rôle est ajouté : le test le signale). */

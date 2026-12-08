@@ -15,6 +15,10 @@ const n = x => (Number.isFinite(+x) ? +x : 0);
 export const FIABLE = 'neufs IS NOT NULL';
 // Limite « sans limite pour ce fil » (choisie par l’utilisateur) : budget_usd = -1.
 export const SANS_LIMITE = -1;
+// 07/12 (Pilote Astrolab à 12,94 $ / 8 $ « épuisé », passé sur Gemini) : la limite d'un fil n'est plus qu'une allocation
+// affichée. « epuise » ne vaut vrai qu'au FILET anti-emballement : FILET_FACTEUR × l'allocation (une vraie boucle). Au-delà,
+// le fil est mis en pause avec une notice (runner.mjs), sans jamais changer de moteur ni réduire la méthode.
+export const FILET_FACTEUR = 10;
 const tokensRun = r => r.neufs != null ? n(r.neufs) + n(r.cache_ecrit) + n(r.output_tokens) : Math.max(0, n(r.input_tokens) - n(r.cache_tokens)) + n(r.output_tokens);
 
 export function createBudgets({ db, getRegles, harnais = null }) {
@@ -89,7 +93,15 @@ export function createBudgets({ db, getRegles, harnais = null }) {
   }
 
   const restants = (lim, dep) => ({ usd: lim.usd == null ? null : +(lim.usd - dep.usd).toFixed(4), tokens: lim.tokens == null ? null : lim.tokens - dep.tokens });
-  const epuise = r => (r.usd != null && r.usd <= 0) || (r.tokens != null && r.tokens <= 0);
+  const depasse = r => (r.usd != null && r.usd <= 0) || (r.tokens != null && r.tokens <= 0);
+  // Filet : la dépense propre du fil (enfants compris) atteint FILET_FACTEUR × son allocation.
+  const filetDe = (lim, dep) => {
+    const usd = lim.usd != null && lim.usd > 0 ? +(lim.usd * FILET_FACTEUR).toFixed(4) : null;
+    const tokens = lim.tokens != null && lim.tokens > 0 ? lim.tokens * FILET_FACTEUR : null;
+    // 08/12 : plus de filet en argent ni en tokens (L’utilisateur). Le seuil reste calculé pour l'affichage, jamais « atteint »
+    // (budgets.pilote de regles.yaml n'est plus qu'une allocation affichée) ; « epuise » vaut donc toujours faux.
+    return { facteur: FILET_FACTEUR, usd, tokens, atteint: false, indicatif: true };
+  };
   const minN = (a, b) => (a == null ? b : b == null ? a : Math.min(a, b));
 
   /** État du budget d'un fil, borné par ses parents (fils qui l'ont lancé). */
@@ -112,7 +124,8 @@ export function createBudgets({ db, getRegles, harnais = null }) {
       p = p.parent_thread_id ? db.getThread(p.parent_thread_id) : null;
     }
     const ratio = Math.max(lim.usd ? dep.usd / lim.usd : 0, lim.tokens ? dep.tokens / lim.tokens : 0);
-    return { thread_id: t.id, type: lim.type, limite: lim, depense: dep, restant, borne_par: bornePar, ratio: +ratio.toFixed(3), epuise: epuise(restant), etat: t.etat || null };
+    const filet = filetDe(lim, dep);
+    return { thread_id: t.id, type: lim.type, limite: lim, depense: dep, restant, borne_par: bornePar, ratio: +ratio.toFixed(3), allocation_depassee: depasse(restant), filet, epuise: filet.atteint, etat: t.etat || null };
   }
   /** État du budget d'une tâche, bornée par le fil qui l'a créée. */
   function etatTache(taskId) {
@@ -128,7 +141,8 @@ export function createBudgets({ db, getRegles, harnais = null }) {
       }
     }
     const ratio = Math.max(lim.usd ? dep.usd / lim.usd : 0, lim.tokens ? dep.tokens / lim.tokens : 0);
-    return { task_id: task.id, type: 'tache', limite: lim, depense: dep, restant, borne_par: bornePar, ratio: +ratio.toFixed(3), epuise: epuise(restant) };
+    const filet = filetDe(lim, dep);
+    return { task_id: task.id, type: 'tache', limite: lim, depense: dep, restant, borne_par: bornePar, ratio: +ratio.toFixed(3), allocation_depassee: depasse(restant), filet, epuise: filet.atteint };
   }
 
   /**

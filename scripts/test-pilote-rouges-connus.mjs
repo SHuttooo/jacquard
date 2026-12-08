@@ -68,7 +68,7 @@ try {
   // qu'un passage nocturne ne lance pas plus d'un chantier à la fois (sinon les lots annexes saturent simultanes: 3).
   const maintenant = Date.parse('2026-12-05T00:04:00Z');
   const P = createPiloteEvolution({ db, runner, autoAm, retours, root, chantiers, dossierEvolution: () => evoDir, dossierBanc: () => join(dir, 'banc'),
-    reglages: () => ({ plafond_jour: 10, par_passage: 1, par_passage_nuit: 1, simultanes: 3, max_echecs: 5, relecture: false, banc_interface: false }),
+    reglages: () => ({ plafond_jour: 10, par_passage: 1, par_passage_nuit: 1, simultanes: 3, simultanes_max: 3, max_echecs: 5, relecture: false, banc_interface: false, preuve_avant_correctif: false }),
     maintenant: () => maintenant, executer, essaiDemarrage: async () => ({ ok: true }) });
   const passages = [];
   const passer = etape => {

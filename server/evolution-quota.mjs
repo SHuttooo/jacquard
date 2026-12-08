@@ -39,7 +39,7 @@ export function decisionQuota({ jetons = 0, total = 0, part_max, plancher_jetons
 
 // Tours du Pilote : tâche du lot (codeur), tâche de relecture (Auditeur), et tout tour d'un fil de lot (vérifications).
 // Relectures croisées et deuxièmes avis (03/12, server/relecture-croisee.mjs) : comptés dans la part d'Évolution.
-export const FILTRE_PILOTE = `r.project_id = ? AND (r.task_id IN (SELECT task_id FROM evolution_lots WHERE task_id IS NOT NULL UNION SELECT audit_task FROM evolution_lots WHERE audit_task IS NOT NULL) OR r.thread_id IN (SELECT thread_id FROM evolution_lots WHERE thread_id IS NOT NULL) OR r.kind IN ('relecture_croisee', 'deuxieme_avis'))`;
+export const FILTRE_PILOTE = `r.project_id = ? AND (r.task_id IN (SELECT task_id FROM evolution_lots WHERE task_id IS NOT NULL UNION SELECT audit_task FROM evolution_lots WHERE audit_task IS NOT NULL) OR r.thread_id IN (SELECT thread_id FROM evolution_lots WHERE thread_id IS NOT NULL) OR r.kind IN ('relecture_croisee', 'deuxieme_avis', 'tri_fiche'))`;
 
 /** Mesure complète. → { jetons, total, part, part_max, plancher_jetons, fenetre_jours, depasse, depuis } */
 export function mesurerQuotaEvolution(db, { maintenant = Date.now(), reglage = {}, projet = 'jacquard-next' } = {}) {

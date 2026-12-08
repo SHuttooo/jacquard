@@ -3,7 +3,7 @@
 // qu'avec sa preuve ; le plan proposé par Jacquard (relu par un autre moteur) n'est appliqué que par le bouton « Appliquer ».
 // Liens : #/objectifs/<id>. Création aussi depuis un fil : « /objectif <titre> — pourquoi d'ici AAAA-MM-JJ ».
 const E = { liste: [], etats: {}, etatsJalon: {}, voirPrive: false };
-const court = d => d ? new Date(`${d}T12:00:00Z`).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
+const court = d => d ? new Date(`${d}T12:00:00Z`).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
 
 function style() {
   if (document.getElementById('ob-style')) return;

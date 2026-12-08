@@ -42,6 +42,9 @@ Ce fichier est vérifié par un test (`scripts/test-services-nas.mjs`) : chaque 
 - Exécuter du code dans un bac à sable sans Internet (`executer_code`), enchaîner des lectures dans un script (`executer_script`), créer un agent plus restreint (`creer_sous_harnais`).
 - Télécharger un fichier public (`telecharger`).
 - Lire le texte d’une page web publique dans la réponse (`lire_page`, tous les moteurs ; aussi `telecharger` avec `lire: true`).
+- Trouver dans une page web publique les paragraphes qui contiennent des mots donnés (`trouver_dans_page`) ; recherche web groupée, jusqu’à 8 requêtes en parallèle (`chercher_web`, moteur SearXNG du NAS).
+- Comparer deux images côte à côte (`image_comparer`, fichiers du projet ou adresses publiques).
+- Lire les objectifs de l’utilisateur (`lister_objectifs`, lecture seule, jamais les objectifs privés).
 - Évolution de Jacquard lui-même : chantiers git (`livrer_chantier`, `etat_chantiers`), préparer une version (`preparer_version`), mise en service seulement sur ton « ok next » (`deployer_next`), un fil à la fois dans l'ordre de la file de déploiement visible dans Réglages › Évolution (`file_next_ajouter`, `file_next_voir`, `file_next_prendre`, `file_next_liberer`), audit (`lancer_audit`), signaler un défaut (`signaler_bug_harnais`, `noter_amelioration`, `signaler_a_evolution`).
 
 ## Messagerie, agenda et Google

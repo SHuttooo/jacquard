@@ -85,6 +85,16 @@ try {
   const t = await F.lancerCommandeTests({ commande: 'node -e "setTimeout(()=>{}, 20000)"', dir: pj, sansBac: true, delai_s: 1 });
   check('Commande de tests : vert (code 0) / rouge (code 3, sortie gardée)', v.vert === true && r.vert === false && r.code === 3 && /2 ÉCHEC/.test(r.sortie), JSON.stringify({ v, r }));
   check('Tests trop longs : « indisponible », jamais « rouge »', !!t.indisponible && /trop longs/.test(t.indisponible), JSON.stringify(t));
+  const cachePrecedent = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const cacheChromium = join(tmp, 'cache-playwright');
+  process.env.PLAYWRIGHT_BROWSERS_PATH = cacheChromium;
+  try {
+    const r = await F.lancerCommandeTests({ commande: 'printenv PLAYWRIGHT_BROWSERS_PATH', dir: pj, sansBac: true });
+    check('Le lanceur transmet le cache Playwright configuré', r.vert && r.sortie.trim() === cacheChromium, JSON.stringify(r));
+  } finally {
+    if (cachePrecedent === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    else process.env.PLAYWRIGHT_BROWSERS_PATH = cachePrecedent;
+  }
   const sb = await F.lancerCommandeTests({ commande: 'npm test', dir: pj, sandbox: null });
   check('Sans bac à sable : tests non relancés (indisponible), par prudence', !!sb.indisponible, JSON.stringify(sb));
   const ctl = await F.controleTests({ outils: [], dir: pj, executer: async ({ commande }) => ({ commande, code: 1, sortie: 'x', vert: false }) });
@@ -238,6 +248,18 @@ try {
   check('F : les tours de travail, eux, gardent leurs outils (non vides ou par défaut)', recus.slice(nR).filter(x => !/Bilan obligatoire/.test(x.dernier)).every(x => !Array.isArray(x.tools) || x.tools.length > 0));
   check('F : bilan écrit → « pas fini » après 3 reprises (compte réel), jamais « Terminé »', /bilan écrit après 3 reprises/.test(rf.at(-1)?.content || '') && statutFinTour(rf.at(-1)).statut !== 'termine', rf.at(-1)?.content);
   delete process.env.JACQUARD_TEST_DELAI_TOUR_MS;
+
+  // --- G : cause de l'arrêt gardée (lot 12 du 06/12, tâche #77) : coupé par le surveillant « fil muet » → interrompu
+  // « muet » (le chien de garde relance) ; Échap de l’utilisateur → « arret » (jamais relancé sans lui). ---
+  for (const [titre, raison, attendu] of [['G muet', 'muet', 'muet'], ['G Échap', undefined, 'arret']]) {
+    const fg = db.createThread({ project_id: projG.id, title: titre });
+    const tour = runner.runTurn({ thread: db.getThread(fg.id), sel: 'lent:m', author: 'proprio', text: 'Travail long.' }).catch(() => {});
+    await attendre(() => runner.running.has(fg.id), 10); await pause(100);
+    runner.stop(fg.id, raison);
+    await tour; await attendre(() => !runner.running.has(fg.id), 10);
+    const der = assist(fg.id).at(-1); if (der && typeof der.meta === "string") der.meta = JSON.parse(der.meta || "{}");
+    check(`G : arrêt ${raison || 'Échap'} → meta.interrompu « ${attendu} »`, der?.meta?.interrompu === attendu && /⏹ Interrompu/.test(der?.content || ''), JSON.stringify(der?.meta?.interrompu));
+  }
 } catch (e) {
   ko++; console.log('ÉCHEC (exception)', e.stack);
 } finally {

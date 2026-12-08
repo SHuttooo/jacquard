@@ -128,8 +128,11 @@ try {
   check('next illisible : rien n’est recalé, D gardé', r3.length === 0 && etat(fd.id) === 'en_attente' && P.lot(eD).etat === 'livre', JSON.stringify(r3));
 
   // Passage du Pilote : la file est recalée d'elle-même et le Pilote n'est plus bloqué par des lots fantômes.
+  // Règle du 07/12 : le plafond du Pilote ne compte que SES lots (D) ; A (chantier_vert d'un autre fil) reste visible.
+  maxVerts = 1;
+  check('plafond 1 : D (lot du Pilote) prend sa seule place → le Pilote attend (1 lot compté, A à part)', (() => { const p = P.passage({ origine: 'test' }); const q = fileNext.pleine({ origine: 'pilote' }); return p.file_pleine && /1 lot\(s\)/.test(p.info || '') && q.autres.some(x => x.id === fa.id); })());
   maxVerts = 2;
-  check('plafond 2 : la file (A + D) est réellement pleine → le Pilote attend', (() => { const p = P.passage({ origine: 'test' }); return p.file_pleine && /2 lot\(s\)/.test(p.info || ''); })());
+  check('plafond 2 : file pleine au total (A + D), mais A n’est pas au Pilote : places du Pilote 1/2', fileNext.pleine().pleine && !fileNext.pleine({ origine: 'pilote' }).pleine && fileNext.pleine({ origine: 'pilote' }).n === 1);
   g(['merge', '-q', '--no-edit', 'chantier/aaaa']); // A mis en service à la main (hors file) : le passage suivant le voit
   maintenant += 3600e3;
   const p = P.passage({ origine: 'test' });

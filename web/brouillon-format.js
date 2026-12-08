@@ -47,7 +47,7 @@ export function lireMd(md) {
     }
     if ((m = l.match(/^Pourquoi\s*:\s*(.*)$/i))) { cur.pourquoi = m[1].trim(); continue; }
     if ((m = l.match(/^D[ée]pend(?:\s+de)?\s*:\s*(.*)$/i))) { cur.depend = m[1].split(/[,;\s]+/).map(s => s.replace(/^#/, '')).filter(Boolean); continue; }
-    if ((m = l.match(/^>\s*(Jacquard\s*:\s*)?(.+)$/i))) { cur.commentaires.push({ de: m[1] ? 'jacquard' : 'moi', texte: m[2].trim() }); continue; }
+    if ((m = l.match(/^>\s*((?:Jacquard|Jacquard)\s*:\s*)?(.+)$/i))) { cur.commentaires.push({ de: m[1] ? 'jacquard' : 'moi', texte: m[2].trim() }); continue; }
     if (l.trim()) cur.pourquoi = cur.pourquoi ? cur.pourquoi + ' ' + l.trim() : l.trim();
   }
   // Identifiants : ceux donnés, sinon tirés du titre ; uniques.

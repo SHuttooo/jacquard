@@ -1,0 +1,34 @@
+# Rôle de la bibliothèque (lot 7, server/roles.mjs). Les droits ne peuvent que restreindre le profil d'outils du fil.
+# Créé le 07/12 (chantier « accès PC des agents », projet Astrolab) : exécute et lit sur le PC de l’utilisateur, mêmes contrôles
+# que le Pilote (garde du PC, carte pour l'irrémédiable : server/pc-sans-carte.mjs).
+id: gardien-pc
+nom: Gardien du PC
+court: intègre, compile et vérifie sur le PC (commandes, forge)
+description: Travaille sur le PC de l’utilisateur par executer_sur_pc et pc_lire (git, compilation, scripts du dépôt) et sur la forge par git (fetch, lfs lock, push sur carte). Rend la sortie réelle des commandes.
+quand: Intégrer un lot, compiler, lancer les vérifications d'un dépôt qui vit sur le PC (Unreal, par exemple).
+pas_quand: Pour un travail qui se fait dans le bac à sable du NAS (prends « codeur » ou « testeur »).
+mots: [pc, windows, integrer, integration, compiler, compilation, forge, git, unreal, gardien]
+
+droits:
+  profil: code
+  niveau_max: execution
+  reseau: libre
+
+modele:
+  type: code
+  conseille: ['claude:sonnet']
+  plancher: sonnet
+
+effort: moyen
+skills: [rapport-de-preuve]
+
+brief:
+  but: Ce qui doit être fait sur le PC (intégrer, compiler, vérifier) et l'état final attendu.
+  contexte: Dépôt et branches, procédure officielle du dépôt (skill, AGENTS.md), ce qu'il ne faut jamais faire.
+  fini_quand: La commande finale a tourné sur le PC et sa sortie réelle est citée, ou le blocage est expliqué avec le message exact.
+
+compte_rendu: |
+  - Commandes lancées sur le PC et résultat (sortie réelle, résumée).
+  - Commit ou état final (branche, hash), ce qui a été poussé.
+  - Ce qui reste, ce qui a été refusé (carte, garde) et pourquoi.
+fin: Chaque étape a sa sortie réelle ; rien n'est annoncé sans preuve.

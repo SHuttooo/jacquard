@@ -75,7 +75,21 @@ export function decrire(name, input = {}) {
     case 'mcp__jacquard__pc_deplacer': return `Range sur ton PC : ${fic(String(i.source || '').replace(/\\/g, '/'))}`;
     case 'mcp__jacquard__demander_a_utilisateur': return `Te demande : ${court(i.titre, 60)}`;
     case 'mcp__jacquard__fait_pour_utilisateur': return 'Met à jour ta liste « En attente de toi »';
-    default: return `Utilise ${nomLisible(name)}`;
+    default: {
+      // Outils de fichiers des autres moteurs (jacquard-fichiers : Gemini, Codex, Qwen ; noms anglais d'Antigravity) :
+      // les mêmes phrases que pour Claude (07/12 : « Utilise l'outil « lire fichier » » ×36 dans le fil).
+      const base = String(name || '').replace(/^mcp__[\w-]+?__/, '');
+      const ch = i.chemin || i.path || i.file_path || i.AbsolutePath || i.TargetFile;
+      switch (base) {
+        case 'lire_fichier': case 'read_file': case 'view_file': return `Lit ${fic(ch)}`;
+        case 'ecrire_fichier': case 'write_file': case 'write_to_file': return `Écrit ${fic(ch)}`;
+        case 'modifier_fichier': case 'edit_file': case 'replace_file_content': return `Modifie ${fic(ch)}`;
+        case 'lister_fichiers': case 'list_dir': case 'find_by_name': return `Cherche les fichiers${i.motif || i.pattern || i.Pattern ? ` « ${court(i.motif || i.pattern || i.Pattern, 40)} »` : ''}`;
+        case 'chercher': case 'grep_search': return `Cherche « ${court(i.motif || i.pattern || i.Query || i.regex, 40)} » dans les fichiers`;
+        case 'commande': case 'run_command': return `Lance une commande : ${court(i.description || i.commande || i.command || i.CommandLine, 60)}`;
+      }
+      return `Utilise ${nomLisible(name)}`;
+    }
   }
 }
 // Nom d'outil lisible (01/12) : « mcp__jacquard__lire_fil » → « l'outil « lire fil » », sans le préfixe technique.

@@ -30,8 +30,10 @@ vrai(['ok_next', 'auto_si_vert'].includes(reglagesAccord(protegeEnService).mode)
 vrai(reglagesAccord('').mode === 'ok_next' && reglagesAccord('accord_deploiement:\n  mode: n_importe_quoi\n').mode === 'ok_next', 'mode absent ou inconnu → ok_next');
 const AUTO = protegeEnService.replace(/^  mode: \w+/m, '  mode: auto_si_vert');
 const R = reglagesAccord(AUTO);
-vrai(R.mode === 'auto_si_vert' && R.auto.par_jour === 2 && R.auto.fenetre.join() === '02:00,06:00' && R.auto.calme_min === 30, 'auto_si_vert : 2 par jour, 02:00 → 06:00, calme 30 min');
-vrai(reglagesAccord('accord_deploiement:\n  mode: auto_si_vert\n  auto:\n    par_jour: 9\n').auto.par_jour === 2, 'par_jour plafonné à 2 même si protege.yaml dit plus');
+vrai(R.mode === 'auto_si_vert' && R.auto.par_jour === 8 && R.auto.fenetre.join() === '00:00,07:00' && R.auto.calme_min === 30 && R.auto.suite === 'derniere_verte', 'auto_si_vert (livraison au fil de l’eau, 07/12) : 8 par 24 h, 00:00 → 07:00, calme 30 min, dernière suite verte');
+vrai(reglagesAccord('accord_deploiement:\n  mode: auto_si_vert\n  auto:\n    par_jour: 9\n').auto.par_jour === 8, 'par_jour plafonné à 8 même si protege.yaml dit plus');
+{ const d = reglagesAccord('accord_deploiement:\n  mode: auto_si_vert\n').auto, x = reglagesAccord('accord_deploiement:\n  auto:\n    suite: autre\n').auto;
+  vrai(d.par_jour === 2 && d.suite === 'meme_commit' && d.fenetre.join() === '02:00,06:00' && x.suite === 'meme_commit', 'sans réglage : 2 par 24 h, 02:00 → 06:00, suite sur le même commit (défaut strict)'); }
 vrai(reglagesAccord('accord_deploiement:\n  auto:\n    exclus: ["^web/x"]\n').auto.exclus.length === EXCLUS_AUTO.length + 1, 'exclus de protege.yaml : AJOUTÉS à la liste du code, jamais en moins');
 vrai(dansFenetre(2, ['02:00', '06:00']) && dansFenetre(5.99, ['02:00', '06:00']) && !dansFenetre(6, ['02:00', '06:00']) && !dansFenetre(1.9, ['02:00', '06:00']) && dansFenetre(23.5, ['23:00', '01:00']), 'fenêtre [début, fin[, y compris à cheval sur minuit');
 const suiteVerte = { statut: 'fini', date: '2026-12-03', commit: 'n1', n: 40, hors_connus: [], a_resoudre: [] };
@@ -39,7 +41,8 @@ const vert = { reglages: R, commits: ['c1'], next: 'n1', fichiers: ['server/x.mj
   suite: suiteVerte, dateNuit: '2026-12-03', erreursGit: [], revenus: [], lotsEnCours: 0, toursEnCours: 0 };
 vrai(verifierAuto(vert).ok, 'tout vert à 3 h : ok');
 vrai(/ok next/.test(verifierAuto({ ...vert, reglages: rDefaut }).raison), 'mode ok_next : refus');
-vrai(/hors de la fenêtre/.test(verifierAuto({ ...vert, heure: 14 }).raison) && /hors de la fenêtre/.test(verifierAuto({ ...vert, heure: 6 }).raison), 'refus hors fenêtre (14 h, 6 h)');
+const R2 = { ...R, auto: { ...R.auto, par_jour: 2, fenetre: ['02:00', '06:00'] } }; // réglages stricts d'avant le 07/12
+vrai(/hors de la fenêtre/.test(verifierAuto({ ...vert, reglages: R2, heure: 14 }).raison) && /hors de la fenêtre/.test(verifierAuto({ ...vert, reglages: R2, heure: 6 }).raison), 'mode strict 02:00 → 06:00 : refus hors fenêtre (14 h, 6 h)');
 vrai(/noyau touché/.test(verifierAuto({ ...vert, noyau: ['server/garde.mjs'] }).raison), 'refus fichier noyau');
 for (const f of ['config/jacquard.yaml', 'server/garde-evaluer.mjs', 'server/accords-exterieurs.mjs', 'server/gmail.mjs', 'server/messagerie-routes.mjs', 'server/routes-pc.mjs', 'electron/main.cjs', 'deploy/nas/maj.sh', 'server/mise-en-service-auto.mjs',
   // Chaîne qui décide du « vert » (audit du 03/12) : jamais mise en service seule.
@@ -59,12 +62,23 @@ for (const f of ['config/tests-connus.yaml', 'scripts/tests-cibles.mjs', 'script
   vrai(/toujours « ok next »/.test(verifierAuto({ ...vert, fichiers: ['scripts/test-neuf.mjs', f], ajouts: ['scripts/test-neuf.mjs', f] }).raison || ''), `pur : ${f} ajouté avec un nouveau test : exclu`);
 { const rX = reglagesAccord(AUTO.replace(/^    exclus: \[\]/m, '    exclus: ["^scripts/test-interdit"]'));
   vrai(rX.auto.exclus.length === EXCLUS_AUTO.length + 1 && /toujours « ok next »/.test(verifierAuto({ ...vert, reglages: rX, fichiers: ['scripts/test-interdit.mjs'], ajouts: ['scripts/test-interdit.mjs'] }).raison || ''), 'pur : motif en plus de protege.yaml sur un nouveau test : reste exclu'); }
-vrai(/plafond de 2/.test(verifierAuto({ ...vert, faits24h: 2 }).raison), 'refus plafond 2 par 24 h');
+vrai(/plafond de 2/.test(verifierAuto({ ...vert, reglages: R2, faits24h: 2 }).raison), 'mode strict : refus plafond 2 par 24 h');
 // Suite de la nuit exigée, finie, de cette nuit, sur ce commit, non vide, verte (03/12, faille 1).
 vrai(/pas finie \(pas lancée\)/.test(verifierAuto({ ...vert, suite: null }).raison), 'refus sans suite de la nuit (avant 4 h : pas encore passée)');
 for (const st of ['en_cours', 'erreur', 'interrompu', 'occupe']) vrai(/pas finie/.test(verifierAuto({ ...vert, suite: { ...suiteVerte, statut: st } }).raison), `refus suite « ${st} »`);
-vrai(/pas passée cette nuit/.test(verifierAuto({ ...vert, suite: { ...suiteVerte, date: '2026-12-02' } }).raison), 'refus suite d’une nuit précédente');
-vrai(/next est à/.test(verifierAuto({ ...vert, suite: { ...suiteVerte, commit: 'autre' } }).raison), 'refus suite passée sur un autre commit que next');
+const strict = { ...vert, reglages: { ...R, auto: { ...R.auto, suite: 'meme_commit' } } };
+vrai(/pas passée cette nuit/.test(verifierAuto({ ...strict, suite: { ...suiteVerte, date: '2026-12-02' } }).raison), 'suite meme_commit : refus suite d’une nuit précédente');
+vrai(/next est à/.test(verifierAuto({ ...strict, suite: { ...suiteVerte, commit: 'autre' }, suiteAncetre: true }).raison), 'suite meme_commit : refus suite sur un autre commit que next (même ancêtre)');
+// Livraison au fil de l'eau (07/12) : dernière suite verte de cette nuit ou de la précédente, sur next ou un ancêtre.
+const filEau = { ...vert, dateVeille: '2026-12-02' };
+vrai(verifierAuto({ ...filEau, suite: { ...suiteVerte, commit: 'ancien' }, suiteAncetre: true }).ok, 'derniere_verte : suite verte de cette nuit sur un ancêtre de next → ok');
+vrai(verifierAuto({ ...filEau, suite: { ...suiteVerte, date: '2026-12-02', commit: 'ancien' }, suiteAncetre: true }).ok, 'derniere_verte : suite verte de la nuit précédente sur un ancêtre → ok');
+vrai(/trop ancienne/.test(verifierAuto({ ...filEau, suite: { ...suiteVerte, date: '2026-12-01', commit: 'ancien' }, suiteAncetre: true }).raison), 'derniere_verte : suite d’il y a deux nuits → refus');
+vrai(/pas un ancêtre/.test(verifierAuto({ ...filEau, suite: { ...suiteVerte, commit: 'autre' }, suiteAncetre: false }).raison), 'derniere_verte : suite sur un commit qui n’est pas un ancêtre de next → refus');
+vrai(/pas verte/.test(verifierAuto({ ...filEau, suite: { ...suiteVerte, commit: 'ancien', hors_connus: ['scripts/test-a.mjs'] }, suiteAncetre: true }).raison), 'derniere_verte : suite ancêtre mais rouge → refus');
+vrai(/aucun lot vérifié/.test(verifierAuto({ ...filEau, suite: { ...suiteVerte, commit: 'ancien' }, suiteAncetre: true, commitsHorsLots: ['c9'] }).raison), 'derniere_verte : commit hors lot vérifié → refus');
+vrai(/plafond de 8/.test(verifierAuto({ ...filEau, faits24h: 8 }).raison) && verifierAuto({ ...filEau, faits24h: 7 }).ok, 'plafond de 8 mises en service seules par 24 h');
+vrai(/hors de la fenêtre/.test(verifierAuto({ ...filEau, heure: 7 }).raison) && verifierAuto({ ...filEau, heure: 0.1 }).ok, 'fenêtre 0 h → 7 h');
 vrai(/vide/.test(verifierAuto({ ...vert, suite: { ...suiteVerte, n: 0 } }).raison), 'refus suite vide');
 vrai(/pas verte \(scripts\/test-a/.test(verifierAuto({ ...vert, suite: { ...suiteVerte, hors_connus: ['scripts/test-a.mjs'] } }).raison) && /pas verte/.test(verifierAuto({ ...vert, suite: { ...suiteVerte, hors_connus: undefined } }).raison), 'refus suite avec rouge hors échecs connus (ou liste absente)');
 // Faille 3 : commit déjà revenu en arrière ; faille 4 : git en échec ; faille 5 : lots / tours en cours.
@@ -110,7 +124,11 @@ const appels = []; let tacheEtat = null; const historiqueSante = [];
 const promo = { appliquer: o => { appels.push(o); tacheEtat = { id: `T${appels.length}`, statut: 'en_cours', source: o.source }; return tacheEtat; }, etatTache: () => tacheEtat, etat: () => ({ sante: historiqueSante }) };
 const fiches = []; const autoAm = { evolution: o => { fiches.push(o); return { ok: true, fiche: 'fx' }; } };
 // Suite de la nuit : par défaut finie et verte sur le next du moment (cette nuit) ; « suite » la remplace pour un cas.
-let protege = AUTO, maintenant = parisA(14), suite = null, sain = true, profondeOk = true, appelsProfonde = 0;
+// Bout en bout en mode strict historique (2 par 24 h, 02:00 → 06:00, suite sur le même commit) ; le mode « fil de l'eau »
+// du dépôt : faits git (ancêtre) et attend() plus bas.
+const STRICT = AUTO.replace(/^    par_jour: \d+/m, '    par_jour: 2').replace(/^    fenetre: .*/m, "    fenetre: ['02:00', '06:00']").replace(/^    suite: \w+/m, '    suite: meme_commit');
+vrai(reglagesAccord(STRICT).auto.par_jour === 2 && reglagesAccord(STRICT).auto.suite === 'meme_commit', 'bout en bout : mode strict reconstitué');
+let protege = STRICT, maintenant = parisA(14), suite = null, sain = true, profondeOk = true, appelsProfonde = 0;
 const suiteDuMoment = () => suite || { statut: 'fini', date: dateParis(maintenant), commit: g('rev-parse', 'next'), n: 40, hors_connus: [], a_resoudre: [] };
 const A = createMiseEnServiceAuto({ db, root: repo, promo: () => promo, protegeYaml: () => protege, sante: () => sain, santeProfonde: () => { appelsProfonde++; return { ok: profondeOk, controles: { mini_tour: { ok: profondeOk } } }; },
   autoAm, suiteNuit: suiteDuMoment, lourdLibre: () => true, maintenant: () => maintenant });
@@ -121,7 +139,7 @@ const messages = re => (fil() ? db.listMessages(fil()).filter(m => re.test(m.con
 
 protege = OKNEXT; livrerLot('server/b.mjs', 'b\n'); maintenant = parisA(3);
 vrai(/ok next/.test(A.passage().raison) && appels.length === 0, 'protege.yaml en mode ok_next : rien, même à 3 h avec un lot vert');
-protege = AUTO; maintenant = parisA(14);
+protege = STRICT; maintenant = parisA(14);
 vrai(/hors de la fenêtre/.test(A.passage().raison) && appels.length === 0, 'auto_si_vert à 14 h : refus hors fenêtre');
 maintenant = parisA(3);
 const p1 = A.passage();
@@ -157,6 +175,17 @@ suite = null; suite = { ...suiteDuMoment(), statut: 'en_cours' };
 { const x = A.passage(); vrai(/pas finie|suite de la nuit en cours/.test(x.raison) && appels.length === 3, 'suite de la nuit pas finie : refus (suite d’abord, mise en service ensuite)', JSON.stringify(x)); }
 suite = null; suite = { ...suiteDuMoment(), commit: g('rev-parse', 'next^') };
 { const x = A.passage(); vrai(/next est à/.test(x.raison) && appels.length === 3, 'suite passée sur un next plus ancien : refus', JSON.stringify(x)); }
+// Mode « fil de l'eau » du dépôt : la même suite (sur next^) est un ancêtre réel de next (fait git) ; un commit inconnu non.
+protege = AUTO;
+vrai(A.faits().suiteAncetre === true && A.attend() === true, 'fil de l’eau : suite sur next^ = ancêtre (git), mise en service attendue');
+suite = { ...suiteDuMoment(), commit: 'deadbeefdeadbeef' };
+vrai(A.faits().suiteAncetre === false && A.attend() === false, 'fil de l’eau : suite sur un commit inconnu → pas un ancêtre, rien d’attendu');
+suite = null; suite = { ...suiteDuMoment(), commit: g('rev-parse', 'next^') };
+db.raw.prepare(`INSERT INTO evolution_lots(fiche, titre, etat, cree_le) VALUES ('fy', 'en travail', 'travail', ?)`).run(new Date(maintenant).toISOString());
+vrai(/lot\(s\) du Pilote/.test(verifierAuto({ reglages: reglagesAccord(AUTO), ...A.faits() }).raison) && A.attend() === true, 'fil de l’eau : un lot en cours retient la mise en service, attend() le signale au Pilote');
+db.raw.exec(`UPDATE evolution_lots SET etat = 'echec' WHERE etat = 'travail'`);
+protege = OKNEXT; vrai(A.attend() === false, 'mode ok_next : attend() toujours faux');
+protege = STRICT;
 suite = null;
 db.raw.prepare(`INSERT INTO tours(etat, started_at) VALUES ('en_cours', ?)`).run(new Date(maintenant).toISOString());
 vrai(/tour\(s\) d'agent/.test(A.passage().raison) && appels.length === 3, 'un tour d’agent en cours : refus');

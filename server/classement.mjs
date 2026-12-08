@@ -195,7 +195,7 @@ export function createClassement({ db, runner = null, reglages = () => ({}), mai
   }
   const outilsTour = new Map(); // fil|id outil → { nom, usage }
   const MCP = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/;
-  let crochets = { roleDuFil: () => null, capaciteMcp, outil: null };
+  let crochets = { roleDuFil: () => null, roleCreneau: () => null, estRole: () => false, capaciteMcp, outil: null };
   function observer(ev) {
     if (!ev?.type) return;
     const th = ev.thread_id ? db.getThread(ev.thread_id) : null;
@@ -207,7 +207,9 @@ export function createClassement({ db, runner = null, reglages = () => ({}), mai
         let role = null; try { role = crochets.roleDuFil(th) || null; } catch {}
         const tache = role || th.kind || 'fil';
         usage({ categorie: 'modele', tache, candidat: `${m.author}:${m.model}`, thread_id: th.id, project_id: th.project_id, source: 'tour' });
-        if (role) usage({ categorie: 'role', tache: th.kind || 'fil', candidat: role, thread_id: th.id, project_id: th.project_id, source: 'tour' });
+        // Rôle du créneau (principal, pilote) ou permanent (auditeur) : un usage du rôle aussi (08/12), sans changer la tâche des modèles.
+        let roleU = role; if (!roleU) { try { roleU = crochets.roleCreneau(th) || null; } catch {} }
+        if (roleU) usage({ categorie: 'role', tache: th.kind || 'fil', candidat: roleU, thread_id: th.id, project_id: th.project_id, source: 'tour' });
       }
       return;
     }
@@ -216,6 +218,8 @@ export function createClassement({ db, runner = null, reglages = () => ({}), mai
       let id = null;
       if (mm && mm[1] !== 'jacquard') id = usage({ categorie: 'mcp', tache: crochets.capaciteMcp(mm[1]), candidat: mm[1], thread_id: th.id, project_id: th.project_id, source: 'outil' });
       else if (!/^(Read|Glob|Grep|TodoWrite|Task\w*)$/.test(nom)) id = usage({ categorie: 'outil', tache: '*', candidat: nom.replace(/^mcp__jacquard__/, ''), thread_id: th.id, project_id: th.project_id, source: 'outil' });
+      // Sous-agent lancé sous le nom d'un rôle (Agent / Task, subagent_type) : un usage de ce rôle.
+      if (/^(Agent|Task)$/.test(nom) && ev.tool.input?.subagent_type) { const sa = String(ev.tool.input.subagent_type); try { if (crochets.estRole(sa)) usage({ categorie: 'role', tache: 'sous-agent', candidat: sa, thread_id: th.id, project_id: th.project_id, source: 'sous-agent' }); } catch {} }
       try { crochets.outil?.(ev.tool, th); } catch {}
       if (id) { outilsTour.set(`${th.id}|${ev.tool.id}`, id); if (outilsTour.size > 3000) outilsTour.delete(outilsTour.keys().next().value); }
       return;

@@ -14,6 +14,7 @@ import { ouvrirZip } from './importeurs/zip.mjs';
 import discordImporteur from './importeurs/discord.mjs';
 import { sansHtml, NOMS_INTERDITS } from './importeurs/commun.mjs';
 import { idStable, risquePieceJointe, nomFichierSur } from './messages-modele.mjs';
+import { imagesDistantes, LIMITE_RECUPERATION } from './messages-medias.mjs';
 
 export const LIMITES = { original: 200 * 1024 ** 2, fichier: 2 * 1024 ** 3, texte: 300 * 1024 ** 2, entrees: 20000, piece: 50 * 1024 ** 2, pieces_total: 1024 ** 3 };
 
@@ -293,7 +294,7 @@ export function lireMail(brut, { reseau = 'outlook', moi = [] } = {}) {
   return {
     message: { reseau, conversation: racine, conversation_titre: objet.replace(/^\s*((re|ré|rép|tr|fwd?)\s*:\s*)+/i, '') || objet, id: h['message-id'] || undefined, de: { nom: de.replace(/<[^>]*>/, '').replace(/"/g, '').trim() || adresse, id: adresse },
       moi: moi.includes(adresse), date: h.date, texte: `${objet}\n\n${p.texte ?? (p.html ? sansHtml(p.html) : '')}`.trim(), pieces_jointes: p.pj.map(x => ({ nom: x.nom, type: x.type, taille: x.octets.length })),
-      meta: { message_id: h['message-id'] || '', references: h.references || '', repondre_a: h['reply-to'] || '', objet, a: h.to || '', cc: h.cc || '' } },
+      meta: { message_id: h['message-id'] || '', references: h.references || '', repondre_a: h['reply-to'] || '', objet, a: h.to || '', cc: h.cc || '', ...(p.html && imagesDistantes(p.html).length ? { images_distantes: imagesDistantes(p.html) } : {}) } },
     pieces: p.pj,
   };
 }

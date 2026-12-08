@@ -49,7 +49,9 @@ function fauxRunner(db) {
     },
   };
 }
-let regles = { orchestration: { profondeur_max: 3, fils_simultanes: 2, budget_fil_usd: 3, budget_demande_usd: 5 } };
+// fenetre_relais_long_s: 0 : ce banc vérifie la fenêtre courte de regroupement d’avant le lot 3 (07/12) ; la longue attente
+// de la fin de l’arbre (défaut 600 s) est vérifiée par scripts/test-tokens-lot3.mjs.
+let regles = { orchestration: { profondeur_max: 3, fils_simultanes: 2, budget_fil_usd: 3, budget_demande_usd: 5, fenetre_relais_long_s: 0 } };
 
 try {
   // ======================= 1. Orchestration (module, base réelle, faux moteur) =======================

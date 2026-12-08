@@ -44,15 +44,15 @@ const PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta n
 <div id="b1">${bloc('produits', PRODUITS)}</div>
 <div id="b2">${bloc('reco', RECO)}</div><div id="b3">${bloc('etapes', ETAPES)}</div><div id="b4">${bloc('liens', LIENS)}</div>
 <div id="b5">${bloc('produits', PIEGE)}</div><div id="b6">${bloc('produits', '{ "produits": [ { "nom": "x" ')}</div></div>
-</main><script type="module" src="/composants-chat.js"></script></body></html>`;
+</main><textarea id="input"></textarea><script type="module" src="/composants-chat.js"></script></body></html>`;
 
 const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
-const vigDemandes = [];
+const vigDemandes = [], vigProduit = [];
 const srv = http.createServer((req, res) => {
   const U = new URL(req.url, 'http://x'), p = decodeURIComponent(U.pathname);
   if (p === '/essai') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(PAGE); }
   if (p === '/api/vignette') {
-    const u = U.searchParams.get('u') || ''; vigDemandes.push(u);
+    const u = U.searchParams.get('u') || ''; vigDemandes.push(u); if (U.searchParams.get('p') === '1') vigProduit.push(u);
     const cle = u.replace(/\/$/, '').split('/').pop();
     const f = VIG && existsSync(VIG) ? readdirSync(VIG).find(n => n.replace(/\.[a-z]+$/, '') === cle) : null;
     if (f) { res.writeHead(200, { 'content-type': MIME[extname(f)] || 'image/jpeg' }); return res.end(readFileSync(join(VIG, f))); }
@@ -77,10 +77,31 @@ try {
     page.on('popup', p => p.close());
     await page.goto(B + '/essai');
     if (theme === 'dark') await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'sombre'));
-    await page.waitForSelector('#b1 .cc-of');
+    await page.waitForSelector('#b1 .cc-bt');
     await page.waitForTimeout(500);
     const t = `[${theme}] `;
-    check(t + 'Carrousel par défaut dès 5 produits (façon Google)', await page.locator('#b1 .cc-of').count() === 5 && await page.locator('#b1 .cc-fl-d').count() === 1);
+    // Vue Boutique (07/12, « une sorte d'Amazon intégré ») : par défaut dès 2 produits.
+    check(t + 'Boutique par défaut : 5 vignettes produit', await page.locator('#b1 .cc-bt').count() === 5);
+    const tx = i => page.locator('#b1 .cc-bt').nth(i).innerText();
+    check(t + 'Boutique : « Le moins cher » sur le MB5150 (145 €), « Mon choix » sur le duo', (await tx(3)).includes('Le moins cher') && (await tx(0)).includes('Mon choix'));
+    check(t + 'Boutique : remise calculée (−10 %), prix barré, livraison gratuite, vendeur, étoiles', (await tx(1)).includes('−10 %') && (await tx(1)).includes('319,00') && (await tx(1)).includes('Livraison gratuite') && (await tx(1)).includes('Vendu par Amazon.fr') && await page.locator('#b1 .cc-bt').nth(1).locator('.cc-etoiles').count() === 1);
+    check(t + 'Boutique : bouton « Voir chez Amazon.fr » vers la page du marchand', await page.locator('#b1 .cc-bt').nth(1).locator('a.cc-bt-voir[href="https://www.amazon.fr/dp/ads1800"]').count() === 1 && (await tx(1)).includes('Voir chez Amazon.fr'));
+    check(t + 'Boutique : vignette produit demandée avec p=1 (bannières de site refusées)', vigProduit.length > 0);
+    await page.locator('#b1').screenshot({ path: join(OUT, `produits-boutique-${theme}.png`) });
+    await page.click('#b1 .cc-puce[data-v="Darty"]');
+    check(t + 'Filtre marchand Darty : 1 produit', await page.locator('#b1 .cc-bt').count() === 1 && (await tx(0)).includes('MB5150'));
+    await page.click('#b1 .cc-puce[data-v=""]');
+    await page.fill('#b1 input[data-cc-f="budget"]', '300'); await page.locator('#b1 input[data-cc-f="budget"]').dispatchEvent('change');
+    check(t + 'Budget max 300 € : 3 produits', await page.locator('#b1 .cc-bt').count() === 3, await page.locator('#b1 .cc-bt').count());
+    await page.fill('#b1 input[data-cc-f="budget"]', ''); await page.locator('#b1 input[data-cc-f="budget"]').dispatchEvent('change');
+    await page.locator('#b1 .cc-bt').nth(4).hover(); await page.click('#b1 .cc-bt >> nth=4 >> .cc-bt-x');
+    check(t + '« Pas intéressé » : carte masquée, « Réafficher » proposé', await page.locator('#b1 .cc-bt').count() === 4 && await page.locator('#b1 [data-cc-f="reafficher"]').count() === 1);
+    await page.click('#b1 [data-cc-f="reafficher"]');
+    await page.click('#b1 .cc-bt >> nth=2 >> [data-cc-f="plus"]');
+    check(t + '« Plus comme ça » prépare la demande sans l\'envoyer', (await page.inputValue('#input')).includes('DS-410'));
+    await page.fill('#input', '');
+    await page.click('#b1 [data-cc-vue="carrousel"]');
+    check(t + 'Carrousel (au choix) : 5 offres', await page.locator('#b1 .cc-of').count() === 5 && await page.locator('#b1 .cc-fl-d').count() === 1);
     check(t + 'Carrousel : promo barrée, vendeur, livraison gratuite, retrait, étoiles', (await page.locator('#b1 .cc-of').nth(1).innerText()).includes('319,00') && (await page.locator('#b1 .cc-of').nth(1).innerText()).includes('Livraison gratuite') && await page.locator('#b1 .cc-of').nth(1).locator('.cc-etoiles').count() === 1 && (await page.locator('#b1 .cc-of').nth(3).innerText()).includes('En magasin · 3,2 km'));
     await page.locator('#b1').screenshot({ path: join(OUT, `produits-carrousel-${theme}.png`) });
     await page.click('#b1 [data-cc-vue="cartes"]');
@@ -117,7 +138,7 @@ try {
     await ctx.close();
   }
   const tel = await br.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: 'dark' });
-  const p = await tel.newPage(); await p.goto(B + '/essai'); await p.waitForSelector('#b1 .cc-of'); await p.waitForTimeout(400);
+  const p = await tel.newPage(); await p.goto(B + '/essai'); await p.waitForSelector('#b1 .cc-bt'); await p.waitForTimeout(400);
   const large = await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
   check('[téléphone] pas de défilement horizontal de la page', large);
   await p.locator('#b1').screenshot({ path: join(OUT, 'produits-telephone.png') });

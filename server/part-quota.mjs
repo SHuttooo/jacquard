@@ -105,7 +105,7 @@ export function createPartQuota({ db, getAbonnements = () => ({}) }) {
       const a = fil.allocation || {};
       const pa = a.usd != null ? part(a.usd, fam) : null;
       const alloc = pa != null || a.tokens != null
-        ? ` Ton allocation${fil.jour ? ' (24 h glissantes)' : ''} : ${[pa != null ? `≈ ${fmtPct(pa)}` : null, a.tokens != null ? `${a.tokens} tokens` : null].filter(Boolean).join(' ou ')} ; utilisé ${Math.round(Math.max(p != null && pa ? (100 * p) / pa : 0, a.tokens ? (100 * (fil.tokens || 0)) / a.tokens : 0))} %. ${fil.direct ? " L’utilisateur travaille avec toi dans ce fil : ce n'est qu'un repère, ne t'arrête pas pour elle ; quand tu la dépasses, dis-lui en une phrase ce que ce travail a coûté (part de la semaine) et continue ce qu'il t'a demandé." : " C'est une cible : en approchant, résume, confie le reste à un modèle moins cher, ou rends la main avec une fiche (ce qui est fait, ce qui reste)."}`
+        ? ` Ton allocation${fil.jour ? ' (24 h glissantes)' : ''} : ${[pa != null ? `≈ ${fmtPct(pa)}` : null, a.tokens != null ? `${a.tokens} tokens` : null].filter(Boolean).join(' ou ')} ; utilisé ${Math.round(Math.max(p != null && pa ? (100 * p) / pa : 0, a.tokens ? (100 * (fil.tokens || 0)) / a.tokens : 0))} %. ${CONSIGNE_REPERE}`
         : '';
       filTxt = `Ce fil${fil.jour ? ' sur 24 h' : ''} (agents lancés compris) : ${p != null ? `≈ ${fmtPct(p)} de la semaine ${fam === 'codex' ? 'Codex' : 'Claude'} (estimé)` : 'part inconnue'}, ${fil.tours || 0} tour(s).${alloc}`;
     }
@@ -116,6 +116,11 @@ export function createPartQuota({ db, getAbonnements = () => ({}) }) {
   return { etalon, part, usdDePart, oublier, mesuresClaude, ligneAgent };
 }
 
+// 07/12 (Pilote Astrolab : « j'ai dépassé le budget prévu pour ce fil aujourd'hui (≈1,3×), je confie le reste à des modèles
+// moins chers ») : règle de l’utilisateur, pas de budget par fil par-dessus l'agent. L'allocation reste affichée, pour information
+// seulement : elle ne fait jamais changer de modèle, réduire la méthode, s'arrêter ni annoncer un dépassement. Seuls restent le
+// filet anti-emballement (filet.mjs, vraie boucle) et la bascule sur quota d'abonnement réel (seuils-quota.mjs, annoncée).
+export const CONSIGNE_REPERE = " Information seulement, jamais un budget ni un plafond : même au-delà, ne change ni de modèle ni de méthode, ne raccourcis rien pour économiser, ne t'arrête pas et n'annonce aucun dépassement ; continue le travail tel quel. Seul un quota d'abonnement réellement serré ou épuisé fait changer de moteur : Jacquard le fait lui-même et le dit.";
 export const fmtPct = p => (p == null ? '?' : p < 0.01 && p > 0 ? '< 0,01 %' : `${(p < 1 ? Math.round(p * 100) / 100 : p < 10 ? Math.round(p * 10) / 10 : Math.round(p)).toLocaleString('fr-FR')} %`);
 const JOURS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
 function dateCourte(iso) {

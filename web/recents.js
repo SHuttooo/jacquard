@@ -141,9 +141,9 @@ const temps = iso => {
   const h = Math.round(m / 60);
   if (h < 24) return `${h} h`;
   const j = Math.round(h / 24);
-  return j === 1 ? 'hier' : j < 30 ? `${j} j` : new Date(iso).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' });
+  return j === 1 ? 'hier' : j < 30 ? `${j} j` : new Date(iso).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' });
 };
-const titreLong = iso => { try { return new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
+const titreLong = iso => { try { return new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
 const VERROU = '<svg class="rc-ic" viewBox="0 0 24 24" aria-label="sensible"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 const cleRelancer = f => f.etat === 'echec' && f.relancer ? (f.relancer === 'tache' && f.tache ? 'tache:' + f.tache : 'fil:' + f.id) : '';
 const etatTexte = f => f.etat === 'fini' ? (f.detail || '') : (f.detail || NOMS[f.etat]);

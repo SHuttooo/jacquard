@@ -27,7 +27,7 @@ export function normaliserGmail(m, compte) {
   const lib = m.libelles || [];
   return { cle: `gmail:${compte}:${m.id}`, canal: 'gmail', compte, id: m.id, fil: m.fil || null, de: uneLigne(m.de), de_nom: de.nom, de_adresse: de.adresse,
     a: uneLigne(m.a), objet: uneLigne(m.objet) || '(sans objet)', date: isoDe(m.date), extrait: String(m.extrait || '').slice(0, 300),
-    non_lu: lib.includes('UNREAD'), important: lib.includes('IMPORTANT') || lib.includes('STARRED'), libelles: lib };
+    non_lu: lib.includes('UNREAD'), important: lib.includes('IMPORTANT') || lib.includes('STARRED'), libelles: lib, entetes_auto: m.entetes_auto || null };
 }
 
 // Source Gmail d'un compte (perso / pro) : lecture seule (chercher, lire).
@@ -39,7 +39,7 @@ export function sourceGmail(gmail, compte) {
     // État du compte (échéance du jeton en mode Test, autorisation retirée) : lu sans appeler Google.
     etat: () => { try { return gmail.etat().comptes.find(c => c.compte === compte) || null; } catch { return null; } },
     lister: async ({ requete = '', max = 25 } = {}) => (await gmail.chercher(compte, requete || REQUETE_DEFAUT, max)).map(m => normaliserGmail(m, compte)),
-    lire: async id => { const m = await gmail.lire(compte, id); return { ...normaliserGmail({ ...m, libelles: [] }, compte), texte: m.texte, cc: uneLigne(m.cc), pieces_jointes: m.pieces_jointes || [], repondre_a: uneLigne(m.reponse_a || ''), message_id: uneLigne(m.message_id || ''), references: uneLigne(m.references || '') }; },
+    lire: async id => { const m = await gmail.lire(compte, id); return { ...normaliserGmail({ ...m, libelles: [] }, compte), texte: m.texte, cc: uneLigne(m.cc), pieces_jointes: m.pieces_jointes || [], entetes_auto: m.entetes_auto || null, repondre_a: uneLigne(m.reponse_a || ''), message_id: uneLigne(m.message_id || ''), references: uneLigne(m.references || '') }; },
   };
 }
 

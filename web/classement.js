@@ -16,11 +16,12 @@ const STYLE = `<style id="cl-style">.cl-p{font-size:12px;border:1px solid curren
 const assurerStyle = () => { if (!document.getElementById('cl-style')) document.head.insertAdjacentHTML('beforeend', STYLE); };
 
 /** Ligne du fil après l'usage d'un skill : « 📚 Skill utilisé : « x » 👍 👎 » (facultatif, discret). */
+import { ic } from './icones.js'; // jeu d'icônes commun (V1 Jacquard)
 export function retourSkillHtml(m, meta, { heure = '' } = {}) {
   assurerStyle();
   const l = meta.skill_retour || [];
   const btn = (k, v, t) => `<button class="cl-vote ${k.vote === v ? 'on' : ''}" data-skvote="${m.id}|${echap(k.nom)}|${k.vote === v ? 0 : v}" title="${v > 0 ? 'Utile' : 'Pas content'} (${echap(k.nom)})">${t}</button>`;
-  return `<div class="m-ev sk" data-sk-retour="${m.id}"><span class="m-ev-l"></span><span class="muted">📚 ${l.length > 1 ? 'Skills utilisés' : 'Skill utilisé'} :</span>${l.map(k => `<span><code>${echap(k.nom)}</code>${btn(k, 1, '👍')}${btn(k, -1, '👎')}</span>`).join(' ')}${heure}<span class="m-ev-l"></span></div>`;
+  return `<div class="m-ev sk" data-sk-retour="${m.id}"><span class="m-ev-l"></span><span class="muted">${ic('book')} ${l.length > 1 ? 'Skills utilisés' : 'Skill utilisé'} :</span>${l.map(k => `<span><code>${echap(k.nom)}</code>${btn(k, 1, '👍')}${btn(k, -1, '👎')}</span>`).join(' ')}${heure}<span class="m-ev-l"></span></div>`;
 }
 
 /** Pastilles d'un skill dans la Bibliothèque : note, rang, usages, tendance, état, et 👍 / 👎. */
@@ -50,7 +51,7 @@ function veilleHtml(v) {
   if (!v) return '';
   const st = { attente: 'en attente', importe: 'skill importé', rien: 'rien de sûr trouvé', suggestions: 'suggestions MCP' };
   const besoins = (v.besoins || []).slice(0, 8).map(b => { let r = {}; try { r = JSON.parse(b.resultat || '{}'); } catch {} return `<li>${echap(b.fr || b.en)} — ${echap(st[b.statut] || b.statut)}${r.nom ? ` : <code>${echap(r.nom)}</code>` : ''}${r.raison ? ` <span class="muted">(${echap(r.raison)})</span>` : ''}</li>`; }).join('');
-  const imports = (v.imports || []).slice(0, 8).map(i => { let r = []; try { r = JSON.parse(i.raisons || '[]'); } catch {} return `<li>${i.statut === 'importe' ? '✅' : '⛔'} <a href="${echap(i.url)}" target="_blank" rel="noopener">${echap(i.depot)} › ${echap(i.nom)}</a>${i.licence ? ` (${echap(i.licence)})` : ''}${r.length ? ` <span class="muted">— ${echap(r.join(' ; '))}</span>` : ''}</li>`; }).join('');
+  const imports = (v.imports || []).slice(0, 8).map(i => { let r = []; try { r = JSON.parse(i.raisons || '[]'); } catch {} return `<li>${i.statut === 'importe' ? ic('check') : ic('ban')} <a href="${echap(i.url)}" target="_blank" rel="noopener">${echap(i.depot)} › ${echap(i.nom)}</a>${i.licence ? ` (${echap(i.licence)})` : ''}${r.length ? ` <span class="muted">— ${echap(r.join(' ; '))}</span>` : ''}</li>`; }).join('');
   const sugg = (v.suggestions || []).map(s => `<div class="reg-row"><span><span class="lbl"><a href="${echap(s.url)}" target="_blank" rel="noopener">${echap(s.nom)}</a>${pastille(`${s.etoiles} ★`)}${pastille(s.licence)}</span><div class="sub">${echap(s.description)}</div></span><button class="btn sm ghost" data-clsugg-x="${s.id}">Écarter</button></div>`).join('');
   return `<h4>Veille (skills et MCP)</h4>
     <p class="muted" style="margin-top:0">Quand aucun skill ne couvre une demande, Jacquard lit des collections publiques de skills (GitHub, lecture seule, aucun mot de ta demande envoyé), vérifie licence, réputation et sécurité, réécrit en français et ajoute le skill « à l’essai ». ${v.actif ? `Active (${v.imports_du_jour}/${v.plafonds.imports_par_jour} imports aujourd’hui).` : 'Coupée ici.'}</p>

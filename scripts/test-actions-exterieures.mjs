@@ -460,12 +460,33 @@ try {
     drive_recents: 'lecture (Google)', sheets_lire: 'lecture (Google)', drive_telecharger: 'lecture (Google) ; écrit dans le projet, jamais d’écrasement',
     drive_creer: 'écriture Google privée directe, sinon carte', drive_modifier: 'écriture Google privée directe, sinon carte', sheets_ecrire: 'écriture Google privée directe, sinon carte',
     docs_ajouter_texte: 'écriture Google privée directe, sinon carte', taches_ajouter: 'écriture Google Tasks (privée)', drive_partager: 'carte EXTÉRIEUR', drive_supprimer: 'carte (corbeille)',
+    // Recherche web groupée (07/12, fiche G4) : requêtes vers le moteur SearXNG du NAS, rien n'est écrit ni envoyé.
+    chercher_web: 'lecture (web public, via SearXNG du NAS)',
+    // Deux images côte à côte (07/12, fiche G2) : fichiers du projet ou URL publique (projet non sensible, réseau permis), rien n'est envoyé.
+    image_comparer: 'lecture (images du projet ou adresse publique)',
+    // Objectifs (test réel 06/12, point 6) : lecture seule, sans les objectifs privés (N3), refusée en projet sensible.
+    lister_objectifs: 'lecture (objectifs, sans le privé)',
+    // Module « Skills et rôles » et fiche 8 (07/12, groupe 10) : chercher_skill lit le catalogue ; proposer_skill = proposer_competence
+    // (skill écrit par le serveur, versionné, annulable) ; creer_zip écrit un .zip DANS le projet (confiné, Édition, jamais d'écrasement). Rien ne sort.
+    chercher_skill: 'lecture', proposer_skill: 'interne (= proposer_competence)', creer_zip: 'interne (zip écrit dans le projet, confiné, Édition)',
+    // Forge des agents (07/12 soir, server/forge-agents.mjs) : Forgejo de l’utilisateur sur le NAS (rien ne sort du NAS), jeton côté serveur ;
+    // poussée sur une branche de travail seulement (main, master, forcé, suppression refusés), Édition, refusée en projet sensible.
+    forge: 'interne (Forgejo du NAS ; branches de travail, Édition ; main et forcé refusés)',
+    // Avis des agents sur les skills et rôles (07/12 soir, server/skills-avis.mjs) : note et retour court rangés en base, rien ne sort.
+    noter_skill: 'interne (avis rangé en base)',
   };
   const nouvelles = actions.filter(a => !(a in RELUES));
   vrai(actions.length > 50 && !nouvelles.length, `les ${actions.length} actions de /api/agent/* sont relues (nouvelle action = à relire ici)`, `non relues : ${nouvelles.join(', ')}`);
   const garde = readFileSync(join(ROOT, 'server', 'garde.mjs'), 'utf8');
   const connus = new Set((garde.match(/const OUTILS_JACQUARD = new Set\(\('([^']+)'\)/) || [])[1]?.split(' ') || []);
-  const outils = [...['mcp.mjs', 'mcp-google.mjs', 'mcp-socle.mjs', 'mcp-atelier.mjs', 'mcp-nas.mjs', 'mcp-photos.mjs'].flatMap(x => [...readFileSync(join(ROOT, 'server', x), 'utf8').matchAll(/^\s+name: '([\w]+)',/gm)].map(m => m[1]))];
+  const outils = ['mcp.mjs', 'mcp-google.mjs', 'mcp-socle.mjs', 'mcp-atelier.mjs', 'mcp-nas.mjs', 'mcp-photos.mjs'].flatMap(x => {
+    const source = readFileSync(join(ROOT, 'server', x), 'utf8');
+    // Cette déclaration n’entre dans le catalogue que si le garde connaît ce même nom.
+    const sourceHorsDeclarationsConditionnelles = source.replace(
+      /^[ \t]*\.\.\.\(gardeConnait\('([\w]+)'\) \? \[\{\r?\n[ \t]+name: '\1',/gm, '',
+    );
+    return [...sourceHorsDeclarationsConditionnelles.matchAll(/^\s+name: '([\w]+)',/gm)].map(m => m[1]);
+  });
   const inconnus = [...new Set(outils)].filter(o => !connus.has(o));
   vrai(outils.length > 60 && !inconnus.length, `les ${new Set(outils).size} outils Jacquard sont connus du garde (sinon refusés : à relire)`, `inconnus : ${inconnus.join(', ')}`);
 } catch (e) { ko++; console.log('ÉCHEC (exception)', e.stack); }

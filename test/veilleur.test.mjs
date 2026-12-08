@@ -19,7 +19,7 @@ const MAILS = [
   { compte: 'pro', id: 'a3', fil: 'f3', de: 'Google <no-reply@accounts.google.com>', objet: 'Alerte de sécurité', date: '', extrait: 'Nouvelle connexion sur Windows', non_lu: true, important: true },
   { compte: 'perso', id: 'a4', fil: 'f4', de: 'Cabinet <rdv@cabinet-exemple.fr>', objet: 'Votre rendez-vous chez le médecin', date: '', extrait: 'Confirmation', non_lu: true, important: true },
 ];
-const EVENEMENTS = [{ compte: 'perso', id: 'ev1', titre: 'Oral à Lyon', debut: '2026-12-08T09:00:00+01:00', fin: '2026-12-08T10:00:00+01:00', lieu: 'Gif-sur-Yvette', lien: 'https://www.google.com/calendar/event?eid=x' }];
+const EVENEMENTS = [{ compte: 'perso', id: 'ev1', titre: 'Oral à Lyon', debut: '2026-12-08T09:00:00+01:00', fin: '2026-12-08T10:00:00+01:00', lieu: 'Lyon', lien: 'https://www.google.com/calendar/event?eid=x' }];
 const estN3 = t => /m[ée]decin/i.test(String(t));
 
 function banc({ reponse = null, maintenant = paris('07', '08:30'), reglages = {}, mails = MAILS, evenements = EVENEMENTS } = {}) {

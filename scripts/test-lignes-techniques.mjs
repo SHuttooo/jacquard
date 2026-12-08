@@ -66,6 +66,7 @@ check('flux rejoué : deux résultats d\'outils reçus', !!r1 && !!r2, `${erreur
 check('flux : résultat de l\'outil Agent sans note du harnais ni rappel', r1 && !/Harness note|system-reminder|malware/.test(r1.text) && /cache n'est pas vidé/.test(r1.text), r1?.text);
 check('flux : résultat vide reste vide (rien inventé)', r2 && r2.text === '', JSON.stringify(r2));
 check('flux : étape ToolSearch sans bloc de code', detailEtape({ input: evs.find(e => e.id === 't2' && e.type === 'tool')?.input, result: r2?.text }) === '');
+check('étape : bloc de code vide et puces vides retirés (07/12)', detailEtape({ input: {}, result: '```\n```' }) === '' && !/^\s*-\s*$/m.test(detailEtape({ input: {}, result: 'Fait :\n- \n- plan à jour' })), detailEtape({ input: {}, result: 'Fait :\n- \n- plan à jour' }));
 
 // ---------- 4. Câblage de l'interface ----------
 const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');

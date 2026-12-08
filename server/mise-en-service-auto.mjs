@@ -117,11 +117,14 @@ export function createMiseEnServiceAuto({ db, root, promo = () => null, protegeY
     let lotsEnCours = 0, toursEnCours = 0;
     try { lotsEnCours = db.raw.prepare(`SELECT COUNT(*) n FROM evolution_lots WHERE etat IN (${ACTIFS.map(() => '?').join(',')})`).get(...ACTIFS).n; } catch { erreursGit.push('lots en cours illisibles'); }
     try { toursEnCours = db.raw.prepare(`SELECT COUNT(*) n FROM tours WHERE etat = 'en_cours'`).get().n; } catch { erreursGit.push('tours en cours illisibles'); }
+    // Livraison au fil de l'eau (07/12) : la suite verte est-elle passée sur un ancêtre de next ? (git, sinon non)
+    let suiteAncetre = false;
+    if (sn?.commit && next && /^[0-9a-f]{7,40}$/.test(String(sn.commit))) { const mb = tryGit(['merge-base', String(sn.commit), next]); suiteAncetre = !!mb && String(mb).trim().startsWith(String(sn.commit)); }
     const revenus = historique().filter(x => ['revenue', 'sante_ko'].includes(x.statut)).map(x => x.commit);
     return { head, next, commits, fichiers, ajouts, noyau, packageTests, commitsHorsLots, lotsNonVerts, faits24h, heure: heureParisDecimale(maintenant()), calmeDepuisMin,
       sante: (() => { try { return sante() === true; } catch { return false; } })(), lourdLibre: (() => { try { return !!libre(); } catch { return false; } })(),
       suiteRouges: [...(sn?.a_resoudre || []), ...(sn?.statut === 'en_cours' ? ['suite de la nuit en cours'] : [])], pause: lireE('auto_pause'),
-      erreursGit, suite: sn, dateNuit: dateParis(maintenant()), revenus, lotsEnCours, toursEnCours };
+      erreursGit, suite: sn, dateNuit: dateParis(maintenant()), dateVeille: dateParis(maintenant() - 86400e3), suiteAncetre, revenus, lotsEnCours, toursEnCours };
   }
 
   // ---------- Verdict de santé après la bascule (03/12)
@@ -242,5 +245,10 @@ export function createMiseEnServiceAuto({ db, root, promo = () => null, protegeY
   let minuteur = null;
   const demarrer = (ms = 5 * 60e3) => { if (minuteur) return; minuteur = setInterval(() => { try { passage(); } catch (e) { journal(`Mise en service seule : ${e.message}`); } }, ms); minuteur.unref?.(); };
   const etat = () => ({ mode: reglages().mode, pause: lireE('auto_pause'), dernier: lireE('auto_dernier'), historique: historique().slice(0, 5) });
-  return { passage, suivre, reprise, faits, etat, demarrer, arreter: () => { clearInterval(minuteur); minuteur = null; } };
+  // Livraison au fil de l'eau (07/12) : vrai si la mise en service seule partirait dès que les lots et tours en cours
+  // sont finis (seul ce motif la retient). Le Pilote ne lance alors pas de nouveau lot. Toute erreur : faux.
+  function attend() {
+    try { const r = reglages(); if (r.mode !== 'auto_si_vert') return false; return verifierAuto({ reglages: r, ...faits(), lotsEnCours: 0, toursEnCours: 0 }).ok === true; } catch { return false; }
+  }
+  return { passage, suivre, reprise, faits, etat, demarrer, attend, arreter: () => { clearInterval(minuteur); minuteur = null; } };
 }

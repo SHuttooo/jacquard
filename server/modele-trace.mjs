@@ -121,5 +121,5 @@ export function ligneModele(tr, nomFournisseur = '') {
   if (tr.ecart) return `${qui}Modèle différent de la demande : demandé ${tr.modele_demande}, a répondu ${tr.modeles_vus.join(', ')} (lu dans ${tr.source})`;
   if (!tr.verifie) return `${qui}Modèle non vérifié : ${nomModeleExact(tr.modele_exact)} (${tr.modele_exact}) demandé, le moteur ne l'a pas confirmé`;
   const plusieurs = tr.modeles_vus.length > 1 ? ` ; vus dans le tour : ${tr.modeles_vus.join(', ')}` : '';
-  return `${qui}Modèle réel : ${nomModeleExact(tr.modele_exact)} (${tr.modele_exact}), lu dans ${tr.source}${plusieurs}`;
+  return `${qui}Modèle réel : ${nomModeleExact(tr.modele_exact)} (${tr.modele_exact}), lu dans ${tr.source}${plusieurs}`; // l'interface n'affiche que le nom (orchestration.mjs, lisible)
 }

@@ -27,6 +27,7 @@ export function estPhraseAccord(texte, phrases = PHRASES_DEFAUT) {
   return !!l && phrases.map(normaliser).filter(Boolean).includes(l);
 }
 // Réglages lus dans config/protege.yaml (noyau, lecture seule dans le conteneur) : un agent ne peut pas ajouter « ok ».
+export const PAR_JOUR_MAX = 8;
 export function reglagesAccord(protegeYaml) {
   let a = null;
   try { a = (YAML.parse(String(protegeYaml || '')) || {}).accord_deploiement; } catch {}
@@ -39,7 +40,11 @@ export function reglagesAccord(protegeYaml) {
   for (const x of Array.isArray(auto.exclus) ? auto.exclus : []) { try { exclus.push(new RegExp(String(x))); } catch {} }
   return { phrases, validite_h: h > 0 && h <= 72 ? h : VALIDITE_H_DEFAUT, actif: a?.actif !== false,
     mode: a?.mode === 'auto_si_vert' ? 'auto_si_vert' : 'ok_next',
-    auto: { par_jour: Math.min(Math.max(Math.floor(Number(auto.par_jour)) || 2, 1), 2), fenetre: fen, calme_min: Math.max(Number(auto.calme_min) || 30, 10), exclus } };
+    // Livraison au fil de l'eau (07/12) : jusqu'à PAR_JOUR_MAX par 24 h (2 avant) ; suite « derniere_verte » = la dernière
+    // suite complète verte (cette nuit ou la précédente) sur un ANCÊTRE de next suffit quand tous les commits ajoutés
+    // depuis viennent de lots vérifiés verts ; « meme_commit » (défaut) = suite de cette nuit sur ce commit exact.
+    auto: { par_jour: Math.min(Math.max(Math.floor(Number(auto.par_jour)) || 2, 1), PAR_JOUR_MAX), fenetre: fen, calme_min: Math.max(Number(auto.calme_min) || 30, 10), exclus,
+      suite: auto.suite === 'derniere_verte' ? 'derniere_verte' : 'meme_commit' } };
 }
 
 // ------------------------------------------------------------------ Mise en service seule « si vert » (P2, 02/12/2026)
@@ -177,7 +182,7 @@ export function dansFenetre(heure, fenetre = ['02:00', '06:00']) {
  *   lotsEnCours / toursEnCours : lots du Pilote ou tours d'agents au travail (un redémarrage les couperait).
  */
 export function verifierAuto({ reglages, commits = [], fichiers = [], ajouts = [], noyau = [], commitsHorsLots = [], lotsNonVerts = [], faits24h = 0, heure = 12, calmeDepuisMin = 0, sante = false, lourdLibre = false, suiteRouges = [], pause = null,
-  next = null, erreursGit = [], suite = null, dateNuit = null, revenus = [], lotsEnCours = 0, toursEnCours = 0, packageTests = false }) {
+  next = null, erreursGit = [], suite = null, dateNuit = null, dateVeille = null, suiteAncetre = false, revenus = [], lotsEnCours = 0, toursEnCours = 0, packageTests = false }) {
   if (!reglages?.actif || reglages.mode !== 'auto_si_vert') return { ok: false, raison: 'mode « ok next » : mise en service sur accord écrit de l’utilisateur' };
   if (pause) return { ok: false, raison: `mise en service seule en pause depuis un retour arrière (${pause.raison || pause.depuis}) : attend « ok auto » de l’utilisateur` };
   if (erreursGit.length) return { ok: false, raison: `faits incomplets (git en échec : ${erreursGit.slice(0, 3).join(', ')}) : rien ne part` };
@@ -194,8 +199,12 @@ export function verifierAuto({ reglages, commits = [], fichiers = [], ajouts = [
   if (suiteRouges.length) return { ok: false, raison: `la suite de la nuit a un rouge non résolu (${suiteRouges.slice(0, 3).join(', ')})` };
   // Suite d'abord, mise en service ensuite : sans suite complète et verte de cette nuit sur ce commit, pas de mise en service cette nuit.
   if (!suite || suite.statut !== 'fini') return { ok: false, raison: `suite de la nuit pas finie (${suite?.statut || 'pas lancée'}) : pas de mise en service seule sans elle` };
-  if (!dateNuit || suite.date !== dateNuit) return { ok: false, raison: `suite de la nuit pas passée cette nuit (dernière : ${suite.date || '?'})` };
-  if (!suite.commit || suite.commit !== next) return { ok: false, raison: `suite de la nuit passée sur ${String(suite.commit || '?').slice(0, 8)}, next est à ${String(next).slice(0, 8)} : pas de mise en service avant une suite sur ce commit` };
+  if (reglages.auto.suite === 'derniere_verte') {
+    // La suite reste exigée : finie, verte, de cette nuit ou de la précédente, sur next ou un ancêtre de next (fait git).
+    if (!dateNuit || ![dateNuit, dateVeille].filter(Boolean).includes(suite.date)) return { ok: false, raison: `dernière suite complète trop ancienne (${suite.date || '?'}) : il faut celle de cette nuit ou de la précédente` };
+    if (!suite.commit || !(suite.commit === next || suiteAncetre === true)) return { ok: false, raison: `suite passée sur ${String(suite.commit || '?').slice(0, 8)}, qui n'est pas un ancêtre de next ${String(next).slice(0, 8)}` };
+  } else if (!dateNuit || suite.date !== dateNuit) return { ok: false, raison: `suite de la nuit pas passée cette nuit (dernière : ${suite.date || '?'})` };
+  else if (!suite.commit || suite.commit !== next) return { ok: false, raison: `suite de la nuit passée sur ${String(suite.commit || '?').slice(0, 8)}, next est à ${String(next).slice(0, 8)} : pas de mise en service avant une suite sur ce commit` };
   if (!(Number(suite.n) > 0)) return { ok: false, raison: 'suite de la nuit vide (aucun script passé)' };
   if (!Array.isArray(suite.hors_connus) || suite.hors_connus.length) return { ok: false, raison: `suite de la nuit pas verte (${Array.isArray(suite.hors_connus) ? suite.hors_connus.slice(0, 3).join(', ') : 'rouges inconnus'})` };
   if (lotsEnCours > 0 || toursEnCours > 0) return { ok: false, raison: `${lotsEnCours} lot(s) du Pilote et ${toursEnCours} tour(s) d'agent en cours : un redémarrage les couperait` };

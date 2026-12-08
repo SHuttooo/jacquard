@@ -167,8 +167,10 @@ console.log('Bout en bout : appli du PC ↔ serveur (sans réseau)');
   const jeton = join(dir, 'jeton.txt'); writeFileSync(jeton, 'x'.repeat(40));
   const journal = join(dir, 'commandes-pc.jsonl');
   // fetch simulé : /api/pc/travail?attente → prochainAttente ; POST /api/pc/travail/:id → retour
+  let empreinteVue = null;
   const fauxFetch = async (url, o = {}) => {
     const u = new URL(url); const caps = String(o.headers?.['x-pc-capacites'] || '').split(',');
+    if (o.headers?.['x-pc-garde'] != null) empreinteVue = o.headers['x-pc-garde'];
     let corps;
     if (u.pathname === '/api/pc/travail') corps = await cmd.prochainAttente(caps, Math.min(Number(u.searchParams.get('attente')) || 0, 1));
     else corps = cmd.retour(Number(u.pathname.split('/').pop()), JSON.parse(o.body || '{}'));
@@ -188,6 +190,9 @@ console.log('Bout en bout : appli du PC ↔ serveur (sans réseau)');
   t('après confirmation : exécutée et résultat remonté', await attendre(() => cmd.lire(id).statut === 'fini'), cmd.lire(id).statut);
   const f = cmd.lire(id);
   t('sortie et code de sortie corrects', f.code === 3 && /bonjour/.test(f.sortie) && /erreur/.test(f.sortie));
+  // Garde du PC à jour (07/12 soir) : l'appli envoie l'empreinte de son garde, égale à celle du NAS pour le même code.
+  { const { empreinteGarde } = await import('../server/routes-pc.mjs');
+    t('empreinte du garde du PC envoyée, égale à celle du serveur (même code)', /^[0-9a-f]{16}$/.test(empreinteVue || '') && empreinteVue === empreinteGarde(ROOT), `${empreinteVue} / ${empreinteGarde(ROOT)}`); }
   // Arrêt depuis la page pendant l'exécution
   const r2 = await appel('POST', '/api/pc/commande', { thread_id: 'f1', commande: 'sleep 30', langage: 'bash' });
   await attendre(() => cmd.lire(r2.rep.id).statut === 'a_confirmer');

@@ -17,6 +17,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { REGLE_FIN_DE_TOUR } from './regle-fin-de-tour.mjs';
 
 // ---------------------------------------------------------------- Réglages (jacquard.yaml › evolution.*)
 export const CODEX_RELECTEUR = 'codex:gpt-6.2-sol';
@@ -133,13 +134,19 @@ export function lignesParFichier(diff) {
 }
 
 // ---------------------------------------------------------------- Consignes et lecture des réponses
-export const SYSTEME_RELECTEUR = `Tu relis un lot de code de Jacquard (assistant personnel, Node 24 ESM, français partout) AVANT sa livraison. Tu n'as que la fiche et le diff : tu ne modifies rien, tu n'exécutes rien, tu n'ouvres aucun fichier. Cherche : bug, régression, écart avec la fiche (périmètre strict : rien hors du sujet), sécurité affaiblie ou action vers l'extérieur, secret ou donnée personnelle, test absent ou faible. Réponds court, en français :
+export const SYSTEME_RELECTEUR = `Tu relis un lot de code de Jacquard (assistant personnel, Node 24 ESM, français partout) AVANT sa livraison. Tu n'as que la fiche et le diff : tu ne modifies rien, tu n'exécutes rien, tu n'ouvres aucun fichier. Cherche : bug, régression, écart avec la fiche (périmètre strict : rien hors du sujet), sécurité affaiblie ou action vers l'extérieur, secret ou donnée personnelle, test absent ou faux.
+Classe CHAQUE remarque :
+- [BLOQUANTE] : bug, régression, test faux ou qui ne prouve rien, sécurité affaiblie, secret, ou la fiche n'est PAS corrigée par ce lot.
+- [EXTENSION] : périmètre plus large que la fiche, cas voisin non demandé, amélioration, test en plus, style. Une extension ne bloque pas le lot : elle devient une fiche à part.
+Réponds court, en français :
 REMARQUES :
-- [fichier] remarque concrète et vérifiable (une par ligne ; « - aucune » s'il n'y a rien)
-VERDICT : OK   (ou)   VERDICT : À REVOIR — <raison en une phrase>`;
+- [BLOQUANTE] ou [EXTENSION], puis [fichier] et la remarque concrète et vérifiable (une par ligne ; « - aucune » s'il n'y a rien)
+VERDICT : OK   (ou)   VERDICT : À REVOIR — <raison en une phrase>
+« À REVOIR » seulement s'il reste au moins une remarque BLOQUANTE ; des extensions seules → VERDICT : OK.`;
 export function promptRelecture({ fiche = {}, morceau = '', i = 0, n = 1, tronque = false }) {
   return [`# Fiche ${fiche.id || ''} : ${String(fiche.titre || '').slice(0, 300)}`,
     fiche.constat ? `Constat : ${String(fiche.constat).slice(0, 800)}` : '', fiche.proposition ? `Piste : ${String(fiche.proposition).slice(0, 500)}` : '',
+    fiche.exigences ? `# Exigences cochées par le codeur (vérifie-les sur le diff ; une exigence dite FAIT mais absente du diff est BLOQUANTE)\n${String(fiche.exigences).slice(0, 1500)}` : '',
     `# Diff${n > 1 ? ` (morceau ${i + 1}/${n}${tronque ? ', la suite est tronquée' : ''})` : tronque ? ' (tronqué)' : ''}`, '```diff', morceau, '```',
     'Relis selon tes consignes. Termine par la ligne VERDICT.'].filter(Boolean).join('\n');
 }
@@ -158,6 +165,65 @@ export function lireRemarques(texte) {
     .filter(r => !/^VERDICT\b/i.test(r) && !/^(aucune?|rien|néant|ras)\.?$/i.test(r)).map(r => r.slice(0, 500));
 }
 
+// ---------------------------------------------------------------- Remarques bloquantes / extensions (08/12)
+// Nuit du 07 au 08/12 : 6 lots codés sur 6 refusés par la relecture croisée après 2 passes, presque tous sur des remarques
+// d'extension de périmètre. Désormais seules les remarques BLOQUANTES refusent un lot ; les extensions deviennent des fiches.
+const RE_TAG_BLOQUANTE = /^\s*[[(]\s*(bloquante?s?|bloquant|blocking|blocker)\s*[\])]\s*[:—–-]?\s*/i;
+const RE_TAG_EXTENSION = /^\s*[[(]\s*(extensions?|am[ée]lioration|suggestion|mineure?|nit)\s*[\])]\s*[:—–-]?\s*/i;
+// Remarque non étiquetée (vieux relecteur, consigne ignorée) : bloquante par défaut ; extension seulement si elle parle
+// clairement d'élargir le périmètre ou d'améliorer, sans aucun mot de défaut réel.
+const RE_DEFAUT = /\b(bug|r[ée]gression|casse|cass[ée]e?s?|plante|crash|faux|fausse|erron[ée]e?|incorrect|invers[ée]|jamais (appel|ex[ée]cut)|ne (corrige|r[ée]pare|r[ée]sout) (pas|rien)|toujours (rouge|en [ée]chec)|non corrig[ée]e?|reste (sans correctif|cass)|s[ée]curit[ée]|secret|mot de passe|jeton|token|fuite|injection|perte de donn[ée]es|[ée]crase|supprim\w* (tout|des donn)|boucle infinie|exception non|undefined|null pointer|import manquant|syntax)/i;
+const RE_ELARGIR = /\b(peut aussi|pourrait|pourraient|devrait aussi|aussi (couvrir|g[ée]rer|tester|les?)|hors (du )?(cas|p[ée]rim[èe]tre|sujet)|plus large|[ée]largi|au-del[àa]|cas voisin|autres? (moteurs?|cas|outils?)|couverture|incompl[èe]te?|[àa] (valider|confirmer|renforcer)|renforcer|ajouter (un|des) tests?|test (en plus|suppl[ée]mentaire)|am[ée]lior|style|lisibilit[ée]|nommage|refactor|simplifi|optionnel|id[ée]alement|serait mieux|reclasser|filtre (peut|trop))/i;
+/** Classe une remarque : { classe: 'bloquante' | 'extension', texte (sans étiquette), etiquetee }. Pur. */
+export function classerRemarque(r) {
+  const t = String(r?.texte ?? r ?? '').trim();
+  if (RE_TAG_BLOQUANTE.test(t)) return { classe: 'bloquante', texte: t.replace(RE_TAG_BLOQUANTE, '').trim(), etiquetee: true };
+  if (RE_TAG_EXTENSION.test(t)) return { classe: 'extension', texte: t.replace(RE_TAG_EXTENSION, '').trim(), etiquetee: true };
+  return { classe: RE_ELARGIR.test(t) && !RE_DEFAUT.test(t) ? 'extension' : 'bloquante', texte: t, etiquetee: false };
+}
+/**
+ * Statut d'un relecteur d'après ses remarques classées (08/12) : une remarque bloquante, ou un « à revoir » sans aucune
+ * remarque (raison seule, on ne sait pas quoi corriger : prudence) → a_revoir ; sinon ok (extensions seules). Pur.
+ */
+export function statutDesRemarques({ verdict = 'ok', classees = [], raison = '' } = {}) {
+  const bloquantes = classees.filter(x => x.classe === 'bloquante');
+  if (bloquantes.length) return { statut: 'a_revoir', raison: raison || bloquantes[0].texte.slice(0, 300), bloquantes: bloquantes.length };
+  if (verdict === 'a_revoir' && !classees.length) {
+    const c = classerRemarque(raison || '');
+    return c.classe === 'extension' ? { statut: 'ok', extensions_seules: true, bloquantes: 0 } : { statut: 'a_revoir', raison: raison || 'à revoir', bloquantes: 0 };
+  }
+  return { statut: 'ok', ...(verdict === 'a_revoir' ? { extensions_seules: true } : {}), bloquantes: 0 };
+}
+export const SYSTEME_ARBITRE = `Tu es le 3e relecteur d'un lot de code de Jacquard (Node 24 ESM, français). Deux relecteurs d'autres IA ne sont pas d'accord : l'un accepte le lot, l'autre le bloque. Tu tranches UNIQUEMENT sur les remarques bloquantes listées, avec la fiche et le diff. Tu ne modifies rien, tu n'exécutes rien. Une remarque est CONFIRMÉE si c'est un vrai défaut de ce lot (bug, régression, test faux, sécurité, fiche non corrigée) ; ÉCARTÉE si elle est fausse, hors du sujet de la fiche, ou une simple extension. Réponds en français, une ligne par remarque :
+1 : CONFIRMÉE — <raison courte>   (ou)   1 : ÉCARTÉE — <raison courte>`;
+export function promptArbitrage({ fiche = {}, bloquantes = [], diff = '' }) {
+  return [`# Fiche ${fiche.id || ''} : ${String(fiche.titre || '').slice(0, 300)}`, fiche.constat ? `Constat : ${String(fiche.constat).slice(0, 800)}` : '',
+    '# Remarques bloquantes à trancher', ...bloquantes.map((b, i) => `${i + 1}. ${String(b.texte).slice(0, 500)}`), '# Diff', '```diff', diff, '```',
+    'Une ligne par remarque : « N : CONFIRMÉE — … » ou « N : ÉCARTÉE — … ».'].filter(Boolean).join('\n');
+}
+/** Lit la réponse de l'arbitre : { lisible, confirmees: [index], ecartees: [index], raisons }. Remarque non tranchée = confirmée (prudence). Pur. */
+export function lireArbitrage(texte, n) {
+  const confirmees = new Set(), ecartees = new Set(), raisons = {};
+  for (const m of sansGras(texte).matchAll(/^\s*(\d+)\s*[:.)–—-]\s*(CONFIRM[ÉE]E?S?|[ÉE]CART[ÉE]E?S?)\b\s*[—–:-]?\s*([^\n]*)/gim)) {
+    const i = Number(m[1]) - 1; if (i < 0 || i >= n) continue;
+    (/^CONFIRM/i.test(m[2]) ? confirmees : ecartees).add(i); raisons[i] = m[3].trim().slice(0, 200);
+  }
+  const lisible = confirmees.size + ecartees.size > 0;
+  for (let i = 0; i < n; i++) if (!ecartees.has(i)) confirmees.add(i);
+  for (const i of confirmees) ecartees.delete(i);
+  return { lisible, confirmees: [...confirmees].sort((a, b) => a - b), ecartees: [...ecartees].sort((a, b) => a - b), raisons };
+}
+/** Extensions d'une relecture (fusion), dédoublonnées, en une fiche à part : { titre, constat, signal } ou null. Pur. */
+export function ficheExtensions({ fusion = [], lot = null, fiche = {} } = {}) {
+  const ext = fusion.filter(x => x.classe === 'extension');
+  if (!ext.length) return null;
+  const titreFiche = String(fiche.titre || fiche.id || '').replace(/\s+/g, ' ').slice(0, 90);
+  return { titre: `Extensions proposées par la relecture${fiche.id ? ` de la fiche ${fiche.id}` : ''} : ${titreFiche}`.slice(0, 160),
+    constat: `Relecture croisée${lot ? ` du lot ${lot}` : ''} : remarques classées « extension » (non bloquantes, lot livré) — ${ext.map(x => `[${x.moteurs.join('+')}] ${x.texte}`).join(' ; ')}`.slice(0, 1500),
+    proposition: 'Trier ces extensions : garder celles qui valent un lot (une par fiche si besoin), écarter le reste.',
+    gravite: 'idee', signal: `relecture-extensions:${fiche.id || lot || 'lot'}`, extensions: ext.length };
+}
+
 // ---------------------------------------------------------------- Fusion des remarques (dédoublonnées, toutes gardées)
 const VIDES = new Set('le la les un une des de du d l et ou a à au aux en dans pour par sur avec sans ce cet cette ces qui que quoi est sont il elle on ne pas plus se sa son ses leur leurs y the of to is in it be'.split(' '));
 const motsDe = t => new Set(String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9_./-]+/g, ' ').split(' ').filter(w => w.length > 2 && !VIDES.has(w)));
@@ -170,11 +236,12 @@ const fichierDe = t => (String(t).match(/\[([^\]\s]+\.[a-z]{1,5})\]|((?:server|w
  */
 export function fusionnerRemarques(parMoteur = [], { seuil = 0.5, seuil_fichier = 0.3 } = {}) {
   const items = [];
-  for (const p of parMoteur) for (const texte of p.remarques || []) {
+  for (const p of parMoteur) for (const brut of p.remarques || []) {
+    const { texte, classe } = typeof brut === 'object' && brut ? { texte: String(brut.texte || ''), classe: brut.classe || null } : { texte: String(brut), classe: null };
     const mots = motsDe(texte), fichier = fichierDe(texte);
     const x = items.find(it => { const j = jacc(it.mots, mots); return j >= seuil || (fichier && it.fichier === fichier && j >= seuil_fichier); });
-    if (x) { if (!x.moteurs.includes(p.moteur)) x.moteurs.push(p.moteur); if (texte.length > x.texte.length) x.variantes.push(x.texte), x.texte = texte; else if (texte !== x.texte) x.variantes.push(texte); for (const w of mots) x.mots.add(w); }
-    else items.push({ texte, fichier, moteurs: [p.moteur], variantes: [], mots });
+    if (x) { if (!x.moteurs.includes(p.moteur)) x.moteurs.push(p.moteur); if (texte.length > x.texte.length) x.variantes.push(x.texte), x.texte = texte; else if (texte !== x.texte) x.variantes.push(texte); for (const w of mots) x.mots.add(w); if (classe === 'bloquante' || (classe && !x.classe)) x.classe = classe; }
+    else items.push({ texte, fichier, moteurs: [p.moteur], variantes: [], mots, ...(classe ? { classe } : {}) });
   }
   return items.map(({ mots, ...x }) => ({ ...x, variantes: x.variantes.slice(0, 3), commune: x.moteurs.length > 1, a_verifier: x.moteurs.length < 2 }))
     .sort((a, b) => Number(b.commune) - Number(a.commune));
@@ -205,7 +272,7 @@ export function decisionRelecture(resultats = [], { attendus = resultats.length 
  * l'autre). appeler({ selection, systeme, prompt, effort }) → { ok, texte, modele_exact, preuve_modele, indisponible, raison, debut, fin }.
  * Mode à un relecteur (petit / réduit) : s'il est indisponible, le suivant de « secours » est essayé.
  */
-export async function relireLot({ relecteurs = [], secours = [], effort = 'medium', diff = '', fiche = {}, appeler, reglages = REGLAGES_RELECTURE }) {
+export async function relireLot({ relecteurs = [], secours = [], effort = 'medium', diff = '', fiche = {}, appeler, reglages = REGLAGES_RELECTURE, codeur = null }) {
   const d = decouperDiff(diff, { max: reglages.max_lignes_diff, morceaux_max: reglages.morceaux_max });
   const un = async sel => {
     const r = { moteur: sel, debut: new Date().toISOString(), remarques: [], morceaux: d.morceaux.length };
@@ -219,24 +286,55 @@ export async function relireLot({ relecteurs = [], secours = [], effort = 'mediu
       if (x.modele_exact) { r.modele_exact = x.modele_exact; r.preuve_modele = x.preuve_modele; }
       if (!x.ok) return r.statut === 'a_revoir' ? garderObjection(x.raison || 'indisponible') : { ...r, statut: 'indisponible', raison: x.raison || 'indisponible', fin: new Date().toISOString() };
       const v = lireVerdictRelecteur(x.texte);
-      r.remarques.push(...lireRemarques(x.texte));
+      // Remarque non étiquetée sous un VERDICT : OK = simple remarque (extension) ; sous « à revoir » : classée par son texte.
+      const classees = lireRemarques(x.texte).map(t => { const c = classerRemarque(t); return !c.etiquetee && v.verdict === 'ok' ? { ...c, classe: 'extension' } : c; });
+      r.remarques.push(...classees.map(c => c.texte)); r.classees = [...(r.classees || []), ...classees];
       if (!v.verdict) return r.statut === 'a_revoir' ? garderObjection(v.raison) : { ...r, statut: 'indisponible', raison: v.raison, illisible: true, fin: new Date().toISOString() };
-      if (!v.ok) { r.statut = 'a_revoir'; r.raison = r.raison ? `${r.raison} ; ${v.raison}` : v.raison; }
+      // 08/12 : seules les remarques BLOQUANTES refusent ; « à revoir » sur des extensions seules → ok (extensions en fiche).
+      const s = statutDesRemarques({ verdict: v.verdict, classees, raison: v.raison });
+      if (s.extensions_seules) r.extensions_seules = true;
+      if (s.statut === 'a_revoir') { r.statut = 'a_revoir'; r.raison = r.raison ? `${r.raison} ; ${s.raison}` : s.raison; }
     }
     return { ...r, statut: r.statut || 'ok', fin: new Date().toISOString() };
   };
   let resultats = await Promise.all(relecteurs.map(un));
   if (relecteurs.length === 1) for (const s of secours) { if (resultats.some(r => r.statut !== 'indisponible')) break; resultats = [...resultats, await un(s)]; }
-  const fusion = fusionnerRemarques(resultats.filter(r => r.statut !== 'indisponible').map(r => ({ moteur: r.moteur, remarques: r.remarques })));
-  return { resultats, fusion, decision: decisionRelecture(resultats, { attendus: relecteurs.length }), diff: { lignes: d.lignes, morceaux: d.morceaux.length, tronque: d.tronque, total_morceaux: d.total_morceaux } };
+  const fusion = fusionnerRemarques(resultats.filter(r => r.statut !== 'indisponible').map(r => ({ moteur: r.moteur, remarques: r.classees || r.remarques })));
+  let decision = decisionRelecture(resultats, { attendus: relecteurs.length }), arbitrage = null;
+  // Désaccord (08/12) : un relecteur accepte, un autre bloque → une 3e passe tranche sur les SEULES remarques bloquantes,
+  // au lieu de jeter le lot. Arbitre : un moteur qui n'a pas relu (et pas le codeur), sinon celui qui a accepté.
+  const oks = resultats.filter(r => r.statut === 'ok'), kos = resultats.filter(r => r.statut === 'a_revoir');
+  if (oks.length && kos.length && reglages.arbitrage !== false) {
+    const bloquantes = fusion.filter(x => x.classe === 'bloquante' && x.moteurs.some(m => kos.some(k => k.moteur === m)));
+    const deja = new Set([...resultats.map(r => familleDe(r.moteur)), codeur ? familleDe(codeur) : null].filter(Boolean));
+    const candidats = [...(reglages.arbitres || reglages.ordre || []).filter(s => !deja.has(familleDe(s))), ...oks.map(r => r.moteur)];
+    if (bloquantes.length) for (const sel of candidats) {
+      let x; try { x = await appeler({ selection: sel, systeme: SYSTEME_ARBITRE, prompt: promptArbitrage({ fiche, bloquantes, diff: d.morceaux.join('\n').slice(0, 60000) }), effort, delai_s: reglages.delai_s }); }
+      catch (e) { x = { ok: false, raison: String(e.message || e).slice(0, 200) }; }
+      if (!x?.ok) continue;
+      const a = lireArbitrage(x.texte, bloquantes.length);
+      if (!a.lisible) continue;
+      arbitrage = { moteur: sel, modele_exact: x.modele_exact || null, confirmees: a.confirmees.map(i => bloquantes[i].texte), ecartees: a.ecartees.map(i => bloquantes[i].texte), raisons: a.raisons };
+      for (const i of a.ecartees) bloquantes[i].classe = 'extension', bloquantes[i].ecartee_par = sel;
+      decision = a.confirmees.length
+        ? { ...decision, etat: 'a_revoir', arbitre: sel, raison: `3e passe (${sel}) : ${a.confirmees.length} remarque(s) bloquante(s) confirmée(s) — ${bloquantes[a.confirmees[0]].texte.slice(0, 200)}` }
+        : { etat: 'vert', oks: oks.length, indisponibles: decision.indisponibles, arbitre: sel, trace: `désaccord tranché par la 3e passe (${sel}) : ${a.ecartees.length} remarque(s) bloquante(s) écartée(s)` };
+      break;
+    }
+  }
+  return { resultats, fusion, decision, arbitrage, diff: { lignes: d.lignes, morceaux: d.morceaux.length, tronque: d.tronque, total_morceaux: d.total_morceaux } };
 }
 /** Consigne de la seconde passe du codeur : remarques fusionnées, les isolées à vérifier dans le code d'abord. Pur. */
 export function consigneSecondePasse({ fusion = [], decision = {}, passe = 2, lot = null, fiche = null }) {
   const L = [`Seconde passe (relecture croisée${lot ? ` du lot ${lot}` : ''}${fiche ? `, fiche ${fiche}` : ''}) : les relecteurs d'autres IA demandent des corrections${decision.raison ? ` (${String(decision.raison).slice(0, 400)})` : ''}.`,
     'Remarques fusionnées (dédoublonnées, toutes gardées) :'];
-  for (const x of fusion) L.push(`- ${x.commune ? `[faite par ${x.moteurs.join(' et ')}]` : `[isolée, ${x.moteurs[0]} : VÉRIFIE-LA dans le code avant de corriger ; si elle est fausse, dis pourquoi dans ton bilan]`} ${x.texte}`);
-  if (!fusion.length) L.push('- (aucune remarque détaillée : relis la raison du verdict)');
+  const aCorriger = fusion.filter(x => x.classe !== 'extension'), ext = fusion.filter(x => x.classe === 'extension');
+  for (const x of aCorriger) L.push(`- ${x.commune ? `[faite par ${x.moteurs.join(' et ')}]` : `[isolée, ${x.moteurs[0]} : VÉRIFIE-LA dans le code avant de corriger ; si elle est fausse, dis pourquoi dans ton bilan]`} ${x.texte}`);
+  if (!aCorriger.length) L.push('- (aucune remarque détaillée : relis la raison du verdict)');
+  if (ext.length) L.push(`Extensions (NE PAS les faire dans ce lot : elles sont mises en fiche à part) : ${ext.map(x => x.texte.slice(0, 160)).join(' ; ')}`);
+  L.push('Traite les remarques UNE PAR UNE : pour chacune, un test qui la montre (rouge avant ta correction), puis la correction, puis le test vert. Puis recoche la liste des exigences de la fiche (E1 : FAIT / NON FAIT / ÉCARTÉE).');
   L.push(`Corrige ce qui est fondé dans ton chantier, relance « node scripts/tests-cibles.mjs », commite. NE LIVRE PAS. C'est la seule seconde passe (passe ${passe}) : ensuite, échec et fiche mise de côté pour l’utilisateur. Termine par un bilan : remarque par remarque, corrigée / écartée (pourquoi).`);
+  L.push(REGLE_FIN_DE_TOUR);
   return L.join('\n');
 }
 

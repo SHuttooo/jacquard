@@ -161,7 +161,7 @@ try {
   const runner = { emit: () => {}, runTask: () => {}, chantiers, logActivity: () => {} };
   let reponses = {}; const appelsP = [];
   let enCoursTests = 0, maxTests = 0;
-  let REG = { essai: { actif: false }, relecture_croisee: { petit_lot_lignes: 1 }, quota: { part_max: 0.15, plancher_jetons: 2000000 } };
+  let REG = { essai: { actif: false }, relecture_croisee: { petit_lot_lignes: 1 }, quota: { part_max: 0.15, plancher_jetons: 2000000 }, preuve_avant_correctif: false }; // preuve testée à part (test-lot-base-preuve)
   const P = createPiloteEvolution({ db, runner, autoAm, root, chantiers, dossierEvolution: () => evoDir, reglages: () => REG, classement, typesFournisseurs: () => TYPES,
     executer: async () => { enCoursTests++; maxTests = Math.max(maxTests, enCoursTests); await sleep(15); enCoursTests--; return { code: 0, sortie: 'ok' }; },
     essaiDemarrage: async () => ({ ok: true, sante: true }),

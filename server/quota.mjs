@@ -247,7 +247,7 @@ function executerAgyUsage(exe, timeoutMs = 30000) {
 }
 
 const NOM_FENETRE_AGY = { '5h': '5 heures', weekly: 'Semaine' };
-const nomGroupeAgy = (g) => (/^gemini/i.test(g) ? 'Gemini' : /claude|gpt/i.test(g) ? 'Claude et GPT' : g);
+const nomGroupeAgy = (g) => (/^gemini/i.test(g) ? 'Gemini' : /claude|gpt/i.test(g) ? 'Claude et GPT via Antigravity' : g);
 
 // Transforme la sortie JSON de « agy -p /usage » en fenêtres au format commun (usedPct = 100 − restant).
 export function fenetresDepuisAgyUsage(sortie, observedAt = new Date().toISOString()) {

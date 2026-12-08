@@ -111,7 +111,7 @@ types:
     detecter: '\b(recherches?|audit\w*|comparatif|compare\w*|etat de l.art|veille|synthese|benchmark|analyse\w*|etudie\w*)\b'
     livrable: une synthèse courte (réponse d'abord), sources citées avec lien, ce qui est estimé marqué comme tel
     a_chercher: recherches et audits déjà faits sur le sujet (archive, donnees/), consigne précise de l’utilisateur
-    skills: [recherche-synthese, recherche-documentaire, verification-croisee]
+    skills: [recherche-synthese, chercher-precis, recherche-documentaire, verification-croisee]
     roles:
       chercheur: un fil par piste indépendante, en parallèle
       relecteur: vérification croisée des affirmations clés

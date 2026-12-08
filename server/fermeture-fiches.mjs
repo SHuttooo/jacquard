@@ -30,6 +30,23 @@ export function outilDeFiche(f) {
   const brut = String(f?.outil || '').trim() || (String(f?.titre || '').match(/L'outil\s+([a-z][a-z0-9_]+)/i)?.[1] || '');
   return /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/i.test(brut) && brut.length >= 5 ? brut : null;
 }
+const norme = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[«»"'’`]/g, ' ').replace(/\s+/g, ' ').trim();
+/**
+ * Ce qui nomme la cause d'une fiche (07/12, fix/fermeture-cause) : le message d'erreur du titre (« L'outil X échoue :
+ * <message> », coupé au premier « : », « « », « . » ou « ( ») s'il fait au moins 12 caractères, et l'empreinte du signal
+ * (12 caractères hexadécimaux en fin de « feedback:…:5d51367e04ce »). Pur.
+ */
+export function causesDeFiche(f) {
+  const out = [];
+  const m = String(f?.titre || '').match(/(?:^|\s)[ée]choue\s*:\s*(.+)$/i);
+  const msg = m ? norme(m[1].split(/\s*[:«.(]\s*/)[0]) : '';
+  if (msg.length >= 12) out.push(msg);
+  const h = String(f?.signal || '').match(/([0-9a-f]{12})$/);
+  if (h) out.push(h[1]);
+  return out;
+}
+/** Le message du commit cite-t-il la cause de la fiche ? Pur. */
+export const citeLaCause = (f, c) => { const t = norme(c?.message); return causesDeFiche(f).some(x => t.includes(x)); };
 /** Nom canonique d'un test (« node scripts/test-x.mjs », « test-x.mjs » → « scripts/test-x.mjs »), ou le texte tel quel. Pur. */
 export function nomTest(t) {
   const m = String(t || '').match(/(?:^|[\s/])(test-[\w.-]+\.mjs)\b/);
@@ -64,12 +81,19 @@ export function evaluerFiche(f, { citants = [], touchants = [], tests = {} } = {
       const t = lies[0], r = vert(t);
       return { decision: 'fait', preuve: { regle: 'test_vert_apres_commit_outil', commit: c.sha, le: c.le, message: ligne(c.message), test: lies.join(', '), test_le: r.le }, raison: `${lies.length > 1 ? `${lies.length} tests liés verts` : `test ${t} vert`} après ${String(c.sha).slice(0, 10)} qui touche ${outilDeFiche(f)}` };
     }
-    if (derniere != null && derniere < (date(c.le) || 0)) {
+    // Toucher l'outil ne suffit plus (07/12, fix/fermeture-cause) : 86fbcf40 « Recherche d'achat v2 » touchait lire_page et
+    // avait mis f075e1861b35 (« outil inconnu pour ton rôle ») « à vérifier » sans la corriger. Il faut un commit qui cite
+    // la cause de la fiche (son message d'erreur ou l'empreinte du signal) ; sinon, seul un test lié vert prouve (ci-dessus).
+    const cc = apres.find(x => citeLaCause(f, x));
+    if (cc && derniere != null && derniere < (date(cc.le) || 0)) {
+      const c = cc;
       const preuve = { regle: 'commit_outil_sans_nouvelle_occurrence', commit: c.sha, le: c.le, message: ligne(c.message), outil: outilDeFiche(f), derniere_occurrence: f.derniere };
       return statut === 'a_verifier' && f.preuve_fermeture?.commit === c.sha ? { decision: 'garder', raison: 'déjà à vérifier (même preuve)' } : { decision: 'a_verifier', preuve, raison: `${String(c.sha).slice(0, 10)} touche ${outilDeFiche(f)}, aucune occurrence depuis` };
     }
-    if (statut === 'a_verifier') return { decision: 'rouvrir', raison: `nouvelle occurrence (${String(f.derniere).slice(0, 16)}) après le commit ${String(c.sha).slice(0, 10)}` };
-    return { decision: 'garder', raison: derniere == null ? `commit candidat ${String(c.sha).slice(0, 10)}, mais dernière occurrence non datée` : `occurrence encore vue après ${String(c.sha).slice(0, 10)}`, candidat: c.sha };
+    // Rouverte seulement sur une occurrence vue après le commit (une fiche mise « à vérifier » par l'ancienne règle reste où elle est).
+    if (statut === 'a_verifier' && derniere != null && derniere >= (date((cc || c).le) || 0)) return { decision: 'rouvrir', raison: `nouvelle occurrence (${String(f.derniere).slice(0, 16)}) après le commit ${String((cc || c).sha).slice(0, 10)}` };
+    if (!cc) return { decision: 'garder', raison: `${String(c.sha).slice(0, 10)} touche ${outilDeFiche(f)} sans citer la fiche ni sa cause, et aucun test lié vert`, candidat: c.sha };
+    return { decision: 'garder', raison: derniere == null ? `commit candidat ${String(cc.sha).slice(0, 10)}, mais dernière occurrence non datée` : `occurrence encore vue après ${String(cc.sha).slice(0, 10)}`, candidat: cc.sha };
   }
   if (statut === 'a_verifier' && f.preuve_fermeture?.le && derniere != null && derniere > (date(f.preuve_fermeture.le) || 0)) return { decision: 'rouvrir', raison: 'nouvelle occurrence après la preuve' };
   return { decision: 'garder', raison: citants.length ? 'citée seulement par un commit antérieur à la fiche ou annulé' : 'aucun commit en service ne cite la fiche ni ne touche son outil' };
@@ -125,10 +149,10 @@ export async function collecterPreuves(fiches, { git, ref = null, depuis = null,
   for (const [o, ids] of parOutil) {
     if (hors()) { incomplet = true; break; }
     let l = [];
-    try { l = lireLog(await git(['log', ref, `--format=%H${SEP}%cI${SEP}%s${FIN}`, `-S${o}`, ...(borne ? [`--since=${borne}`] : [])])).map(marquer); } catch {}
+    try { l = lireLog(await git(['log', ref, `--format=%H${SEP}%cI${SEP}%s${SEP}%b${FIN}`, `-S${o}`, ...(borne ? [`--since=${borne}`] : [])])).map(marquer); } catch {}
     const nomme = new RegExp(`(^|[^a-z0-9_])${o}([^a-z0-9_]|$)`, 'i');
     const vus = new Set(l.map(c => c.sha));
-    l = [...l, ...tous.filter(c => !vus.has(c.sha) && nomme.test(c.message)).map(c => ({ ...c, message: c.message.slice(0, 200) }))];
+    l = [...l, ...tous.filter(c => !vus.has(c.sha) && nomme.test(c.message)).map(c => ({ ...c, message: c.message.slice(0, 2000) }))];
     for (const id of ids) out.get(id).touchants = l;
   }
   if (incomplet) out.incomplet = true;

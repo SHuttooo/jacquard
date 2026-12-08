@@ -231,7 +231,14 @@ export function createClaudeCli(cfg) {
       // claude-api, init…), faites pour un développeur dans son terminal et doublées par celles de Jacquard (plugin/skills).
       // Mesuré sur le NAS : liste des skills de 20 500 à 13 300 caractères, environ 1 800 tokens de moins par session.
       // Les skills du plugin de Jacquard et des projets restent. Retour arrière : JACQUARD_SKILLS_CLAUDE=1.
-      const env = { ...agent.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_WORKFLOWS: '1', ...(process.env.JACQUARD_SKILLS_CLAUDE === '1' ? {} : { CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' }), ...(differer ? { ENABLE_TOOL_SEARCH: 'true' } : {}) };
+      const env = {
+        ...agent.env,
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+        CLAUDE_CODE_DISABLE_WORKFLOWS: '1',
+        ...(process.env.JACQUARD_SKILLS_CLAUDE === '1' ? {} : { CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' }),
+        // envAgent retire les clés à null, y compris si le serveur les définit dans son environnement.
+        ENABLE_TOOL_SEARCH: differer ? 'true' : null,
+      };
       return { args, env, fichiers: [sysFile, mcpFile].filter(Boolean), differer };
   }
 

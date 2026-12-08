@@ -67,7 +67,16 @@ export function cheminImage(src, dossier = '', ext = EXT_IMAGE) {
   return sortie.join('/');
 }
 
-export const urlImage = (pid, chemin) => `/api/projects/${encodeURIComponent(pid)}/brut?chemin=${encodeURIComponent(chemin)}`;
+/** Adresse de repli d'une image servie par /api/projects/<id>/brut?chemin=x : le même chemin sous fils/<id8>/ (null si déjà dedans ou autre route). Pur. */
+export function repliImageFil(src, threadId) {
+  const m = /^(\/api\/projects\/[^/]+\/brut\?chemin=)([^&]+)(.*)$/.exec(String(src || ''));
+  if (!m || !threadId) return null;
+  let c; try { c = decodeURIComponent(m[2]); } catch { return null; }
+  if (c.startsWith('fils/')) return null;
+  return `${m[1]}${encodeURIComponent(`fils/${String(threadId).slice(0, 8)}/${c}`)}${m[3]}`;
+}
+
+export const urlImage =(pid, chemin) => `/api/projects/${encodeURIComponent(pid)}/brut?chemin=${encodeURIComponent(chemin)}`;
 
 // ctx = { pid, dossier }. alt : déjà échappé. width : nombre (facultatif).
 export function imageHtml(src, alt, ctx, width) {
@@ -93,7 +102,8 @@ const attr = (attrs, nom) => { const m = attrs.match(new RegExp(`(?:^|\\s)${nom}
 export function miseEnPage(s, ctx, ranger) {
   s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+&quot;[^\n]*?&quot;)?\)/g, (tout, alt, src) => /^(https?:|\/\/)/i.test(decoder(src)) ? tout : ranger(EXT_PAGE.test(decoder(src).replace(/[?#].*$/, '')) ? pageHtml(src, alt, ctx) : EXT_VIDEO.test(decoder(src).replace(/[?#].*$/, '')) ? videoHtml(src, alt, ctx) : EXT_AUDIO.test(decoder(src).replace(/[?#].*$/, '')) ? audioHtml(src, alt, ctx) : imageHtml(src, alt, ctx)));
   const pile = [];
-  s = s.replace(/&lt;(\/?)(figure|figcaption|div|img)\b((?:(?!&gt;).)*?)\/?&gt;/gis, (tout, ferme, nom, attrs) => {
+  // <details><summary>…</summary> … </details> (07/12) : détail replié d'une réponse ou d'un compte rendu ; sans attribut.
+  s = s.replace(/&lt;(\/?)(figure|figcaption|div|img|details|summary)\b((?:(?!&gt;).)*?)\/?&gt;/gis, (tout, ferme, nom, attrs) => {
     nom = nom.toLowerCase();
     if (nom === 'img') return ferme ? tout : ranger(imageHtml(attr(attrs, 'src') ?? '', attr(attrs, 'alt') ?? '', ctx, attr(attrs, 'width')));
     const bloc = h => `\n\n${ranger(h)}\n\n`;

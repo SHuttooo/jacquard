@@ -501,7 +501,7 @@ function vueDessin(v) {
       excalidrawAPI: api => { EXC.api = api; bJ.disabled = false; bE.disabled = false; if (!initiaux) setTimeout(poser, 60); },
       initialData: { elements: initiaux || [], appState: { viewBackgroundColor: '#ffffff', currentItemFontFamily: 2, currentItemStrokeColor: '#1e1e1e' }, scrollToContent: true },
       theme: sombre() ? 'dark' : 'light',
-      langCode: (window.JACQUARD_LOCALE || 'fr-FR'),
+      langCode: (globalThis.JACQUARD_LOCALE || 'fr-FR'),
       UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: true, changeViewBackgroundColor: false, toggleTheme: false } },
       onChange: els => { clearTimeout(EXC.minuteur); EXC.minuteur = setTimeout(() => { EXC.minuteur = null; if (EXC.tid === tid) garderDessin(tid, els.filter(x => !x.isDeleted)); }, 1000); },
     }));

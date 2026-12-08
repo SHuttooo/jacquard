@@ -59,7 +59,8 @@ check('Fichier créé : mis de côté (renommé), pas effacé', !existsSync(f2) 
 // fichier, comme test-panneau-flux le fait pour panneau-droit.js.
 const { etapesPlan } = await (async () => {
   const src = readFileSync(new URL('../web/tours.js', import.meta.url), 'utf8')
-    .replace("from '/nettoyer-reponse.js';", `from '${new URL('../web/nettoyer-reponse.js', import.meta.url).href}';`);
+    .replace("from '/nettoyer-reponse.js';", `from '${new URL('../web/nettoyer-reponse.js', import.meta.url).href}';`)
+    .replace("from '/replis-techniques.js';", `from '${new URL('../web/replis-techniques.js', import.meta.url).href}';`); // fiche 16
   const f = join(mkdtempSync(join(tmpdir(), 'tours-web-')), 'tours.mjs'); writeFileSync(f, src);
   return import((await import('node:url')).pathToFileURL(f).href);
 })();

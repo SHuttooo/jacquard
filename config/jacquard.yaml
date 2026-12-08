@@ -14,6 +14,18 @@ archive_nas:                          # vide : pas de seconde copie
 # Un dossier par projet : CONTEXTE.md (but, contexte, règles), donnees/ (tes fichiers), journal.md.
 dossier_projets: data/projets
 
+# Historique Git de chaque projet (07/12, server/historique-projets.mjs) : un dépôt par projet rangé dans
+# <dossier des projets>/../historique-projets (jamais de .git dans le projet), un commit regroupé après les tours d'agent,
+# poussé sur Forgejo en dépôt PRIVÉ « projet-<id> » (jeton : clé « forgejo » du fichier secret des services, rangée par
+# secrets-services/ajouter-cle.sh forgejo ; jamais pour un projet sensible).
+# Gros fichiers (> taille_max_mo), médias, secrets et sous-dépôts restent hors de Git (instantanés du NAS).
+historique_projets:
+  actif: true
+  taille_max_mo: 20
+  exclure_projets: []                 # ids de projets sans historique
+  exclure_forgejo: []                 # ids gardés seulement sur le NAS
+  forgejo: { url: 'https://git.example.org', proprietaire: proprio, prefixe: 'projet-' }
+
 # Conversion pour afficher l'équivalent API (donné en dollars par les outils) en euros.
 taux_usd_eur: 0.86
 
@@ -69,6 +81,8 @@ compaction:
   # froid_min_tokens: 60000
   # fichiers_reprise: 5
   # reprise_bornee: true      # 03/12 : session au-dessus du seuil (compaction non faite) jamais reprise ; le tour repart d une session neuve
+  # reprise_pause_h: 1       # 06/12 : session restée plus de 1 h sans appel (cache expiré) et au-dessus de reprise_pause_k
+  # reprise_pause_k: 60      #   k de contexte : le tour repart d une session neuve (vue bornée) ; reprise_pause_h: 0 coupe
 
 # Fin de tour fiable (lot 1, 29/11 ; server/fin-fiable.mjs) : plus de « fini » faux, plus de travail long sans bilan.
 # - fils de code (projet « code », chantiers) : Jacquard relance lui-même les tests (bac à sable sans réseau), puis un AUTRE
@@ -119,7 +133,7 @@ file_next:
 evolution:
   essai:
     actif: true
-    par_nuit: 1
+    par_nuit: 8          # 06/12 : la nuit, un lot dès que le précédent est fini (enchainer_nuit), au plus 8
     par_jour: 2
     simultanes: 1
   # Part de quota (02/12, server/evolution-quota.mjs) : jetons des chantiers d'Évolution (codeur, relecture, fils des lots)
@@ -206,3 +220,8 @@ telegram:
   # (actif: true dans config/local.yaml, après avoir enregistré le jeton).
   actif: false
   adresse: https://nas.exemple.ts.net:8444
+
+# Bot Discord (messagerie lot 2, server/connecteur-discord-bot.mjs) : coupé par défaut, aucune connexion à la passerelle
+# Discord tant que l’utilisateur ne l'active pas (actif: true dans config/local.yaml, après avoir enregistré le jeton).
+discord:
+  actif: false

@@ -11,6 +11,8 @@ import { join, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import { SERVICES, demandesDe, niveauxAccordes, creerApis } from './google-apis.mjs';
+import { imagesDistantes } from './messages-medias.mjs';
+import { choisirCorps, ENTETES_AUTO, cleEntete } from './messages-modele.mjs';
 
 // Portées de base : lire les mails, brouillons + envoi (compose), événements de l'agenda (lire, créer).
 // Drive (06/12) : Drive complet (chercher, lire, créer, modifier ; partage et corbeille restent des cartes), Docs, Sheets,
@@ -256,29 +258,35 @@ export function createGmail({ dossier = process.env.JACQUARD_GMAIL_DIR || DOSSIE
 
   // ---------- Lecture des mails (agents) ----------
   const entete = (m, n) => m.payload?.headers?.find(h => h.name.toLowerCase() === n)?.value || '';
+  // En-têtes des envois en nombre (06/12) : la messagerie s'en sert pour ne pas classer un rappel d'appli « à répondre ».
+  // 07/12 : aussi les en-têtes des plateformes d'envoi (X-Mailer, X-MSFBL, Feedback-ID, Return-Path…) : voir ENTETES_AUTO.
+  const entetesAuto = m => Object.fromEntries(ENTETES_AUTO.map(n => [cleEntete(n), entete(m, n.toLowerCase())]).filter(([, v]) => v));
   async function chercher(compte, requete = '', max = 10) {
     const l = await apiGmail(compte, `messages?${new URLSearchParams({ q: String(requete || ''), maxResults: String(Math.min(Math.max(Number(max) || 10, 1), 25)) })}`);
     const out = [];
     for (const { id } of l.messages || []) {
-      const m = await apiGmail(compte, `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`);
-      out.push({ id, fil: m.threadId, de: entete(m, 'from'), a: entete(m, 'to'), objet: entete(m, 'subject'), date: entete(m, 'date'), extrait: m.snippet, libelles: m.labelIds });
+      const m = await apiGmail(compte, `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date${ENTETES_AUTO.map(n => `&metadataHeaders=${n}`).join('')}`);
+      out.push({ id, fil: m.threadId, de: entete(m, 'from'), a: entete(m, 'to'), objet: entete(m, 'subject'), date: entete(m, 'date'), extrait: m.snippet, libelles: m.labelIds, entetes_auto: entetesAuto(m) });
     }
     return out;
   }
   async function lire1(compte, id) {
     const m = await apiGmail(compte, `messages/${encodeURIComponent(id)}?format=full`);
-    const textes = [], pj = [];
+    const plains = [], htmls = [], pj = [], images = [];
     const parcourir = p => {
       if (!p) return;
+      // Images distantes du HTML (pixels de suivi possibles) : notées, jamais chargées sans le geste de l’utilisateur.
+      if (p.mimeType === 'text/html' && p.body?.data && images.length < 20) for (const u of imagesDistantes(Buffer.from(p.body.data, 'base64url').toString('utf8'))) if (!images.includes(u) && images.length < 20) images.push(u);
       if (p.filename) pj.push({ nom: p.filename, type: p.mimeType, taille: p.body?.size || 0 });
-      else if (p.mimeType === 'text/plain' && p.body?.data) textes.push(Buffer.from(p.body.data, 'base64url').toString('utf8'));
-      else if (p.mimeType === 'text/html' && p.body?.data && !textes.length) textes.push(Buffer.from(p.body.data, 'base64url').toString('utf8').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' '));
+      // 07/12 : la partie text/plain si elle est correcte, sinon le HTML converti EN GARDANT les retours à la ligne.
+      else if (p.mimeType === 'text/plain' && p.body?.data) plains.push(Buffer.from(p.body.data, 'base64url').toString('utf8'));
+      else if (p.mimeType === 'text/html' && p.body?.data) htmls.push(Buffer.from(p.body.data, 'base64url').toString('utf8'));
       for (const q of p.parts || []) parcourir(q);
     };
     parcourir(m.payload);
-    return { id, fil: m.threadId, de: entete(m, 'from'), a: entete(m, 'to'), cc: entete(m, 'cc'), objet: entete(m, 'subject'), date: entete(m, 'date'), texte: textes.join('\n\n').slice(0, 20000), pieces_jointes: pj,
+    return { id, fil: m.threadId, de: entete(m, 'from'), a: entete(m, 'to'), cc: entete(m, 'cc'), objet: entete(m, 'subject'), date: entete(m, 'date'), texte: choisirCorps({ plain: plains, html: htmls }).slice(0, 20000), pieces_jointes: pj,
       // Pour répondre dans la même conversation (messagerie unifiée, lot 5) : Répondre-à, Message-ID, References.
-      reponse_a: entete(m, 'reply-to'), message_id: entete(m, 'message-id'), references: entete(m, 'references') };
+      reponse_a: entete(m, 'reply-to'), message_id: entete(m, 'message-id'), references: entete(m, 'references'), entetes_auto: entetesAuto(m), ...(images.length ? { images_distantes: images } : {}) };
   }
 
   // ---------- Pièces jointes (02/12, outil telecharger_pieces_jointes) : lecture seule (portée gmail.readonly) ----------

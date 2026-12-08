@@ -10,6 +10,7 @@
 // Côté serveur : server/acces.mjs ; côté PC : electron/executeur-pc.cjs + server/zones-protegees-pc.cjs.
 
 let D = null; // { $, $$, api, esc, ic, toast, popover, closePop }
+import { ic } from './icones.js'; // jeu d'icônes commun (V1 Jacquard)
 export function installerModeAcces(deps) { D = deps; }
 
 const PRESETS = [
@@ -45,7 +46,7 @@ function htmlMenu() {
       const s = k === 'perso' ? (n ? `${n} dossier${n > 1 ? 's' : ''}` : 'choisir des dossiers') : k === 'projets' ? (etat.projets || sous) : sous;
       const titre = k === 'projets' ? `${d}\n${etat.projets}` : k === 'perso' && n ? `${d}\n${etat.dossiers.map(x => x.chemin).join('\n')}` : d;
       return `<button class="pop-item ma-l ma-acc${k === 'tout' ? ' ma-tout' : ''}" data-acc="${k}" title="${esc(titre)}">${ic('monitor')}<span class="ma-n">${esc(nom)}</span><span class="ma-s">${esc(s)}</span>${etat.preset === k ? '<span class="chk">✓</span>' : k === 'perso' ? '<span class="ma-chev">›</span>' : '<span class="chk-v"></span>'}</button>`
-        + (k === 'tout' && etat.preset === 'tout' ? `<div class="ma-warn" role="note">⚠ ${esc(AVERT)}</div>` : '');
+        + (k === 'tout' && etat.preset === 'tout' ? `<div class="ma-warn" role="note">${ic('alert')} ${esc(AVERT)}</div>` : '');
     }).join('');
     const nas = (etat.nas || []).map(r => `<div class="ma-l ma-ro" title="${esc(r.chemin)}">${ic('server')}<span class="ma-n">${esc(r.nom)}</span><span class="ma-s">${esc(r.chemin)}</span>${pastille(r.droit)}</div>`).join('');
     acces += `<div class="ma-sep"></div><div class="pop-label">NAS <span class="ma-lbl-s">réglé dans config/local.yaml</span></div>${nas || '<div class="ma-vide">aucune racine</div>'}`;
@@ -53,7 +54,7 @@ function htmlMenu() {
   }
   const NOMS_ENV = { ferme: 'Fermé', perso: 'Personnalisé', standard: 'Standard' };
   const env = envFil ? `<button class="pop-item ma-l ma-env" data-env-reglages="1" title="${esc(`Environnement de ce fil : ${NOMS_ENV[envFil.env]} (${resumeEnv(envFil)}). Plafond du projet : ${NOMS_ENV[envFil.plafond] || envFil.plafond}. Les fils que Jacquard lance ne peuvent jamais être plus larges. Réglages › Environnements pour changer le plafond ou « Personnalisé ».`)}">${ic('server')}<span class="ma-n">Environnement : ${esc(NOMS_ENV[envFil.env] || envFil.env)}</span><span class="ma-s">${esc(resumeEnv(envFil))}</span><span class="ma-chev">Réglages ›</span></button>` : '';
-  return `<div class="mode-pop"><div class="pop-label">Mode de Jacquard dans ce fil</div>${modes}${env}<div class="ma-sep"></div><div class="pop-label">Accès au PC <span class="ma-lbl-s" title="Chaque commande sur le PC t’est montrée et tu l’autorises, quel que soit l’accès.">chaque commande sur accord</span></div>${acces}${ctx.extra || ''}</div>`;
+  return `<div class="mode-pop"><div class="pop-label">Mode de Jacquard dans ce fil</div>${modes}${env}<div class="ma-sep"></div><div class="pop-label">Accès au PC <span class="ma-lbl-s" title="Le mode du fil décide quelles commandes te sont demandées (Demander : toutes ; Classique : l’irréversible grave ; Turbo : supprimer, envoyer, publier).">cartes selon le mode</span></div>${acces}${ctx.extra || ''}</div>`;
 }
 
 function htmlFeuille(msg = '') {

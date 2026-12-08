@@ -59,19 +59,22 @@ export function verifierSkillsIntegrees(root) {
 // Skills vivants (30/11) : vivants (server/skills-vivants.mjs, facultatif) ajoute note, rang dans le groupe, usages,
 // tendance ; sans mot-clé, la liste est triée par classement (sortis de la sélection en dernier).
 export function createCatalogue({ competences, roles, vivants = null }) {
-  function skills(project_id = null, { trier = false } = {}) {
-    let l = []; try { l = competences.lister(project_id); } catch {}
+  // agent: true → seulement les skills et rôles ACTIFS (module « Skills et rôles ») ; sinon tout, marqué actif / statut.
+  function skills(project_id = null, { trier = false, agent = false } = {}) {
+    let l = []; try { l = competences.lister(project_id, { toutes: !agent }); } catch {}
     const out = l.map(k => ({ nom: k.nom, description: k.description, portee: k.portee, origine: origineDe(k), origine_nom: ORIGINES[origineDe(k)], roles: k.roles || [], mots: k.mots || [], modifiable: !!k.modifiable, ...(k.auto ? { auto: true } : {}),
-      ...(k.categorie ? { categorie: k.categorie } : {}), ...(k.importe ? { source: k.source, licence: k.licence } : {}) }));
+      ...(k.categorie ? { categorie: k.categorie } : {}), ...(k.importe ? { source: k.source, licence: k.licence } : {}),
+      ...(k.competences?.length ? { competences: k.competences } : {}), ...(k.moteur ? { moteur: k.moteur } : {}), ...(k.effort ? { effort: k.effort } : {}), actif: k.actif !== false, ...(k.statut ? { statut: k.statut } : {}), ...(k.maj_le ? { maj_le: k.maj_le } : {}) }));
     if (!vivants) return out;
     try { return vivants.enrichir(out, { trier }); } catch { return out; }
   }
   /** Rôles et skills, filtrés par mot-clé (q) et/ou par rôle. */
   // Sans limite donnée (Réglages › Bibliothèque, /api/bibliotheque) : tout le catalogue ; l outil des agents passe 20 ou 60.
-  function chercher({ q = '', role = null, project_id = null, limite = 500 } = {}) {
-    const { roles: tous, erreurs } = roles.tous(project_id);
+  function chercher({ q = '', role = null, project_id = null, limite = 500, agent = false } = {}) {
+    const { roles: tous0, erreurs } = roles.tous(project_id);
+    const tous = agent ? tous0.filter(r => r.actif !== false) : tous0;
     const rd = role ? tous.find(r => r.id === role) || null : null;
-    const ks = skills(project_id, { trier: true });
+    const ks = skills(project_id, { trier: true, agent });
     // Skills attachées à chaque rôle (liées dans role.yaml, ou qui citent le rôle dans leur en-tête).
     const lies = r => ks.filter(k => r.skills.includes(k.nom) || k.roles.includes(r.id)).map(k => k.nom);
     const rs = (role ? tous.filter(r => r.id === role) : chercherRoles(tous, q)).map(r => ({
@@ -80,6 +83,7 @@ export function createCatalogue({ competences, roles, vivants = null }) {
       outils_retires: r.droits.outils_natifs_retires, outils_jacquard: r.droits.outils_jacquard ? r.droits.outils_jacquard.length : 'profil entier',
       modele: r.modele, effort: r.effort, skills: lies(r), brief: r.brief, compte_rendu: r.compte_rendu, fin: r.fin, permanent: r.permanent || undefined,
       pour: r.pour, herite: r.herite || [], source: r.source, surcharge: r.surcharge || undefined, outils_jacquard_retires: r.droits.outils_jacquard_retires?.length ? r.droits.outils_jacquard_retires : undefined,
+      competences: r.competences?.length ? r.competences : undefined, actif: r.actif !== false,
     }));
     let affectations = null; try { affectations = roles.affectations?.(project_id) || null; } catch {}
     return { affectations, roles: rs.slice(0, limite), outils: chercherCapacites({ q, role }), skills: chercherSkills(ks, { q: role ? '' : q, role, roleDef: rd }).slice(0, limite), total: { roles: tous.length, skills: ks.length }, erreurs: erreurs.length ? erreurs : undefined };

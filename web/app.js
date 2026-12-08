@@ -1,14 +1,17 @@
 // Jacquard — interface. Navigation : Jacquard → projets → sous-projets → fils. Tout se met à jour en direct.
+import { ICONS, icons, ic } from './icones.js';
 import { installerCommandesPC, decorerCommandes, surEvCommande } from '/commandes-pc.js';
 import { installerClassement, retourSkillHtml, noteSkillHtml, trierParNote, remplirClassements } from '/classement.js';
 import { installerEnCours, rendreEnCours, surEvEnCours } from '/en-cours.js';
 import { installerRecents, surEvRecents, renderRecentsPage, rafraichirActif as recentsActif } from '/recents.js';
 import { installerVisionneuse } from '/visionneuse.js';
-import { miseEnPage, formules } from '/md-mise-en-page.js';
+import { miseEnPage, formules, repliImageFil } from '/md-mise-en-page.js';
 import { montresHtml, remplirMontres, oublierMontre } from '/montres-chat.js';
+import { brancherCommandes } from '/commandes-slash.js';
 import { grouperSousAgents, phraseSousAgent } from '/sous-agents.js';
 import { installerMaths } from '/maths-rendu.js';
 import { installerPont, barreVersions } from '/pages-pont.js';
+import { configurerNotifs, chargerNotifs, surChangement as surNotifs, etatNotifs, quoiDeNeufHtml, marquerToutVu, boutonSilenceHtml, gererClicNotifs, gererChangementNotifs, reglagesHtml as notifsReglagesHtml } from '/notifs-messages.js';
 import { detailEtape } from '/lignes-techniques.js'; // notes du harnais et blocs vides retirés des étapes (fiche 244e5e045325)
 import { fusionnerDom } from '/fusion-dom.js'; // rendu en direct sans recréer les pages intégrées (02/12)
 import { elargirTableaux } from '/tableaux-larges.js'; // tableaux larges : hors de la colonne, jusqu'à la largeur de la vue (fiche c119f6522cb3)
@@ -25,24 +28,34 @@ import { apparenceHtml, brancherApparence, boutonTech } from '/themes.js';
 import { installerCouleurs, majProjets, choixCouleurHtml } from '/couleurs.js';
 import { installerPanneau, rendrePanneau, rendreFlux, estLivrable } from '/panneau-droit.js';
 import { arbreFils } from '/arbre-fils.js';
+import { accuseDe } from '/accuse.js'; // accusé de réception à deux états : « vu, je m'y mets » puis « fait » (fiche 13)
+import { heureHtml, dateComplete, separateurJour, nomRelais } from '/horodatage.js'; // heure, date au survol, séparateur de jour, auteur d'un relais (fiche 15)
 import { statutProjetCarte, libelleEchecs } from '/statut-projet.js'; // un échec = un compteur, jamais l'état du projet (03/12)
 import { boiteDemandes, raisonsImportante } from '/demandes-boite.js';
-import { trierTachesFond, texteReprise, peutAttendre, resumeAttente, texteTachesFond, titreCourt } from '/attente-tri.js'; // « T'attend » allégé (06/12)
+import { trierTachesFond, texteReprise, peutAttendre, resumeAttente, texteTachesFond, titreCourt, lireVerdictTache, bilanVerdictTache } from '/attente-tri.js'; // « T'attend » allégé (06/12)
 import { installerModifsFil, majModifs, basculeHtml, remonteesHtml } from '/modifs-fil.js';
-import { installerPlan, planDuFilOuvert, planTermine } from '/plan-fil.js';
+import { installerPlan, planDuFilOuvert } from '/plan-fil.js';
 import { installerSurvol, survolPlanMaj } from '/plan-survol.js';
 import { installerBrouillon, chargerInfo as chargerInfoBrouillon, infoBrouillon, carteHtml as carteBrouillon, ligneHtml as ligneBrouillon, brouillonOuvert, rendreBrouillon, surEvBrouillon, surChangementFil as brouillonChangeFil } from '/brouillon-projet.js';
 import { poigneeSepHtml, installerPoigneeSep } from '/poignee-sep.js';
 import { installerSousFilPanneau } from '/sous-fil-panneau.js';
 // Fil intégré dans le panneau « sous-fil » d'un autre fil (?integre=1) : sans barres latérales ni en-tête (01/12).
 if (new URLSearchParams(location.search).has('integre')) document.body.classList.add('integre');
+// Le panneau ne vole jamais le focus (07/12, l’utilisateur : la suite de sa frappe partait dans le sous-fil ouvert tout seul à droite) :
+// dans un fil intégré, un focus() de code ne passe que si ce cadre a déjà le focus (clic de l’utilisateur dedans).
+if (document.body.classList.contains('integre')) {
+  const focusNatif = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (...a) { if (document.hasFocus()) return focusNatif.apply(this, a); };
+}
 import { installerModeAcces, ouvrirMenuMode, resumeAcces, lienModeMobile, renderEnvironnements } from '/mode-acces.js';
-import { libelleNiveau, outilsDuModele } from '/niveau-modele.js';
+import { libelleNiveau, outilsDuModele, choixLocalRecent } from '/niveau-modele.js';
 import { installerNavigateur } from '/navigateur-direct.js';
 import { commandeVocale } from '/commandes-voix.js';
 import { installerTours, boutonRestaurer, marqueMode, modifsHtml, corpsReponse, sousFilsHtml, ouvrirCote, passerAFilPropre } from '/tours.js';
 import { nettoyerReponse } from '/nettoyer-reponse.js';
+import { installerBarreAppli } from './barre-appli.js'; // barre de titre de l'appli de bureau (07/12)
 import { installerMicro, ouvrirMicro, microReglageHtml, brancherMicroReglage } from '/micro.js';
+import { configurerAbsence, chargerAbsence, surAbsence, boutonAbsenceHtml, gererClicAbsence, gererSubmitAbsence, appliquerAbsenceEvent } from '/absence.js';
 installerVisionneuse();
 // Couleurs des projets et des types de fichiers (web/couleurs.js) : décorent la page d'elles-mêmes.
 installerCouleurs({ refresh: () => refreshProjects() });
@@ -61,59 +74,7 @@ const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('jacq
 const _fetch = window.fetch.bind(window);
 window.fetch = (u, o = {}) => { const h = new Headers(o.headers || {}); h.set('x-jacquard-client', '1'); return _fetch(u, { ...o, headers: h, credentials: 'same-origin' }); };
 
-// ---------- Icônes (traits simples, même famille partout) ----------
-const ICONS = {
-  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
-  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  clip: '<path d="m21 11-8.6 8.6a5 5 0 0 1-7-7l8.5-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.3-2.4l7.9-7.9"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
-  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
-  panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
-  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
-  shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/>',
-  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
-  eyeoff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.2M6.6 6.6C3.8 8.3 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M3 3l18 18M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
-  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
-  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
-  square: '<rect x="7" y="7" width="10" height="10" rx="1"/>',
-  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-  chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
-  hub: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8.5"/>',
-  task: '<path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>',
-  arrowup: '<path d="M18 15l-6-6-6 6"/>',
-  arrowright: '<path d="M5 12h14M13 6l6 6-6 6"/>',
-  file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>',
-  personnes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
-  candidatures: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18"/>',
-  objectifs: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
-  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
-  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
-  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
-  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
-  pin: '<path d="M12 17v5"/><path d="M9 3h6l-1 6 3 4H7l3-4z"/>',
-  dots: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
-  x: '<path d="M6 6l12 12M18 6 6 18"/>',
-  brain: '<path d="M9 4a3 3 0 0 0-3 3v1a3 3 0 0 0-2 5 3 3 0 0 0 3 4 3 3 0 0 0 5 1V4.5A2.5 2.5 0 0 0 9 4ZM15 4a3 3 0 0 1 3 3v1a3 3 0 0 1 2 5 3 3 0 0 1-3 4 3 3 0 0 1-5 1"/>',
-  plug: '<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v5"/>',
-  wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4 2.5-2.5Z"/>',
-  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="m12 16 4-5"/>',
-  trend: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
-  tree: '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
-  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13.5" r="3.5"/>',
-  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
-  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
-  back: '<path d="M15 18l-6-6 6-6"/>',
-  server: '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>',
-  terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
-  monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
-  db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
-};
-function icons(root = document) {
-  for (const el of $$('i[data-i]', root)) if (!el.firstChild) el.innerHTML = `<svg viewBox="0 0 24 24">${ICONS[el.dataset.i] || ''}</svg>`;
-}
-const ic = n => `<i data-i="${n}"><svg viewBox="0 0 24 24">${ICONS[n] || ''}</svg></i>`;
+// ---------- Icônes : un seul jeu pour toute l'interface, dans web/icones.js (V1 Jacquard, 06/12) ----------
 
 // ---------- Chemins cités (explorateur de fichiers, 01/12) ----------
 // Un chemin complet ou un dossier de projet, avec espaces et parenthèses permis (« oral (9).pptx ») ; pas une adresse web.
@@ -140,7 +101,7 @@ let MD_CTX = null;
 function mdDans(ctx, src) { const avant = MD_CTX; MD_CTX = ctx; try { return md(src); } finally { MD_CTX = avant; } }
 function md(src) {
   const blocks = [];
-  let s = esc(String(src ?? '').replace(/^﻿/, '')).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, l, code) => { blocks.push(`<pre${l ? ` data-lang="${l}"` : ''}><code>${code.replace(/\n$/, '')}</code></pre>`); return `\u0000${blocks.length - 1}\u0000`; });
+  let s = esc(String(src ?? '').replace(/^﻿/, '')).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, l, code) => { blocks.push(code.trim() ? `<pre${l ? ` data-lang="${l}"` : ''}><code>${code.replace(/\n$/, '')}</code></pre>` : ''); return `\u0000${blocks.length - 1}\u0000`; }); // bloc de code vide : rien (07/12)
   // Images (relatives au fichier ou au projet) et mise en page : figure, légende, galerie (web/md-mise-en-page.js).
   // Formules LaTeX ($…$, $$…$$) : mises de côté avant le reste, dessinées par KaTeX (web/maths-rendu.js).
   // « <br> » écrit par le modèle (souvent dans une cellule de tableau) : un vrai retour à la ligne, pas du texte (02/12).
@@ -183,8 +144,8 @@ function md(src) {
     const lines = para.split('\n');
     const t = para.trim();
     if (/^\u0000\d+\u0000$/.test(t)) { out.push(t); continue; }
-    if (lines.every(l => /^\s*[-*] /.test(l) || /^\s{2,}\S/.test(l))) { out.push('<ul>' + lines.filter(l => /^\s*[-*] /.test(l)).map(l => `<li>${inline(l.replace(/^\s*[-*] /, ''))}</li>`).join('') + '</ul>'); continue; }
-    if (lines.every(l => /^\s*\d+[.)] /.test(l))) { out.push('<ol>' + lines.map(l => `<li>${inline(l.replace(/^\s*\d+[.)] /, ''))}</li>`).join('') + '</ol>'); continue; }
+    if (lines.every(l => /^\s*[-*] /.test(l) || /^\s{2,}\S/.test(l))) { out.push('<ul>' + lines.filter(l => /^\s*[-*] /.test(l) && l.replace(/^\s*[-*] /, '').trim()).map(l => `<li>${inline(l.replace(/^\s*[-*] /, ''))}</li>`).join('') + '</ul>'); continue; }
+    if (lines.every(l => /^\s*\d+[.)] /.test(l))) { out.push('<ol>' + lines.filter(l => l.replace(/^\s*\d+[.)] /, '').trim()).map(l => `<li>${inline(l.replace(/^\s*\d+[.)] /, ''))}</li>`).join('') + '</ol>'); continue; }
     if (lines.length > 1 && /^\|.*\|$/.test(lines[0].trim()) && /^\|[\s:-]+\|/.test(lines[1].trim())) {
       const row = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()));
       out.push(`<div class="md-tab"><table><tr>${row(lines[0]).map(c => `<th>${c}</th>`).join('')}</tr>${lines.slice(2).map(l => `<tr>${row(l).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>`);
@@ -217,7 +178,9 @@ function sourcesRepliees(out) {
 }
 // Image d'un message ou d'un .md : un clic l'ouvre en grand (nouvel onglet) ; introuvable : sa légende prend la place.
 document.addEventListener('click', e => { const im = e.target.closest?.('img.md-img'); if (im && !im.closest('a')) window.open(im.src, '_blank', 'noopener'); });
-document.addEventListener('error', e => { const im = e.target; if (im?.tagName === 'IMG' && im.classList.contains('md-img')) { const sp = document.createElement('span'); sp.className = 'md-img-ko'; sp.textContent = '🖼 ' + (im.alt || 'image introuvable'); im.replaceWith(sp); } }, true);
+document.addEventListener('error', e => { const im = e.target; if (im?.tagName === 'IMG' && im.classList.contains('md-img')) {
+  // Un agent écrit l'image dans le dossier de son fil (fils/<id8>/x.png) et cite « x.png » : un seul réessai là-bas.
+  if (!im.dataset.reessai && S?.thread?.id) { const u = repliImageFil(im.getAttribute('src'), S.thread.id); if (u) { im.dataset.reessai = '1'; im.src = u; return; } } const sp = document.createElement('span'); sp.className = 'md-img-ko'; sp.textContent = '🖼 ' + (im.alt || 'image introuvable'); im.replaceWith(sp); } }, true);
 document.addEventListener('click', e => {
   const b = e.target.closest?.('[data-src-bascule]'); if (!b) return;
   const bloc = b.closest('.sources'), ouvert = !bloc.classList.contains('ouvert');
@@ -362,8 +325,8 @@ function menuCompte(ancre) {
     if (v === 'sortir' && await confirmer(`Se déconnecter de ${MOI?.nom || 'Jacquard'} sur cet appareil ?`, { ok: 'Se déconnecter' })) sortir();
   });
 }
-const hhmm = iso => new Date(iso).toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' });
-const ago = iso => { const s = (Date.now() - new Date(iso)) / 1000; return s < 60 ? 'à l\'instant' : s < 3600 ? `il y a ${Math.round(s / 60)} min` : s < 86400 ? `il y a ${Math.round(s / 3600)} h` : new Date(iso).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR')); };
+const hhmm = iso => new Date(iso).toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' });
+const ago = iso => { const s = (Date.now() - new Date(iso)) / 1000; return s < 60 ? 'à l\'instant' : s < 3600 ? `il y a ${Math.round(s / 60)} min` : s < 86400 ? `il y a ${Math.round(s / 3600)} h` : new Date(iso).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR')); };
 
 // ---------- État ----------
 const S = {
@@ -389,6 +352,7 @@ const TABS = [
   { id: 'donnees', nom: 'Fichiers' },
   { id: 'contexte', nom: 'Contexte' },
   { id: 'journal', nom: 'Journal' },
+  { id: 'historique', nom: 'Historique' }, // versions Git du projet (07/12, web/historique-projet.js)
   { id: 'archives', nom: 'Archives' }, // seulement pour un projet qui a des archives rattachées (config/projets-epingles.yaml)
 ];
 // Onglets dans l'ordre choisi (glisser-déposer) ; Ctrl+1…6 suit l'ordre affiché.
@@ -443,6 +407,8 @@ function route() {
   if (h[0] === 'candidatures') return { special: 'candidatures', focus: h[1] || null };
   // #/objectifs : objectifs longs (lot B, web/objectifs.js) ; #/objectifs/<id>.
   if (h[0] === 'objectifs') return { special: 'objectifs', focus: h[1] || null };
+  // #/skills : module « Skills et rôles » (07/12, web/skills.js) ; #/skills/<nom> ouvre une skill.
+  if (h[0] === 'skills') return { special: 'skills', focus: h[1] ? decodeURIComponent(h[1]) : null };
   // #/fichiers/<lieu>/<chemin encodé> : explorateur du NAS et du PC (web/fichiers.js).
   if (h[0] === 'fichiers') { const dec = x => { try { return decodeURIComponent(x || ''); } catch { return x || ''; } }; return { special: 'fichiers', focus: { lieu: h[1] ? dec(h[1]) : null, chemin: dec(h.slice(2).join('/')) } }; }
   if (h[0] === 'recents') return { special: 'recents' };
@@ -470,7 +436,9 @@ function go({ pid = S.pid, tid = null, tab = 'conv' } = {}) {
 // Une erreur de chargement (fil, projet) s'affiche au lieu de laisser l'écran figé sans rien dire.
 async function onRoute() {
   try { await onRoute0(); }
-  catch (e) { console.error(e); toast(`Impossible d'ouvrir cette page : ${e.message || e}`, 'bad'); try { renderAll(); } catch {} }
+  catch (e) {
+    // Fil effacé entre-temps (fil vide abandonné, onglet resté ouvert) : on retombe sur la conversation du projet.
+    const r = route(); if (e.status === 404 && r.tid && !r.special) { location.replace(`#/p/${encodeURIComponent(r.pid)}`); return; } console.error(e); toast(`Impossible d'ouvrir cette page : ${e.message || e}`, 'bad'); try { renderAll(); } catch {} }
 }
 async function onRoute0() {
   const r = route();
@@ -544,8 +512,12 @@ function changerBrouillon(tid) {
   if (neuf === S.brouillonCle) return;
   const b = LS.get('brouillons', {});
   if (S.brouillonCle !== undefined && S.brouillonCle) { const v = i.value; if (v.trim()) b[S.brouillonCle] = v; else delete b[S.brouillonCle]; }
+  const ancienne = S.brouillonCle;
   S.brouillonCle = neuf;
-  i.value = (neuf && b[neuf]) || '';
+  // Le fil vient d'être créé par l'envoi (clé « p:projet » → id du fil) : ce qui a été tapé depuis ne doit pas être perdu.
+  const tape = (ancienne && /^p:/.test(ancienne) && neuf && !/^p:/.test(neuf) && i.value.trim()) ? i.value : '';
+  if (tape) { delete b[ancienne]; i.value = tape; b[neuf] = tape; }
+  else i.value = (neuf && b[neuf]) || '';
   LS.set('brouillons', b);
   // Hauteur recalculée après l'affichage : la zone peut être masquée à cet instant (retour depuis Usage, Réglages…), et
   // une hauteur calculée masquée vaudrait 0 (zone invisible).
@@ -558,7 +530,19 @@ function noterBrouillon() {
   LS.set('brouillons', b);
 }
 document.addEventListener('input', ev => { if (ev.target?.id === 'input') { clearTimeout(S.brouT); S.brouT = setTimeout(noterBrouillon, 300); } });
+// Fil vide (07/12, demande de l’utilisateur) : un « Nouveau fil » ouvert puis quitté sans rien y écrire (ni brouillon) est
+// effacé, comme s'il n'avait jamais été ouvert. Pas s'il reste ouvert dans un autre onglet de l'appli. Le serveur revérifie.
+function abandonnerSiVide(t, nbMessages) {
+  if (!t || t.kind !== 'fil' || t.title !== 'Nouveau fil' || nbMessages) return;
+  setTimeout(() => {
+    if (LS.get('brouillons', {})[t.id]?.trim() || S.thread?.id === t.id || window.jacquardOnglets?.ouvert?.(t.id)) return;
+    api(`/api/threads/${t.id}/abandonner`, { method: 'POST', body: {} }).then(r => { if (r.efface) { refreshProject().catch(() => {}); refreshProjects(); } }).catch(() => {});
+  }, 50);
+}
+document.addEventListener('jacquard:nouveau-fil', () => newThread());
+document.addEventListener('jacquard:onglet-ferme', e => { const tid = e.detail?.tid; if (tid && tid !== S.thread?.id) api(`/api/threads/${tid}`).then(d => abandonnerSiVide(d.thread, d.messages?.length)).catch(() => {}); });
 async function loadThread(tid) {
+  if (S.thread && S.thread.id !== tid) abandonnerSiVide(S.thread, S.messages.length);
   changerBrouillon(tid);
   if (!tid) { S.thread = null; S.messages = []; return; }
   const d = await api(`/api/threads/${tid}`);
@@ -608,6 +592,8 @@ async function loadThreadUsage() {
 }
 async function refreshProjects() {
   S.projects = await api('/api/projects');
+  // Nom affiché (V1 Jacquard, 06/12) : la racine s'appelle encore « Jacquard » en base ; l'interface dit « Jacquard ».
+  for (const p of S.projects || []) if (p && /^Jacquard\b/.test(p.name || '')) p.name = p.name.replace(/^Jacquard\b/, 'Jacquard'); // dont « Jacquard — évolution »
   majProjets(S.projects);
   renderSide();
 }
@@ -672,14 +658,18 @@ function renderSide() {
     installerPoigneeSep('projets', { get: () => Math.min(Math.max(1, Number(LS.get('projets-lignes', 99)) || 99), S.projetsN || 99), set: n => LS.set('projets-lignes', n), min: 1, max: 40, replie: 3, hauteur: 31, rendre: () => renderSide() });
     installerPoigneeSep('fils', { get: () => Math.min(Math.max(1, Number(LS.get('fils-lignes', 5)) || 5), S.filsN || 99), set: n => { LS.set('fils-lignes', n); LS.set('fils-tous', false); }, min: 1, max: 60, replie: 3, hauteur: 31, rendre: () => renderSide() }); }
   // Le Pilote (conversation principale) reste en tête ; les autres fils suivent l'ordre choisi, les nouveaux en haut.
-  const fils = [...pr.fils.filter(t => t.kind === 'coordinateur'), ...ordonner(pr.fils.filter(t => t.kind !== 'coordinateur'), t => t.id, ordreFils(cur.id), { nouveauxDevant: true })];
+  // Fils à RÔLE (07/12, l’utilisateur) : juste sous le Pilote, avant les fils simples ; seul un fil simple qui travaille ou
+  // a servi dans le dernier quart d'heure passe devant eux. Dans chaque groupe, l'ordre choisi est gardé.
+  const ordonnes = ordonner(pr.fils.filter(t => t.kind !== 'coordinateur'), t => t.id, ordreFils(cur.id), { nouveauxDevant: true });
+  const tout_recent = t => S.busy.has(t.id) || Date.now() - Date.parse(t.updated_at || 0) < 15 * 60e3;
+  const fils = [...pr.fils.filter(t => t.kind === 'coordinateur'), ...ordonnes.filter(t => !t.role && tout_recent(t)), ...ordonnes.filter(t => t.role), ...ordonnes.filter(t => !t.role && !tout_recent(t))];
   // Liste allégée (30/11) : les 5 fils les plus récents (plus le fil ouvert et ceux qui travaillent), le reste derrière « Plus… ».
   const autresFils = fils.filter(t => t.kind !== 'coordinateur');
   const tousFils = LS.get('fils-tous', false), PLI = Math.max(1, Number(LS.get('fils-lignes', 5)) || 5);
   S.filsN = fils.filter(t => t.kind !== 'coordinateur').length;
   const recentsFils = new Set([...autresFils].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || ''))).slice(0, PLI).map(t => t.id));
-  const plies = !tousFils && autresFils.length > PLI + 1 ? autresFils.filter(t => !recentsFils.has(t.id) && t.id !== S.thread?.id && !S.busy.has(t.id)).length : 0;
-  const montre = t => !plies || t.kind === 'coordinateur' || recentsFils.has(t.id) || t.id === S.thread?.id || S.busy.has(t.id);
+  const plies = !tousFils && autresFils.length > PLI + 1 ? autresFils.filter(t => !t.role && !recentsFils.has(t.id) && t.id !== S.thread?.id && !S.busy.has(t.id)).length : 0;
+  const montre = t => !plies || t.kind === 'coordinateur' || !!t.role || recentsFils.has(t.id) || t.id === S.thread?.id || S.busy.has(t.id);
   // Sous-fils rangés sous leur fil parent (threads.parent_thread_id), en retrait, repliables à tous les niveaux (30/11) :
   // même arbre que la vue Architecture et le panneau droit (arbre-fils.js). Les fils lancés par le Pilote restent au premier
   // niveau (le Pilote est déjà la tête du projet). Un parent que « Plus… » masquerait reste montré si un descendant l'est ;
@@ -700,12 +690,12 @@ function renderSide() {
   $('#threads').innerHTML = arbre.map(({ t, niv }) => {
     const busy = S.busy.has(t.id);
     const task = t.kind === 'tache' ? pr.taches.find(x => x.thread_id === t.id) : null;
-    const icon = t.kind === 'coordinateur' ? (cur.id === ROOT_PID ? 'hub' : 'chat') : t.kind === 'tache' ? 'task' : 'chat';
+    const icon = t.kind === 'coordinateur' ? (cur.id === ROOT_PID ? 'hub' : 'chat') : t.kind === 'tache' ? 'task' : t.role ? 'skill' : 'chat';
     const nE = nbEnfants.get(t.id) || 0, replie = plisFils.has(t.id);
     const pli = nE ? `<span class="fil-pli" data-fil-plier="${t.id}" role="button" aria-expanded="${!replie}" title="${replie ? `Déplier les ${nE} sous-fil${nE > 1 ? 's' : ''}` : 'Replier les sous-fils'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>` : '';
     const resolu = !busy && t.kind !== 'coordinateur' && !!t.resolu_le, deCote = !busy && t.de_cote_jusqua && Date.parse(t.de_cote_jusqua) > Date.now();
-    const marque = deCote ? `<span class="fil-marque de-cote" title="Mis de côté jusqu’au ${esc(new Date(t.de_cote_jusqua).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' }))} (rappel ici)">⏰</span>` : resolu ? '<span class="fil-marque resolu" title="Résolu : travail fini, il n’attend plus rien (il se rouvre si tu écris dedans)">✓</span>' : '';
-    return `<button class="item${S.thread?.id === t.id ? ' active' : ''}${niv ? ' sous-fil' : ''}${nE ? ' a-sous-fils' : ''}${resolu ? ' fil-resolu' : ''}${deCote ? ' fil-de-cote' : ''}" data-thread="${t.id}" data-niv="${niv}" style="--niv:${niv}" title="${esc(t.title)}">${pli}${ic(icon)}<span class="lbl">${esc(t.kind === 'coordinateur' ? (cur.id === ROOT_PID ? 'Conversation principale' : 'Pilote') : t.title)}</span>
+    const marque = deCote ? `<span class="fil-marque de-cote" title="Mis de côté jusqu’au ${esc(new Date(t.de_cote_jusqua).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' }))} (rappel ici)">⏰</span>` : resolu ? '<span class="fil-marque resolu" title="Résolu : travail fini, il n’attend plus rien (il se rouvre si tu écris dedans)">✓</span>' : '';
+    return `<button class="item${S.thread?.id === t.id ? ' active' : ''}${niv ? ' sous-fil' : ''}${nE ? ' a-sous-fils' : ''}${resolu ? ' fil-resolu' : ''}${deCote ? ' fil-de-cote' : ''}${t.role ? ' fil-a-role' : ''}" data-thread="${t.id}" data-niv="${niv}" style="--niv:${niv}" title="${esc(t.title)}${t.role ? ` · rôle : ${esc(t.role_nom || t.role)}` : ''}">${pli}${ic(icon)}<span class="lbl">${esc(t.kind === 'coordinateur' ? (cur.id === ROOT_PID ? 'Conversation principale' : 'Pilote') : t.title)}</span>
       ${t.incognito ? `<span title="Incognito">${ic('eyeoff')}</span>` : ''}${marque}${busy ? '<span class="pulse"></span>' : task ? `<span class="state ${task.etat}"></span>` : ''}${t.kind !== 'coordinateur' ? `<span class="arch-btn" data-archiver="${t.id}" title="Archiver ce fil (réversible)">${ic('x')}</span>` : ''}</button>`;
   }).join('') + (plies ? `<button class="item fils-plus" data-fils-plus title="Afficher tous les fils de ce projet"><span class="lbl">Plus… (${plies})</span></button>` : tousFils && autresFils.length > PLI + 1 ? '<button class="item fils-plus" data-fils-plus><span class="lbl">Moins</span></button>' : '') || '<div class="empty-side">Aucun fil.</div>';
   if (autresFils.length > 1) $('#threads').insertAdjacentHTML('beforeend', poigneeSepHtml('fils', `Glisser pour voir plus ou moins de fils (${Math.min(PLI, autresFils.length)}) · clic : replier / déplier`));
@@ -718,7 +708,7 @@ function projItem(k) {
 // ---------- Rendu : en-tête ----------
 function renderTop() {
   if (S.special) {
-    $('#crumbs').innerHTML = `<button ${S.hashRetour ? `data-retour-hash="${esc(S.hashRetour)}"` : `data-go="${esc(S.pid)}"`}>${ic('arrowup')} Retour</button><span class="sep">/</span><button class="cur">${({ usage: 'Usage', reglages: 'Réglages', base: 'Base', bourse: 'Bourse', images: 'Images', conversations: 'Historique IA', messagerie: 'Messagerie', personnes: 'Personnes', candidatures: 'Candidatures', objectifs: 'Objectifs', carte: 'Architecture', manager: 'Agents en cours', recents: 'Récents', livrables: 'Livrables', fichiers: 'Fichiers', module: 'Module externe' })[S.special]}</button>`;
+    $('#crumbs').innerHTML = `<button ${S.hashRetour ? `data-retour-hash="${esc(S.hashRetour)}"` : `data-go="${esc(S.pid)}"`}>${ic('arrowup')} Retour</button><span class="sep">/</span><button class="cur">${({ usage: 'Usage', reglages: 'Réglages', base: 'Base', bourse: 'Bourse', images: 'Images', conversations: 'Historique IA', messagerie: 'Messagerie', personnes: 'Personnes', candidatures: 'Candidatures', objectifs: 'Objectifs', skills: 'Skills et rôles', carte: 'Architecture', manager: 'Agents en cours', recents: 'Récents', livrables: 'Livrables', fichiers: 'Fichiers', module: 'Module externe' })[S.special]}</button>`;
     $('#tabs').innerHTML = '';
     $('#composer').hidden = true;
     return;
@@ -769,6 +759,7 @@ function renderView() {
       : import('/boite.js').then(m => m.renderBoite(v, { api, esc, toast, confirmer, focus: f ? f.slice(2) : null, demanderAJacquard }))).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
   }
   if (S.special === 'fichiers') return import('/fichiers.js').then(m => m.renderFichiers(v, { api, esc, toast, ic, icons, apercuFichier, fmtTaille, ago, focus: route().focus, parler: parlerAJacquard })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
+  if (S.special === 'skills') return import('/skills.js').then(m => m.renderSkills(v, { api, esc, toast, focus: route().focus })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
   if (S.special === 'objectifs') return import('/objectifs.js').then(m => m.renderObjectifs(v, { api, esc, toast, focus: route().focus })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
   if (S.special === 'candidatures') return import('/candidatures.js').then(m => m.renderCandidatures(v, { api, esc, toast, focus: route().focus })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
   if (S.special === 'personnes') return import('/personnes.js').then(m => m.renderPersonnes(v, { api, esc, toast, confirmer, focus: route().focus, projets: S.projects || [] })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
@@ -779,6 +770,7 @@ function renderView() {
   if (S.tab === 'donnees') return renderData(v);
   if (S.tab === 'contexte') return renderContext(v);
   if (S.tab === 'journal') return renderJournal(v);
+  if (S.tab === 'historique') return import('/historique-projet.js').then(m => m.renderHistoriqueProjet(v, { api, esc, toast, confirmer, ago, ouvrir: (pid, rel) => openPreview(pid, rel), pid: S.pid, nom: S.proj?.project?.name || S.pid })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
   if (S.tab === 'archives') return import('/archives-projet.js').then(m => m.renderArchivesProjet(v, { api, esc, md, toast, confirmer, pid: S.pid, nom: S.proj?.project?.name || S.pid })).catch(e => { v.innerHTML = `<div class="pane"><p>${esc(e.message)}</p></div>`; });
 }
 
@@ -839,27 +831,37 @@ function renderConv(v) {
   const items = [];
   if (deb > 0) items.push({ cle: 'plus', html: `<button class="btn ghost plus-anciens" data-plus-anciens>Afficher ${Math.min(PAGE_MSG, deb)} messages plus anciens (${deb} en tout)</button>` });
   const file = [];
-  const pfHtml = planDuFilOuvert(), pfFini = !!pfHtml && planTermine(S.plan);
+  const pfHtml = planDuFilOuvert();
   let pfPose = !pfHtml;
   // Brouillon de gros projet : carte cliquable après la réponse de l'agent qui l'a proposé (web/brouillon-projet.js).
   const broInfo = S.thread ? infoBrouillon(S.thread.id) : null, broHtml = broInfo?.existe ? carteBrouillon(S.thread.id) : '';
   let broPose = !broHtml;
-  for (const m of S.messages.slice(deb)) {
+  let dernierJourIso = null; // séparateur de jour entre deux messages de jours différents (fiche 15)
+  // Plan du fil (07/12, l’utilisateur : « le plan en bas, c'est moche ») : en HAUT de la réponse de l'agent, juste sous le
+  // message de l’utilisateur qui a lancé le tour (le dernier écrit avant la dernière mise à jour du plan) ; les sous-fils
+  // viennent juste dessous, dans la réponse. Sans ce message dans la page : au-dessus de la réponse en cours, comme avant.
+  const vis = S.messages.slice(deb), majPlan = String(S.plan?.maj_le || '');
+  const ancrePlan = pfHtml ? vis.filter(m => m.role === 'user' && !m._etat && !enFile(m, rg, occupe) && (!majPlan || String(m.created_at || '') <= majPlan)).at(-1)?.id ?? null : null;
+  const cartesBas = [];
+  for (const m of vis) {
     if (enFile(m, rg, occupe)) { file.push(m); continue; }
-    // Plan fini : posé avant le premier message de l’utilisateur écrit après sa dernière mise à jour (il remonte ensuite).
-    if (pfFini && !pfPose && m.role === 'user' && !m._etat && String(m.created_at || '') > String(S.plan.maj_le || '')) { items.push({ cle: 'plan', html: pfHtml }); pfPose = true; }
     let h;
     if (m._etat) h = msgEnvoiHtml(m);
     else { h = msgHtml(m, rg); if (m.masque && h) h = `<div class="masque" title="Archivé par un retour arrière : le modèle ne le voit plus">${h}</div>`; }
-    if (h) items.push({ cle: cleMsg(m), html: h });
+    // Question ou accord encore ouvert (07/12, l’utilisateur : « tout en bas ») : la carte quitte sa place dans l'historique et
+    // se pose tout en bas, juste au-dessus de la zone de saisie (après la réponse de l'agent).
+    if (h && m.role === 'evenement' && /^<div class="m-ev acc-carte/.test(h)) { cartesBas.push({ cle: cleMsg(m), html: h }); continue; }
+    if (h) { const sj = separateurJour(m.created_at, dernierJourIso, esc); if (sj) items.push({ cle: 'jour-' + m.id, html: sj }); dernierJourIso = m.created_at; items.push({ cle: cleMsg(m), html: h }); }
+    if (!pfPose && m.id === ancrePlan) { items.push({ cle: 'plan', html: pfHtml }); pfPose = true; }
     if (!broPose && h && m.role === 'assistant' && !m._etat && broInfo.agent_le && String(m.created_at || '') >= String(broInfo.agent_le)) { items.push({ cle: 'brouillon', html: broHtml }); broPose = true; }
   }
   if (!broPose) items.push({ cle: 'brouillon', html: broHtml });
   // Cartes déclinées, remplacées ou retirées : plus affichées dans le fil (elles s'empilaient en bas à chaque rechargement).
   for (const e of (S.envois || []).filter(e => e.thread_id === S.thread?.id && !ENVOI_CACHE.has(e.statut)).reverse()) items.push({ cle: 'e' + e.id, html: envoiCarte(e) });
-  // Plan du fil (01/12, « comme Claude ») : une carte en bas du fil, après le dernier message, au-dessus de la réponse en cours.
+  // Plan sans message de départ visible : au-dessus de la réponse en cours (01/12, « comme Claude »).
   if (!pfPose) items.push({ cle: 'plan', html: pfHtml });
   items.push({ cle: 'live', live: live ? liveHtml(live) : '' });
+  items.push(...cartesBas);
   // File : ce que l’utilisateur a écrit pendant la réponse reste SOUS elle, atténué, jusqu'à la fin de la réponse.
   for (const m of file) items.push({ cle: cleMsg(m), html: m._etat ? msgEnvoiHtml(m) : msgHtml(m, rg, true) });
   // En attente (R15, comme Claude Code et Codex) : gardé par Jacquard jusqu'au prochain point d'arrêt entre deux outils
@@ -875,7 +877,10 @@ function renderConv(v) {
   const bud = bandeauBudget(); if (bud) items.push({ cle: 'budget', html: bud });
   // Demandes d'accord des sous-fils, remontées ici (même carte, même réponse) : web/modifs-fil.js.
   const rem = remonteesHtml(); if (rem) items.push({ cle: 'remontees', html: rem });
-  const ici = (S.demandes || []).filter(d => d.statut === 'ouverte' && d.thread_id === S.thread?.id && !d.attente); // (questions et gestes : déjà en carte dans le fil)
+  // Une demande = UNE carte (07/12 soir, Q248 vue deux fois) : celle déjà affichée en carte « Est-ce que tu acceptes ? » dans
+  // le fil (accord différé du garde) n'est pas répétée dans ce bloc.
+  const enCarte = new Set((S.messages || []).map(m => metaDe(m)?.accord?.id).filter(x => x != null));
+  const ici = (S.demandes || []).filter(d => d.statut === 'ouverte' && d.thread_id === S.thread?.id && !d.attente && !(enCarte.has(d.id) && d.differee && !d.renforce && (d.type === 'permission' || d.type === 'suppression'))); // (questions et gestes : déjà en carte dans le fil)
   if (ici.length) items.push({ cle: 'demandes-fil', html: `<section class="mf-remontees dq-fil" aria-label="Jacquard te demande"><div class="mf-rem-h">${ic('bell')}<b>${ici.length === 1 ? 'Jacquard te demande ton accord' : `Jacquard te demande ${ici.length} accords`}</b><span class="muted">il reprend tout seul dès que tu as répondu</span></div>${demandesHtml(true, new Set(ici.map(d => d.id)))}</section>` });
   reconcilier(conv, items);
   for (const [id, f] of Object.entries(saisie)) for (const [k, val] of Object.entries(f)) { const x = v.querySelector(`.envoi[data-envoi-id="${id}"] [data-f="${k}"]`); if (x && x.value !== val) { x.value = val; x.dataset.sale = 1; } }
@@ -1141,13 +1146,13 @@ function boutonBas(v) {
 
 // « Te montre x » n'est pas une étape : le fichier montré est affiché en place dans la réponse (web/montres-chat.js).
 const MONTRE = t => /(^|__)afficher_fichier$/.test(t.name || '') && !t.error;
-function stepsHtml(tools = [], running = false, msgId = null) {
+function stepsHtml(tools = [], running = false, msgId = null, cle = null) {
   tools = tools.filter(t => !MONTRE(t));
   if (!tools.length) return '';
   // Sous-agents internes de Claude (Agent/Task) : leurs outils rangés sous eux (web/sous-agents.js, fiche b1b01601b4e7).
   const ligne = (t, dernier) => {
     // Un refus du garde n'est pas une panne : affiché à part (orange, « refusé par le garde »).
-    const refus = t.error && /Garde Jacquard|refusé par le garde|blocked by|denied/i.test(t.result || '');
+    const refus = t.error && /Garde (?:Jacquard|Jacquard)|refusé par le garde|blocked by|denied/i.test(t.result || '');
     const st = refus ? 'refus' : t.error ? 'err' : ((running && dernier && t.result === undefined) || t.sousAgent?.etat === 'en_cours' && running) ? 'run' : 'done';
     if (t.sousAgent) t = { ...t, phrase: phraseSousAgent(t.sousAgent) };
     const detail = detailEtape(t);
@@ -1157,16 +1162,36 @@ function stepsHtml(tools = [], running = false, msgId = null) {
     return `<details class="step ${st}" ${ouv('s' + t.id)}><summary><span class="bullet"></span>${esc(t.phrase || t.name)}${raison ? `<span class="step-err"> — ${esc(raison)}</span>` : ''}${refus ? '<span class="refus-tag">refusé par le garde</span>' : ''}${annulable ? `<button class="step-annuler" data-annuler="${msgId}" data-depuis="${esc(t.id)}" title="Revenir avant cette étape (elle et les suivantes sont défaites)">↶</button>` : ''}</summary>${detail ? `<pre>${esc(detail.slice(0, 3000))}</pre>` : ''}${t.enfants?.length ? `<div class="steps steps-sa">${t.enfants.map((e, k) => ligne(e, k === t.enfants.length - 1)).join('')}</div>` : ''}</details>`;
   };
   const groupes = grouperSousAgents(tools);
-  const lignes = groupes.map((t, i) => ligne(t, i === groupes.length - 1)).join('');
+  // Étapes semblables à la suite (même outil, sans erreur ni sous-agent), 3 ou plus : UNE ligne repliable
+  // (« Lit contexte.md · 8 fois », « Lit a.md, b.md et 6 autres »), le détail de chacune au clic (07/12).
+  const paquets = [];
+  for (const t of groupes) {
+    const p = paquets.at(-1), seul = t.sousAgent || t.error || t.enfants?.length;
+    if (p && !seul && !p.seul && p.l[0].name === t.name) p.l.push(t); else paquets.push({ l: [t], seul });
+  }
+  const resumePaquet = l => {
+    const ph = l.map(t => t.phrase || t.name);
+    if (ph.every(x => x === ph[0])) return `${ph[0]} · ${l.length} fois`;
+    const v = ph[0].split(' ')[0];
+    if (!ph.every(x => x.split(' ')[0] === v)) return `${ph[0]} et ${l.length - 1} autres`;
+    const objets = [...new Set(ph.map(x => x.slice(v.length + 1)))];
+    return `${v} ${objets.slice(0, 2).join(', ')}${objets.length > 2 ? ` et ${objets.length - 2} autre${objets.length > 3 ? 's' : ''}` : ''}${objets.length < l.length ? ` · ${l.length} fois` : ''}`;
+  };
+  const lignes = paquets.map((p, i) => {
+    const dernier = i === paquets.length - 1;
+    if (p.l.length < 3) return p.l.map((t, j) => ligne(t, dernier && j === p.l.length - 1)).join('');
+    const st = running && dernier && p.l.at(-1).result === undefined ? 'run' : 'done';
+    return `<details class="step step-paquet ${st}" ${ouv('p' + (p.l[0].id || '') + (msgId || cle || ''))}><summary><span class="bullet"></span>${esc(resumePaquet(p.l))}</summary><div class="steps steps-sa">${p.l.map((t, j) => ligne(t, dernier && j === p.l.length - 1)).join('')}</div></details>`;
+  }).join('');
   if (tools.length === 1) return `<div class="steps">${lignes}</div>`;
   // Comme Claude Code : toutes les actions tiennent sur UNE ligne repliée (« 7 actions · dernière action »),
   // le détail au clic. En direct, la ligne montre l'action en cours.
-  const n = k => tools.filter(t => k === 'refus' ? t.error && /Garde Jacquard|refusé par le garde|blocked by|denied/i.test(t.result || '') : t.error).length;
+  const n = k => tools.filter(t => k === 'refus' ? t.error && /Garde (?:Jacquard|Jacquard)|refusé par le garde|blocked by|denied/i.test(t.result || '') : t.error).length;
   const nRefus = n('refus'), nErr = n('err') - nRefus;
   const der = tools.at(-1);
   const enCours = running && der.result === undefined;
   const resume = `${tools.length} actions${enCours ? ` · ${esc(der.phrase || der.name)}` : ''}${nErr ? ` · <span class="sp-err">${nErr} erreur${nErr > 1 ? 's' : ''}</span>` : ''}${nRefus ? ` · <span class="sp-refus">${nRefus} refus du garde</span>` : ''}`;
-  return `<details class="steps-pli ${enCours ? 'run' : nErr ? 'err' : 'done'}" ${ouv('g' + (msgId || 'live'))}><summary><span class="bullet"></span><span class="sp-t">${resume}</span></summary><div class="steps">${lignes}</div></details>`;
+  return `<details class="steps-pli ${enCours ? 'run' : nErr ? 'err' : 'done'}" ${ouv(cle || 'g' + (msgId || 'live'))}><summary><span class="bullet"></span><span class="sp-t">${resume}</span></summary><div class="steps">${lignes}</div></details>`;
 }
 
 // Blocs dépliés (consigne, raisonnement, étapes) : leur état est gardé, pour qu'ils ne se replient pas à chaque mot écrit par l'agent.
@@ -1199,22 +1224,24 @@ function msgHtml(m, rg = null, enFileIci = false) {
         : meta?.avec_reprise ? '<span class="m-etat" title="Écrit pendant le tour coupé par le délai : parti avec la reprise automatique">parti avec la reprise</span>'
         : pendant && rg?.get(m) !== m.id ? '<span class="m-etat" title="Écrit pendant la réponse ci-dessus : Jacquard l’a lu en cours de route">lu pendant la réponse</span>' : '';
       const reac = reactionsHtml(m, meta);
-      return `<div class="m-user-wrap${enFileIci ? ' m-file' : ''}${etat ? ' m-pendant' : ''}" data-mid="${m.id}">${m.masque ? '' : menu}${m.masque || enFileIci ? '' : boutonRestaurer(m)}${vign}${texte.trim() ? `<div class="m-user">${esc(texte)}</div>` : ''}${reac}${etat}${marqueMode(m)}</div>`;
+      return `<div class="m-user-wrap${enFileIci ? ' m-file' : ''}${etat ? ' m-pendant' : ''}" data-mid="${m.id}">${m.masque ? '' : menu}${m.masque || enFileIci ? '' : boutonRestaurer(m)}${vign}${texte.trim() ? `<div class="m-user">${esc(texte)}</div>` : ''}${heureHtml(m.created_at, esc)}${reac}${etat}${marqueMode(m)}</div>`;
     }
     // Décision à options posée par l'agent : une carte avec les choix, la recommandation, et une réponse libre.
     if (meta?.choix) {
       const c = meta.choix;
-      return `<div class="choix"><div class="choix-q">${esc(c.question)}</div>${c.pourquoi ? `<div class="choix-p">${esc(c.pourquoi)}</div>` : ''}
-        <div class="choix-o">${c.options.map((o, i) => `<button class="choix-b${i + 1 === c.recommande ? ' reco' : ''}" data-choix="${m.id}|${i + 1}" ${c.reponse ? 'disabled' : ''}><span class="num">${i + 1}</span><span class="choix-t"><span class="choix-l1"><b>${esc(o.titre)}</b>${i + 1 === c.recommande ? '<span class="choix-r">Recommandé</span>' : ''}</span>${o.detail ? `<span class="choix-d">${esc(o.detail)}</span>` : ''}</span></button>`).join('')}</div>
+      const msgDeja = c.reponse ? formaterDejaRepondu(c) : '';
+      const idxChoisi = c.option_index || (c.reponse && /^Mon choix\s*:\s*(\d+)\./i.exec(c.reponse)?.[1] ? Number(/^Mon choix\s*:\s*(\d+)\./i.exec(c.reponse)[1]) : null);
+      return `<div class="choix${c.reponse ? ' repondue' : ''}" data-choix-card="${m.id}"${msgDeja ? ` data-deja-rep="${esc(msgDeja)}"` : ''}><div class="choix-q">${esc(c.question)}</div>${c.pourquoi ? `<div class="choix-p">${esc(c.pourquoi)}</div>` : ''}
+        <div class="choix-o">${c.options.map((o, i) => `<button class="choix-b${i + 1 === c.recommande ? ' reco' : ''}${idxChoisi === i + 1 ? ' choisi' : ''}" data-choix="${m.id}|${i + 1}" ${c.reponse ? 'disabled' : ''}><span class="num">${i + 1}</span><span class="choix-t"><span class="choix-l1"><b>${esc(o.titre)}</b>${i + 1 === c.recommande ? '<span class="choix-r">Recommandé</span>' : ''}</span>${o.detail ? `<span class="choix-d">${esc(o.detail)}</span>` : ''}</span></button>`).join('')}</div>
         ${!c.reponse && c.continue_sur ? `<div class="choix-suite">Jacquard continue sur l’option ${c.continue_sur} en attendant ; choisis-en une autre et il s’adapte.</div>` : !c.reponse && c.attend ? '<div class="choix-suite attend">Choix irrémédiable : le fil attend ta réponse.</div>' : ''}
-        ${c.reponse ? `<div class="choix-rep">✓ ${esc(c.reponse)}</div>` : `<form class="choix-f" data-choixf="${m.id}"><input placeholder="Ou réponds autrement…" autocomplete="off"><button class="btn sm" aria-label="Envoyer">${ic('up')}</button></form>`}</div>`;
+        ${c.reponse ? `<div class="choix-rep">✓ ${esc(msgDeja)}</div>` : `<form class="choix-f" data-choixf="${m.id}"><input placeholder="Ou réponds autrement…" autocomplete="off"><button class="btn sm" aria-label="Envoyer">${ic('up')}</button></form>`}</div>`;
     }
     // Consigne de relance écrite pour l'agent seul (« (Compte rendu ci-dessus. Suite prévue : …) », « (Message automatique
     // ci-dessus : …) ») : rien pour l’utilisateur, elle n'est pas affichée (01/12 : « pas de lignes techniques »). Gardée en base.
     if (CONSIGNE_AGENT.test(m.content || '')) return '';
     // Messages internes (relances, retours de fils, consignes, messages entre projets) : une ligne repliée, comme les
     // sous-agents de Claude Code ; on déplie pour lire le détail.
-    const from = m.author.startsWith('projet:') ? (m.author === `projet:${S.pid}` ? 'Consigne' : `Projet ${esc(projById(m.author.slice(7))?.name || m.author.slice(7))}`) : 'Jacquard';
+    const from = nomRelais(m.author) ? `Relais ${esc(nomRelais(m.author))}` : m.author.startsWith('projet:') ? (m.author === `projet:${S.pid}` ? 'Consigne' : `Projet ${esc(projById(m.author.slice(7))?.name || m.author.slice(7))}`) : 'Jacquard';
     const texte = m.content.replace(/^📨 [^\n]*\n\n/, '');
     // Titre d'une ligne lisible (01/12 soir : « Consigne ## But » montrait le Markdown brut) : marques retirées, et un
     // simple intertitre (« ## But ») suivi de sa première ligne (« But : créer une animation… »).
@@ -1227,19 +1254,20 @@ function msgHtml(m, rg = null, enFileIci = false) {
     const retourFil = l => l.replace(/^(\S*\s*(?:Le fil|Suite du fil) « [^»]*»)(?: \(projet [^)]*\))?([^—]*?)(?: — .*)?\s*:?\s*$/u, (x, a, b) => `${a}${b.replace(/\s*\((?:après|tests)[^)]*\)/g, '')}`.trim());
     const titre = /^\s*#{1,6}\s/.test(t0) && t1 ? `${net(t0)} : ${net(t1)}` : retourFil(net(t0));
     const ok = /^✓/.test(titre), ko = /^(⚠|⚠️)/.test(titre);
-    return `<details class="m-int ${ok ? 'ok' : ko ? 'ko' : ''}" data-mid="${m.id}" ${ouv('i' + m.id)}><summary>${ic(m.author.startsWith('projet:') ? 'mail' : 'hub')}<span class="m-int-de">${from}</span><span class="m-int-t">${esc(titre.replace(/^[✓⚠️]+\s*/u, '').slice(0, 140))}</span><span class="time">${hhmm(m.created_at)}</span></summary><div class="m-body">${md(texte)}</div></details>`;
+    return `<details class="m-int ${ok ? 'ok' : ko ? 'ko' : ''}" data-mid="${m.id}" ${ouv('i' + m.id)}><summary>${ic(m.author.startsWith('projet:') ? 'mail' : 'hub')}<span class="m-int-de">${from}</span><span class="m-int-t">${esc(titre.replace(/^[✓⚠️]+\s*/u, '').slice(0, 140))}</span><span class="time" title="${esc(dateComplete(m.created_at))}">${hhmm(m.created_at)}</span></summary><div class="m-body">${md(texte)}</div></details>`;
   }
   if (m.author === 'verificateur') {
     const v = meta?.verdict || {};
     const cls = v.regles_respectees === false ? 'alerte' : v.complet ? 'ok' : 'ko';
     // Replié par défaut sur une ligne : agent · modèle · verdict ; un clic déplie (et le choix est retenu).
-    const verdict = v.regles_respectees === false ? 'Alerte : règle enfreinte' : v.complet ? 'complet ✓' : 'incomplet';
+    const verdict = v.regles_respectees === false ? (v.probleme || 'Alerte de vérification') : v.reserves ? 'Fini avec réserves' : v.complet ? 'complet ✓' : 'incomplet';
     return `<details class="m-verif m-pli ${cls}" data-mid="${m.id}" ${ouv('v' + m.id)}><summary>${ic('shield')}<span class="tag">Vérification</span><span class="m-pli-t">${esc(verdict)}</span><span class="muted">${m.model ? `<span class="tech">${esc(m.model)} · </span>` : ''}${hhmm(m.created_at)}</span></summary><div class="m-body">${md(m.content)}</div></details>`;
   }
+  const urlsAttr = Array.isArray(meta?.urls_ouvertes) && meta.urls_ouvertes.length ? ` data-urls-ouvertes="${esc(JSON.stringify(meta.urls_ouvertes))}"` : '';
   // Fil de tâche : les comptes rendus intermédiaires des agents sont repliés ; seul le dernier reste ouvert.
   if (S.thread?.kind === 'tache' && m.role === 'assistant' && m.id !== S.messages.filter(x => x.role === 'assistant' && x.author !== 'verificateur').at(-1)?.id) {
     const premiere = (m.content.split('\n').find(l => l.trim()) || '').replace(/[#*`>]/g, '').slice(0, 120);
-    return `<details class="m-pli" data-mid="${m.id}" ${ouv('a' + m.id)}><summary>${ic('chat')}<span class="tag">${esc(provName(m.author))}${m.model ? `<span class="tech"> · ${esc(m.model)}</span>` : ''}</span><span class="m-pli-t">${esc(premiere)}</span><span class="muted">${hhmm(m.created_at)}</span></summary><div class="m-body">${md(m.content)}</div></details>`;
+    return `<details class="m-pli" data-mid="${m.id}"${urlsAttr} ${ouv('a' + m.id)}><summary>${ic('chat')}<span class="tag">${esc(provName(m.author))}${m.model ? `<span class="tech"> · ${esc(m.model)}</span>` : ''}</span><span class="m-pli-t">${esc(premiere)}</span><span class="muted">${hhmm(m.created_at)}</span></summary><div class="m-body">${md(m.content)}</div></details>`;
   }
   const tools = meta?.tools || [];
   const u = meta?.usage;
@@ -1248,9 +1276,9 @@ function msgHtml(m, rg = null, enFileIci = false) {
   // Allègement (30/11) : durée, tokens et contexte résumé sont des détails techniques (.tech) ; un arrêt reste visible.
   const techCout = compacte + usageLigne(u);
   const arret = meta?.arret ? ` · <span class="tag warn">${meta.arret === 'budget' ? 'arrêt : budget' : meta.arret === 'contexte' ? 'arrêt : contexte plein' : 'arrêt'}</span>` : '';
-  return `<div class="m-bot" data-mid="${m.id}"><div class="m-who"><span class="tag ${isLocal(m.author) ? 'local' : ''}">${esc(provName(m.author))}${m.model ? `<span class="tech"> · ${esc(m.model)}</span>` : ''}</span>${badgeModele(u)}<span class="time">${hhmm(m.created_at)}<span class="tech">${meta?.duree_ms ? ` · ${(meta.duree_ms / 1000).toFixed(1)} s` : ''}${techCout}</span>${arret}</span>${techCout || meta?.duree_ms || m.model ? boutonTech() : ''}${m.masque ? '' : menu}</div>
+  return `<div class="m-bot" data-mid="${m.id}"${urlsAttr}><div class="m-who"><span class="tag ${isLocal(m.author) ? 'local' : ''}">${esc(provName(m.author))}${m.model ? `<span class="tech"> · ${esc(m.model)}</span>` : ''}</span>${badgeModele(u)}<span class="time m-heure-bot" title="${esc(dateComplete(m.created_at))}">${hhmm(m.created_at)}<span class="tech">${meta?.duree_ms ? ` · ${(meta.duree_ms / 1000).toFixed(1)} s` : ''}${techCout}</span>${arret}</span>${techCout || meta?.duree_ms || m.model ? boutonTech() : ''}${m.masque ? '' : menu}</div>
     ${m.thinking ? `<details class="think" ${ouv('r' + m.id)}><summary>Raisonnement</summary><pre>${esc(m.thinking)}</pre></details>` : ''}
-    ${stepsHtml(tools, false, m.id)}${delegCards(tools)}${corpsReponse(m)}${montresHtml(meta?.montres, m.project_id || S.thread?.project_id || S.pid)}${meta?.echec && m.id === S.messages.filter(x => x.role === 'assistant').at(-1)?.id && !S.busy.has(m.thread_id) ? `<div class="m-relancer"><button class="btn sm primary" data-ag-relancer="${esc(m.thread_id)}" title="Refaire la dernière demande de ce fil (banc réel, 30/11 : rien ne permettait de relancer un fil en échec depuis le fil lui-même)">Relancer</button></div>` : ''}${fileCards(tools, meta?.montres)}${modifsHtml(m, tools)}${filsHtml(m.thread_id, m.id)}${m.masque ? '' : `<div class="m-pied">${avisHtml(m, meta)}${reactionsHtml(m, meta)}</div>`}<button class="apprendre" data-apprendre="${m.id}" title="Transformer la méthode de cette réponse en skill réutilisable (proposée, tu valides)">↳ en faire une skill</button>${tools.some(t => /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(t.name) && !t.error) ? `<button class="annuler" data-annuler="${m.id}" title="Remettre les fichiers comme avant cette réponse">↶ Annuler ces modifications</button>` : ''}</div>`;
+    ${stepsHtml(tools, false, m.id)}${filsHtml(m.thread_id, m.id)}${delegCards(tools)}${corpsReponse(m)}${montresHtml(meta?.montres, m.project_id || S.thread?.project_id || S.pid)}${meta?.echec && m.id === S.messages.filter(x => x.role === 'assistant').at(-1)?.id && !S.busy.has(m.thread_id) ? `<div class="m-relancer"><button class="btn sm primary" data-ag-relancer="${esc(m.thread_id)}" title="Refaire la dernière demande de ce fil (banc réel, 30/11 : rien ne permettait de relancer un fil en échec depuis le fil lui-même)">Relancer</button></div>` : ''}${fileCards(tools, meta?.montres)}${modifsHtml(m, tools)}${m.masque ? '' : `<div class="m-pied">${avisHtml(m, meta)}${reactionsHtml(m, meta)}</div>`}<button class="apprendre" data-apprendre="${m.id}" title="Transformer la méthode de cette réponse en skill réutilisable (proposée, tu valides)">↳ en faire une skill</button>${tools.some(t => /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(t.name) && !t.error) ? `<button class="annuler" data-annuler="${m.id}" title="Remettre les fichiers comme avant cette réponse">↶ Annuler ces modifications</button>` : ''}</div>`;
 }
 // Réactions (01/12, « comme Claude ») : une pastille cliquable par emoji (« 👍 2 »), en surbrillance si l’utilisateur y est ;
 // un clic s'y joint ou se retire ; ☺+ en ajoute une (choix court). Sans réaction : seul ☺+, au survol (ou par le menu ⋯).
@@ -1263,6 +1291,8 @@ function reactionsHtml(m, meta) {
   const pastilles = [...groupes].map(([e, par]) => {
     const moi = par.includes('proprio');
     const titre = e === '👀' && par.includes('jacquard') && !moi ? 'Jacquard y travaille' : `${par.map(qui).join(' et ')}${moi ? ' (clique pour retirer)' : ' (clique pour t’y joindre)'}`;
+    const acc = accuseDe(e, par); // fiche 13 : « vu, je m’y mets » / « fait » écrits, plus un simple emoji
+    if (acc) return `<button type="button" class="reac accuse accuse-${acc.classe}" data-reac="${m.id}" data-e="${esc(e)}" title="${esc(acc.mot === 'fait' ? 'Jacquard a fini' : 'Jacquard a vu ton message et s’y met')}" aria-pressed="false"><span class="reac-e">${esc(e)}</span><span class="reac-t">${esc(acc.mot)}</span></button>`;
     return `<button type="button" class="reac${moi ? ' moi' : ''}" data-reac="${m.id}" data-e="${esc(e)}" title="${esc(titre)}" aria-pressed="${moi}"><span class="reac-e">${esc(e)}</span><span class="reac-n">${par.length}</span></button>`;
   }).join('');
   return `<div class="m-reac${l.length ? '' : ' vide'}">${pastilles}<button type="button" class="reac-plus" data-reac-plus="${m.id}" title="Ajouter une réaction" aria-label="Ajouter une réaction"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c.9 1.2 2.1 1.8 3.5 1.8s2.6-.6 3.5-1.8"/><path d="M9 9.5h.01M15 9.5h.01"/></svg><span aria-hidden="true">+</span></button></div>`;
@@ -1327,12 +1357,15 @@ function fileCards(tools = [], montres = []) {
   if (!f.length) return '';
   return `<div class="fcards">${f.map(t => { const nom = t.fichier.split('/').pop(); const ext = (nom.split('.').pop() || '').toUpperCase().slice(0, 4); return `<span class="fcard ${AP.rel === t.fichier ? 'on' : ''}" data-preview="${esc(t.fichier)}" title="${esc(t.fichier)}"><span class="t">${esc(ext)}</span><span class="n">${esc(nom)}</span></span>`; }).join('')}</div>`;
 }
+// Clé des blocs dépliés du tour en cours : propre à CE tour (07/12 : la clé commune « glive » gardait ouverts les 36 appels
+// d'outils de tous les tours suivants, une fois le bloc déplié une seule fois).
+const cleLive = l => `${S.thread?.id || ''}-${l.debut || 0}`;
 function liveHtml(l) {
   return `<div class="m-bot"><div class="m-who"><span class="tag ${isLocal(l.provider) ? 'local' : ''}">${esc(provName(l.provider))}${l.model ? `<span class="tech"> · ${esc(l.model)}</span>` : ''}</span><span class="muted">${l.text ? 'écrit…' : l.tools.length ? 'travaille…' : 'réfléchit…'}</span><span class="muted live-conso">${consoTexte(S.conso[S.thread?.id])}</span>${boutonTech()}</div>
-    ${l.thinking ? `<details class="think" ${ouv('rlive')}><summary>Raisonnement</summary><pre>${esc(l.thinking)}</pre></details>` : ''}
-    ${stepsHtml(l.tools, true)}<div class="m-body caret">${md(nettoyerReponse(l.text))}</div>${l.montres?.length ? '<div class="m-montres-slot"></div>' : ''}${filsHtml(S.thread?.id, null)}</div>`;
+    ${l.thinking ? `<details class="think" ${ouv('rl-' + cleLive(l))}><summary>Raisonnement</summary><pre>${esc(l.thinking)}</pre></details>` : ''}
+    ${stepsHtml(l.tools, true, null, 'gl-' + cleLive(l))}${filsHtml(S.thread?.id, null)}<div class="m-body caret">${md(nettoyerReponse(l.text))}</div>${l.montres?.length ? '<div class="m-montres-slot"></div>' : ''}</div>`;
 }
-const eur = x => x == null ? '—' : x.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', minimumFractionDigits: x < 1 ? 3 : 2, maximumFractionDigits: x < 1 ? 3 : 2 });
+const eur = x => x == null ? '—' : x.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', minimumFractionDigits: x < 1 ? 3 : 2, maximumFractionDigits: x < 1 ? 3 : 2 });
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' M' : n >= 1e3 ? Math.round(n / 1e3) + ' k' : String(n);
 
 // Vue Tâches, dans l'esprit de la liste des fils de l'app Claude : groupes repliables, une ligne par élément,
@@ -1352,10 +1385,11 @@ function renderTasks(v) {
       ${it.actions || ''}</div>`;
   const items = [
     ...tasks.filter(t => t.etat !== 'annule').map(t => {
-      const verdict = typeof t.verdict === 'string' ? JSON.parse(t.verdict || 'null') : t.verdict;
+      const verdict = lireVerdictTache(t.verdict);
+      const reserves = t.etat === 'fait' && verdict?.reserves;
       const groupe = ['bloque', 'alerte'].includes(t.etat) ? 'avis' : ['a_faire', 'en_cours', 'verification'].includes(t.etat) ? 'cours' : 'repos';
-      return { groupe, statut: groupe === 'avis' ? 'avis' : ['en_cours', 'verification'].includes(t.etat) ? 'run' : t.etat === 'fait' ? 'ok' : 'wait', titre: `#${t.id} ${t.titre}`, tid: t.thread_id,
-        resume: groupe === 'avis' ? `Reste : ${(verdict?.manque || []).join(' ; ') || 'à voir'}` : `${ETATS[t.etat] || t.etat}${t.essais ? ` · essai ${t.essais}/${t.max_essais}` : ''}`, quand: t.updated_at,
+      return { groupe, statut: groupe === 'avis' ? 'avis' : ['en_cours', 'verification'].includes(t.etat) ? 'run' : reserves ? 'reserves' : t.etat === 'fait' ? 'ok' : 'wait', titre: `#${t.id} ${t.titre}`, tid: t.thread_id,
+        resume: groupe === 'avis' ? bilanVerdictTache(verdict) || 'Voir la vérification' : reserves ? `Fini avec réserves · ${bilanVerdictTache(verdict)}` : `${ETATS[t.etat] || t.etat}${t.essais ? ` · essai ${t.essais}/${t.max_essais}` : ''}`, quand: t.updated_at,
         actions: groupe === 'avis' ? `<button class="btn sm" data-task-run="${t.id}">Relancer</button>` : '' };
     }),
     ...fils.map(t => ({ groupe: S.busy.has(t.id) ? 'cours' : 'repos', statut: S.busy.has(t.id) ? 'run' : 'idle', titre: t.title, tid: t.id, resume: S.busy.has(t.id) ? 'travaille…' : 'fil', quand: t.updated_at || t.created_at, nonlu: !!t.non_lus })),
@@ -1694,21 +1728,25 @@ async function chargerSante() {
   try { S.sante = (await api('/api/sante/fournisseurs')).fournisseurs || []; } catch { S.sante = S.sante || []; }
   rendreRond();
 }
-const SANTE_LIB = { disponible: 'disponible', lent: 'lent', quota: 'quota épuisé', limite: 'limite passagère', injoignable: 'ne répond pas', eteint: 'éteint (normal)' };
+const SANTE_LIB = { disponible: 'disponible', lent: 'lent', quota: 'quota épuisé', limite: 'limite passagère', injoignable: 'ne répond pas', eteint: 'éteint (normal)', absent: 'non installé' };
 // Modèles locaux (LM Studio, Ollama) éteints (30/11) : c'est normal (Qwen n'est lancé que quand l’utilisateur le veut) → gris,
 // « éteint (normal) » et le geste pour l'allumer, jamais en rouge. Un local « optionnel » (Ollama, pas utilisé) est masqué
 // tant qu'il ne répond pas. Une vraie erreur (HTTP 500…) reste en rouge.
 const provDe = id => (S.providers || []).find(p => p.id === id);
 const localEteint = p => !!p && !!p.local && !p.ok && !p.en_cours && !/HTTP \d/.test(String(p.detail || ''));
 const fournisseurVisible = p => !(p?.optionnel && !p.ok);
-const santeEtat = f => f.etat === 'injoignable' && f.local ? 'eteint' : f.etat;
+// Fournisseur non installé ou non connecté (07/12 : « Mistral / Le Chat : disponible » alors que Réglages dit non
+// installé) : la santé dit « disponible » faute d'échec observé ; c'est l'état du fournisseur (ok: false) qui fait foi.
+const nonInstalle = f => { const p = provDe(f.id); return !!p && !p.local && p.ok === false && f.etat === 'disponible'; };
+const santeEtat = f => nonInstalle(f) ? 'absent' : f.etat === 'injoignable' && f.local ? 'eteint' : f.etat;
 const santeVisibles = () => (S.sante || []).filter(f => !(provDe(f.id)?.optionnel && f.etat !== 'disponible' && f.etat !== 'lent'));
 function htmlFournisseurs(list) {
   return list.filter(fournisseurVisible).map(p => { const off = localEteint(p);
     return `<div class="reg-row${off ? ' four-eteint' : ''}" data-four="${esc(p.id)}"><span><span class="lbl"><span class="four-pt ${p.ok ? 'ok' : off ? 'eteint' : 'bad'}"></span>${esc(p.nom)}</span><div class="sub">${off ? `éteint (normal)${p.allumer ? ` · pour l’allumer : ${esc(p.allumer)}` : ''}` : esc(p.detail || '')}</div></span>${p.local ? '<span class="muted">local</span>' : ''}</div>`; }).join('');
 }
-const santeHeure = (iso, jour = true) => { const d = new Date(iso); return d.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', ...(jour && d.toDateString() !== new Date().toDateString() ? { weekday: 'short' } : {}), hour: '2-digit', minute: '2-digit' }); };
+const santeHeure = (iso, jour = true) => { const d = new Date(iso); return d.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', ...(jour && d.toDateString() !== new Date().toDateString() ? { weekday: 'short' } : {}), hour: '2-digit', minute: '2-digit' }); };
 function santeDetail(f) {
+  if (nonInstalle(f)) return String(provDe(f.id)?.detail || 'voir Réglages › Modèles');
   if (f.etat === 'quota') return f.jusqua ? 'hors service jusqu’à ' + santeHeure(f.jusqua) : 'remise à zéro inconnue';
   if (f.etat === 'injoignable' && f.local) return provDe(f.id)?.allumer || 'allume-le sur le PC quand tu en as besoin';
   if (f.etat === 'injoignable') return 'nouvelle tentative ' + (f.jusqua ? santeHeure(f.jusqua, false) : 'bientôt');
@@ -1762,15 +1800,20 @@ function rendreRond() {
   const c = S.ctx || {}, tok = S.thread && !S.special ? (S.conso[S.thread.id]?.contexte ?? c.tokens) : null;
   const pc = tok && c.seuil ? Math.round(100 * tok / c.seuil) : 0;
   b.querySelector('.qr-ctx').hidden = pc < 90;
-  b.title = `${four === 'local' ? 'Modèle local : pas de quota' : pire ? `Forfait ${nomF(pire.q.provider)}${four && pire.q.provider !== four ? ' (le plus entamé)' : ''} : ${pire.w.nom} à ${Math.round(pire.p)} %` : four ? `Forfait ${nomF(four)} : pas encore de mesure` : 'Forfaits : pas encore de mesure'}${pc >= 90 ? `\nContexte de ce fil à ${pc} % : résumé automatique bientôt` : ''}${hs.length ? '\n' + hs.map(f => f.libelle).join('\n') : ''}\nClic : limites, fils qui consomment le plus, contexte de ce fil`;
+  b.title = `Contexte du fil et quotas\n${four === 'local' ? 'Modèle local : pas de quota' : pire ? `Forfait ${nomF(pire.q.provider)}${four && pire.q.provider !== four ? ' (le plus entamé)' : ''} : ${pire.w.nom} à ${Math.round(pire.p)} %` : four ? `Forfait ${nomF(four)} : pas encore de mesure` : 'Forfaits : pas encore de mesure'}${pc >= 90 ? `\nContexte de ce fil à ${pc} % : résumé automatique bientôt` : ''}${hs.length ? '\n' + hs.map(f => f.libelle).join('\n') : ''}\nClic : limites, fils qui consomment le plus, contexte de ce fil`;
 }
 
 // Fenêtre du rond de quota (comme « Plan usage limits » de Claude) : les limites de chaque forfait avec leur remise à zéro,
 // le contexte et la consommation du fil ouvert, puis les fils qui consomment le plus. Ouverte sous le rond.
 async function usagePopover(anchor) {
-  const [u] = await Promise.all([api('/api/usage').catch(() => ({})), S.thread && !S.special ? rafraichirCtx() : null]);
+  const [u, q] = await Promise.all([
+    api('/api/usage').catch(() => ({})),
+    api('/api/quotas').catch(() => null),
+    S.thread && !S.special ? rafraichirCtx() : null,
+  ]);
+  if (q) { S.quotas = q.quotas || []; rendreRond(); }
   const rows = (S.quotas || []).filter(q => q.provider && q.plan !== 'local' && (q.fenetres || []).length);
-  const quand = iso => { if (!iso) return ''; const d = new Date(iso), h = (d - Date.now()) / 3600e3; return h < 0 ? '' : h < 24 ? `remise à zéro dans ${Math.max(1, Math.round(h))} h` : `remise à zéro ${d.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`; };
+  const quand = iso => { if (!iso) return ''; const d = new Date(iso), h = (d - Date.now()) / 3600e3; return h < 0 ? '' : h < 24 ? `remise à zéro dans ${Math.max(1, Math.round(h))} h` : `remise à zéro ${d.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`; };
   const fils = (u.par_fil || []).slice(0, 5), total = (u.par_fil || []).reduce((a, f) => a + (f.tokens || 0), 0) || 1;
   const kt = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' M' : n >= 1e3 ? Math.round(n / 1e3) + ' k' : String(n);
   const barre = p => `<div class="q-bar"><span class="${p >= 90 ? 'bad' : p >= 70 ? 'warn' : ''}" style="width:${Math.min(100, p)}%"></span></div>`;
@@ -1785,6 +1828,7 @@ async function usagePopover(anchor) {
   }
   const html = `<div class="usage-pop">
     <div class="up-top"><b>Limites des forfaits</b><button class="pop-item up-tout" data-v="usage">Voir tout →</button></div>
+    <div class="up-s muted up-legende">Le rond : l’arc montre la limite la plus entamée du forfait du modèle choisi (bleu jusqu’à 70 %, orange ensuite, rouge dès 90 %). Le point jaune au centre : le contexte de ce fil approche du résumé automatique (90 % ou plus).</div>
     ${rows.map(q => `<div class="up-prov"><div class="up-h"><b>${esc(String(provName(q.provider)).replace(/\s*\(.*\)$/, ''))}</b><span class="muted">${esc(q.plan || '')}</span></div>
       ${(q.fenetres || []).map(w => { const p = Math.round(w.usedPct ?? 0); return `<div class="up-win"><div class="up-l"><span>${esc(w.nom)}</span><span class="muted up-raz">${esc(quand(w.resetsAt))}${w.confiance === 'estime' ? ' · estimé' : ''}</span><b>${w.usedPct == null ? '—' : p + ' %'}</b></div>${barre(p)}</div>`; }).join('') || `<div class="up-s muted">pas encore de mesure</div>`}</div>`).join('') || '<div class="up-s muted">Aucun forfait mesuré pour l’instant.</div>'}
     ${santeHtml()}
@@ -1831,7 +1875,7 @@ function renderComposer() {
   const niv = S.regles.niveaux?.[effLevel()];
   // Niveau d'accès lisible (défaut #3) : « Niveau : Lecture » et d'où il vient ; pour Jacquard, le mode et le niveau réel.
   if (estPatron()) { const m = modeFil(); $('#pick-level span').textContent = `${MODES[m][0].replace(/ \(par défaut\)$/, '')} · ${m === 'plan' ? 'Lecture' : 'Exécution'}`; $('#pick-level').classList.toggle('warn', false); $('#pick-level').title = `Niveau d’accès : ${m === 'plan' ? 'Lecture (mode Lecture seule)' : 'Exécution, ce qui sort des règles t’est demandé'}.\n${MODES[m][1]}`; }
-  else { const L = libelleNiveau({ thread: S.thread, project: S.proj?.project, nomNiveau: niv?.nom }); $('#pick-level span').textContent = L.texte; $('#pick-level').classList.toggle('warn', effLevel() === 'execution'); $('#pick-level').title = L.titre; $('#pick-level').dataset.niveau = L.niveau; }
+  else { const L = libelleNiveau({ thread: S.thread, project: S.proj?.project, nomNiveau: niv?.nom }); const mf = modeFil(); $('#pick-level span').textContent = (mf === 'demander' || mf === 'turbo' ? MODES[mf][0] + ' · ' : '') + L.texte; $('#pick-level').classList.toggle('warn', effLevel() === 'execution'); $('#pick-level').title = L.titre; $('#pick-level').dataset.niveau = L.niveau; }
   const inc = !!S.thread?.incognito;
   $('#incognito').innerHTML = `${ic(inc ? 'eyeoff' : 'eye')}<span>${inc ? 'Incognito' : 'Contexte perso'}</span>`;
   $('#incognito').classList.toggle('on', inc);
@@ -2002,7 +2046,7 @@ function pickModel(plus = false, onglet = null) {
     if (v === '__plus') return setTimeout(() => pickModel(true, actif), 0);
     if (S.thread && S.messages.some(x => x.role === 'assistant') && v !== S.sel) toast('Le nouveau modèle relira le contexte du fil (l’historique ancien est résumé pour limiter le coût).');
     if (occupe) toast('Jacquard finit sa réponse avec l’ancien modèle ; le nouveau servira au prochain tour.');
-    const avant = S.sel; S.sel = v; LS.set('sel', v); if (S.thread) { const m = LS.get('selByThread', {}); m[S.thread.id] = v; LS.set('selByThread', m); memoriserChoix(avant); } renderComposer(); $('#input').focus();
+    const avant = S.sel; S.sel = v; S.choixLe = Date.now(); LS.set('sel', v); if (S.thread) { const m = LS.get('selByThread', {}); m[S.thread.id] = v; LS.set('selByThread', m); memoriserChoix(avant); } renderComposer(); $('#input').focus();
   });
   const pop = $('#popover');
   $$('[data-ong]', pop).forEach(b => b.onclick = e => { e.stopPropagation(); setTimeout(() => pickModel(false, b.dataset.ong), 0); });
@@ -2016,10 +2060,15 @@ function pickModel(plus = false, onglet = null) {
 // Auto : le garde classe chaque action (server/garde.mjs) — libre (local et réversible, copie gardée), accord (vers
 // l'extérieur, protections, suppression définitive, Administratif : carte dans « En attente de toi »), interdit.
 // Les anciens modes (Demander, Classique, Auto-édition, Turbo) s'affichent et se comportent en Auto.
+// 07/12 (L’utilisateur : « en bas, on doit pouvoir choisir ») : Demander et Turbo reviennent, Auto s'appelle Classique.
+// Ils décident des cartes des commandes sur le PC (server/pc-sans-carte.mjs) ; « auto » reste la clé de Classique.
 const MODES = {
-  auto: ['Auto (par défaut)', 'Travaille seul tant que c’est local et réversible (une copie est gardée avant chaque modification ou suppression). Te demande seulement ce qui sort de la machine (mail, publication, push, réseau), ce qui touche aux protections et ce qui serait définitif. Interdits partout : secrets, argent, zones protégées.', 'seul tant que c’est réversible'],
+  demander: ['Demander', 'Te demande avant chaque commande sur ton PC, et avant qu’un modèle local écrase un fichier. Les règles « Toujours pour ce projet » restent valables. Le reste suit Classique.', 'te demande avant chaque commande'],
+  auto: ['Classique (par défaut)', 'Travaille seul tant que c’est local et réversible (une copie est gardée avant chaque modification ou suppression). Te demande seulement ce qui sort de la machine (mail, publication, push, réseau), ce qui touche aux protections et ce qui serait définitif. Interdits partout : secrets, argent, zones protégées.', 'seul tant que c’est réversible'],
+  turbo: ['Turbo', 'Fait tout seul, même hors niveau Exécution, y compris les commandes sur ton PC. Une carte seulement pour supprimer, envoyer, publier ou pousser. Interdits partout : secrets, argent, zones protégées.', 'tout seul sauf supprimer, envoyer, publier'],
   plan: ['Lecture seule', 'Lit, cherche et te propose un plan. Ne modifie rien et ne lance rien.', 'lit et propose, ne modifie rien'],
 };
+const MODES_FIL = ['demander', 'auto', 'turbo']; // fils hors Jacquard : le niveau (Lecture, Édition, Exécution) garde son menu
 const modeFil = () => MODES[S.thread?.permissions] ? S.thread.permissions : 'auto';
 async function changerMode() {
   if (!S.thread) await ensureThread();
@@ -2039,10 +2088,12 @@ function pickLevel() {
       toast(`Mode : ${MODES[v][0]}`); renderComposer();
     } });
   }
-  const cur = effLevel();
+  const cur = effLevel(), curM = modeFil();
+  const modes = MODES_FIL.map(k => `<button class="pop-item" data-v="mode:${k}" title="${esc(MODES[k][1])}">${ic('shield')}<span>${esc(MODES[k][0])}<div class="sub">${esc(MODES[k][2])}</div></span>${curM === k ? '<span class="chk">✓</span>' : ''}</button>`);
   const opts = Object.entries(S.regles.niveaux || {}).map(([k, n]) => `<button class="pop-item" data-v="${k}">${ic('shield')}<span>${esc(n.nom)}<div class="sub">${esc(n.description)}</div></span>${cur === k ? '<span class="chk">✓</span>' : ''}</button>`);
-  popover($('#pick-level'), `<div class="pop-label">Niveau de sécurité de ce fil</div>${opts.join('')}`, async v => {
+  popover($('#pick-level'), `<div class="pop-label">Mode de Jacquard dans ce fil</div>${modes.join('')}<div class="pop-label">Niveau de sécurité de ce fil</div>${opts.join('')}`, async v => {
     if (!S.thread) await ensureThread();
+    if (v.startsWith('mode:')) { const m = v.slice(5); S.thread = await api(`/api/threads/${S.thread.id}`, { method: 'PATCH', body: { permissions: m } }); toast(`Mode : ${MODES[m][0]}`); return renderComposer(); }
     S.thread = await api(`/api/threads/${S.thread.id}`, { method: 'PATCH', body: { niveau: v } });
     toast(`Niveau : ${S.regles.niveaux[v].nom}`); renderComposer();
   });
@@ -2131,7 +2182,54 @@ async function televerserPJ() {
 }
 const zoneSaisie = () => $('#composer');
 document.addEventListener('submit', e => { const f = e.target.closest?.('[data-avis-f]'); if (!f) return; e.preventDefault(); const v = f.querySelector('input').value.trim(); donnerAvis(Number(f.dataset.avisF), Number(f.dataset.etoiles), v, true); }, true);
-document.addEventListener('submit', async e => { const f = e.target.closest?.('[data-choixf]'); if (!f) return; e.preventDefault(); const v = f.querySelector('input').value.trim(); if (!v) return; try { await api(`/api/messages/${f.dataset.choixf}/choix`, { method: 'POST', body: { precision: v } }); if (S.thread) { await loadThread(S.thread.id); redrawConv(); } } catch (err) { toast(err.message, 'bad'); } }, true);
+function formaterDejaRepondu(c = {}) {
+  const lib = String(c.option_choisie || c.reponse || '').replace(/^Mon choix\s*:\s*\d+\.\s*/i, '').replace(/^répondu\s*:\s*/i, '').trim();
+  const h = c.repondu_le ? (() => { const d = new Date(c.repondu_le); return Number.isFinite(d.getTime()) ? d.toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).replace(':', 'h') : ''; })() : '';
+  if (lib && h) return `Tu as déjà répondu : ${lib}, ${h}`;
+  if (lib) return `Tu as déjà répondu : ${lib}`;
+  if (h) return `Tu as déjà répondu à ${h}`;
+  return 'Tu as déjà répondu à cette question';
+}
+function griserCarteRepondue(el, message, optionChoisie = '') {
+  const carte = el?.closest?.('.choix, .dq, .aq');
+  if (!carte) return;
+  carte.classList.add('repondue');
+  if (message) carte.dataset.dejaRep = message;
+  carte.querySelectorAll('button, input, textarea').forEach(x => { x.disabled = true; });
+  if (optionChoisie) {
+    for (const b of carte.querySelectorAll('.choix-b')) {
+      if (b.querySelector('.choix-l1 b')?.textContent?.trim() === optionChoisie.trim()) b.classList.add('choisi');
+    }
+  }
+  carte.querySelector('.choix-f')?.remove();
+  carte.querySelector('.choix-suite')?.remove();
+  if (message) {
+    let rep = carte.querySelector('.choix-rep');
+    if (!rep) { rep = document.createElement('div'); rep.className = 'choix-rep'; carte.appendChild(rep); }
+    rep.textContent = `✓ ${message}`;
+  }
+}
+document.addEventListener('submit', async e => {
+  const f = e.target.closest?.('[data-choixf]'); if (!f) return; e.preventDefault();
+  const v = f.querySelector('input').value.trim(); if (!v) return;
+  const carte = f.closest('.choix');
+  carte?.querySelectorAll('button, input').forEach(x => { x.disabled = true; });
+  try {
+    await api(`/api/messages/${f.dataset.choixf}/choix`, { method: 'POST', body: { precision: v } });
+    toast('Réponse envoyée à Jacquard');
+    if (S.thread) { await loadThread(S.thread.id); redrawConv(); }
+    loadDemandes();
+  } catch (err) {
+    if (err.status === 409 || err.data?.deja_repondu) {
+      toast(err.message, 'warn');
+      griserCarteRepondue(f, err.message, err.data?.option_choisie || '');
+      loadDemandes();
+    } else {
+      carte?.querySelectorAll('button, input').forEach(x => { x.disabled = false; });
+      toast(err.message, 'bad');
+    }
+  }
+}, true);
 // Bouton trombone (indispensable sur téléphone : ni glisser-déposer ni collage de fichier) : photo, galerie ou fichier.
 for (const id of ['#pj-input', '#pj-photo', '#pj-camera']) $(id).onchange = e => { ajouterPJ([...e.target.files]); e.target.value = ''; };
 $('#joindre').onclick = () => {
@@ -2217,7 +2315,7 @@ async function send(text, reprise = null, { apres = false } = {}) {
     // Une réponse est en cours : le message part tout de suite (Jacquard le lit en cours de route, ou il attend la fin de
     // la réponse) mais il reste affiché EN FILE, sous la réponse en cours, jamais au-dessus.
     if (S.busy.has(t.id)) {
-      if (modeTour) { $('#input').value = text; grow(); toast('Une réponse est en cours : attends sa fin pour une question ou un plan (ou repasse en Message pour orienter)', 'warn'); return; }
+      if (modeTour) { { const i = $('#input'); i.value = i.value.trim() ? text + '\n' + i.value : text; } grow(); toast('Une réponse est en cours : attends sa fin pour une question ou un plan (ou repasse en Message pour orienter)', 'warn'); return; }
       if (reprise && S.messages.includes(reprise)) { envoi = reprise; Object.assign(envoi, { content: text, _etat: 'envoi', _t: Date.now(), _file: true, thread_id: t.id }); }
       else { envoi = { id: 'envoi-' + Date.now(), role: 'user', author: 'proprio', content: text, _etat: 'envoi', _t: Date.now(), _file: true, thread_id: t.id }; S.messages.push(envoi); }
       renderConv($('#view'));
@@ -2232,7 +2330,7 @@ async function send(text, reprise = null, { apres = false } = {}) {
       } else setTimeout(async () => { if (S.thread?.id === t.id && S.messages.includes(envoi)) { try { await loadThread(t.id); if (S.tab === 'conv' && !S.special) renderConv($('#view')); } catch {} } }, 2500);
       return;
     }
-    S.live[t.id] = { provider: S.sel === 'auto' || S.sel === 'local:auto' ? '…' : S.sel.split(':')[0], model: '', text: '', thinking: '', tools: [] };
+    S.live[t.id] = { provider: S.sel === 'auto' || S.sel === 'local:auto' ? '…' : S.sel.split(':')[0], model: '', text: '', thinking: '', tools: [], debut: Date.now() };
     S.busy.add(t.id);
     if (reprise && S.messages.includes(reprise)) { envoi = reprise; Object.assign(envoi, { content: text, _etat: 'envoi', _t: Date.now(), _file: false, thread_id: t.id }); }
     else { envoi = { id: 'envoi-' + Date.now(), role: 'user', author: 'proprio', content: text, _etat: 'envoi', _t: Date.now(), thread_id: t.id }; S.messages.push(envoi); }
@@ -2245,7 +2343,7 @@ async function send(text, reprise = null, { apres = false } = {}) {
     // Échec d'un message écrit pendant une réponse : la réponse en cours, elle, continue.
     if (S.thread && !envoi?._file) { delete S.live[S.thread.id]; S.busy.delete(S.thread.id); }
     // Budget du fil atteint : rien n'est parti ; le texte revient dans la saisie et le bandeau propose de continuer.
-    if (e.status === 402) { $('#input').value = text; grow(); S.budget = e.data?.budget || S.budget; if (S.thread) S.thread.etat = 'budget_atteint'; toast(e.message, 'warn'); renderAll(); rendreChipsCtx(); return; }
+    if (e.status === 402) { { const i = $('#input'); i.value = i.value.trim() ? text + '\n' + i.value : text; } grow(); S.budget = e.data?.budget || S.budget; if (S.thread) S.thread.etat = 'budget_atteint'; toast(e.message, 'warn'); renderAll(); rendreChipsCtx(); return; }
     toast(e.message, 'bad'); renderAll();
   }
 }
@@ -2330,6 +2428,7 @@ async function renommerProjet(pid) {
   await refreshProjects().catch(() => {}); await refreshProject().catch(() => {}); renderTop();
 }
 function installerBarreInterface() {
+  try { installerBarreAppli(); } catch (e) { console.warn('barre appli', e); }
   installerBarreModifiable({ S, api, toast, ic, ajouterModule: () => ajouterModuleJacquard().catch(e => toast(e.message, 'bad')), ROOT_PID, rendre: g => { if (g === 'onglets' || g === 'tout') renderTop(); if (g !== 'onglets') renderSide(); }, deplacerFil, deplacerProjet, fermerMenu, ouvrirMenu });
   installerZip({ apercuFichier, esc, fmtTaille, ago, icons, ic });
   installerActionsFichier({ api, toast });
@@ -2352,7 +2451,7 @@ function connect() {
   sseOuvrir();
 }
 // Lot 4 (web/tours.js) : restauration, diff commentable, plan commentable, questions à côté, sous-fils.
-installerTours({ api, esc, md, ic, toast, confirmer, provName, ago, etatHtml: n => etatHtml(n), S: () => S, estPatron: () => estPatron(), go: o => go(o),
+installerTours({ ouv: k => ouv(k), api, esc, md, ic, toast, confirmer, provName, ago, etatHtml: n => etatHtml(n), S: () => S, estPatron: () => estPatron(), go: o => go(o),
   brouillon: (tid, texte) => { const b = LS.get('brouillons', {}); b[tid] = texte; LS.set('brouillons', b); },
   envoyer: async (texte, mode = 'msg') => { S.mode = mode; renderComposer(); await send(texte); },
   mettreSaisie: (texte, ajouter = false) => { const i = $('#input'); i.value = ajouter && i.value.trim() ? `${i.value.replace(/\s+$/, '')}\n\n${texte}` : texte; grow(); i.focus(); try { i.setSelectionRange(i.value.length, i.value.length); } catch {} },
@@ -2379,6 +2478,8 @@ function surEvenement(ev) {
     // Onglet « En cours » : relu après tout ce qui démarre ou s'arrête.
     if (['busy', 'task', 'orchestration', 'pc_commande', 'en_cours', 'workflow'].includes(ev.type)) surEvEnCours();
     surEvRecents(ev); // « Récents » : relecture groupée (web/recents.js)
+    if (ev.type === 'absence') appliquerAbsenceEvent(ev); // mode absent (web/absence.js)
+    if (ev.type === 'boite-notif') chargerNotifs(); // notifications de messages (web/notifs-messages.js)
     switch (ev.type) {
       case 'busy':
         if (ev.busy) S.busy.add(ev.thread_id); else { S.busy.delete(ev.thread_id); delete S.live[ev.thread_id]; }
@@ -2386,7 +2487,7 @@ function surEvenement(ev) {
         renderSide();
         if (!ev.busy) { refreshProjects(); if (here) { loadThreadUsage(); setTimeout(suggChercher, 800); majModifs(1200); } }
         break;
-      case 'stream_start': S.live[ev.thread_id] = { provider: ev.provider, model: ev.model, text: '', thinking: '', tools: [] }; if (here) { if (S.messages.some(m => m._depart && m.thread_id === ev.thread_id)) resynchroniserFil(ev.thread_id).then(() => { S.messages = S.messages.filter(m => !(m._depart && m.thread_id === ev.thread_id && Date.now() - m._t > 1500)); redrawConv(); }); redrawFlux(); } break;
+      case 'stream_start': S.live[ev.thread_id] = { provider: ev.provider, model: ev.model, text: '', thinking: '', tools: [], debut: Date.now() }; if (here) { if (S.messages.some(m => m._depart && m.thread_id === ev.thread_id)) resynchroniserFil(ev.thread_id).then(() => { S.messages = S.messages.filter(m => !(m._depart && m.thread_id === ev.thread_id && Date.now() - m._t > 1500)); redrawConv(); }); redrawFlux(); } break;
       case 'delta': (S.live[ev.thread_id] ||= { text: '', thinking: '', tools: [] }).text += ev.text; if (here) redrawFlux(); break;
       case 'thinking': (S.live[ev.thread_id] ||= { text: '', thinking: '', tools: [] }).thinking += ev.text; if (here) redrawFlux(); break;
       case 'plan': survolPlanMaj(ev); if (here) { S.plan = ev.plan ? { ...ev.plan, thread_id: ev.thread_id } : null; redrawConv(); } break;
@@ -2408,16 +2509,20 @@ function surEvenement(ev) {
       case 'message_retire':
         if (here) { S.messages = S.messages.filter(m => m.id !== ev.id); redrawConv(); }
         break;
-      case 'thread': if (ev.thread.project_id === S.pid) refreshProject(); if (here) { const avant = S.thread?.choix_modele; S.thread = ev.thread; renderTop(); if (/:auto$/.test(S.sel)) renderComposer(); if (ev.thread.choix_modele && ev.thread.choix_modele !== avant && ev.thread.choix_modele !== S.sel) { S.sel = ev.thread.choix_modele; S.effort = ev.thread.choix_effort || null; renderComposer(); toast(`Ce fil passe sur ${S.sel === 'auto' ? 'Auto' : nomModele(S.sel.split(':')[0], S.sel.split(':').slice(1).join(':')) + ' (' + provName(S.sel.split(':')[0]) + ')'}`); } } break;
+      case 'thread-efface': if (ev.project_id === S.pid) refreshProject(); refreshProjects(); break;
+      case 'thread': if (ev.thread.project_id === S.pid) refreshProject(); if (here) { const avant = S.thread?.choix_modele; S.thread = ev.thread; renderTop(); if (/:auto$/.test(S.sel)) renderComposer(); if (ev.thread.choix_modele && ev.thread.choix_modele !== avant && ev.thread.choix_modele !== S.sel && !choixLocalRecent(S.choixLe, Date.now())) { S.sel = ev.thread.choix_modele; S.effort = ev.thread.choix_effort || null; renderComposer(); toast(`Ce fil passe sur ${S.sel === 'auto' ? 'Auto' : nomModele(S.sel.split(':')[0], S.sel.split(':').slice(1).join(':')) + ' (' + provName(S.sel.split(':')[0]) + ')'}`); } } break;
       case 'image': if (ev.image?.statut === 'pret' && ev.image.thread_id && ev.image.thread_id !== S.thread?.id && S.special !== 'images') toast('Image prête : voir la bibliothèque (Images)'); window.dispatchEvent(new CustomEvent('jacquard-image', { detail: ev.image })); break;
       case 'project': refreshProjects(); if (ev.project.id === S.pid) refreshProject(); break;
       case 'task':
         if (ev.task.project_id === S.pid) refreshProject();
         loadTasksAll(); if (['bloque', 'alerte'].includes(ev.task.etat)) loadDemandes();
         if (S.waitTaskThread && ev.task.thread_id && ev.task.project_id === S.pid) { S.waitTaskThread = false; go({ pid: S.pid, tid: ev.task.thread_id }); }
-        if (ev.task.etat === 'fait') toast(`Tâche #${ev.task.id} terminée et vérifiée`);
+        if (ev.task.etat === 'fait') {
+          if (lireVerdictTache(ev.task.verdict)?.reserves) toast(`Tâche #${ev.task.id} finie avec réserves`, 'warn');
+          else toast(`Tâche #${ev.task.id} terminée et vérifiée`);
+        }
         if (ev.task.etat === 'bloque') toast(`Tâche #${ev.task.id} bloquée : ton avis est nécessaire`, 'warn');
-        if (ev.task.etat === 'alerte') toast(`Tâche #${ev.task.id} arrêtée : une règle a été enfreinte`, 'bad');
+        if (ev.task.etat === 'alerte') toast(`Tâche #${ev.task.id} arrêtée : ${bilanVerdictTache(ev.task.verdict) || 'voir la vérification'}`, 'bad');
         break;
       case 'activity':
         if (ev.project_id === S.pid) { S.activity.unshift(ev); S.activity.length = Math.min(S.activity.length, 300); if (S.rightTab === 'activite') renderRight(); if (S.tab === 'journal') renderView(); }
@@ -2438,7 +2543,8 @@ function surEvenement(ev) {
         break;
       case 'pc_commande': surEvCommande(ev); break;
       case 'executeurs': loadDemandes(); break; // PC associé / en ligne / hors ligne, bac : les boutons « Exécuter » suivent
-      case 'envoi': loadEnvois(); if (ev.envoi?.statut === 'en_attente' && !ev.envoi.modifie) { toast('Un agent te propose un message : il attend ton accord', 'warn'); S.rightTab = 'attente'; if (!TIROIR_DROIT()) document.body.classList.remove('no-right'); document.body.classList.add('right-force'); } break;
+      // Réponse écrite depuis la page Messagerie : sa bulle « brouillon » est déjà dans la conversation, ni toast ni panneau « Fils » rouvert.
+      case 'envoi': loadEnvois(); if (ev.envoi?.statut === 'en_attente' && !ev.envoi.modifie && !(S.special === 'messagerie' && /"conv"/.test(String(ev.envoi.reponse_a || '')))) { toast('Un agent te propose un message : il attend ton accord', 'warn'); S.rightTab = 'attente'; if (!TIROIR_DROIT()) document.body.classList.remove('no-right'); document.body.classList.add('right-force'); } break;
       case 'queue': {
         // File vidée parce que la réponse est finie : le serveur envoie maintenant ces messages ensemble (un seul message).
         // Ils restent affichés à la même place, en « envoi… », jusqu'à l'arrivée du vrai message (pas de trou entre deux).
@@ -2717,6 +2823,7 @@ function palette() {
     { t: 'Personnes (annuaire : mails, numéros, historique des échanges)', s: '', run: () => (location.hash = '#/personnes') },
     { t: 'Candidatures (suivi : entreprise, poste, état, relances)', s: '', run: () => (location.hash = '#/candidatures') },
     { t: 'Objectifs (objectifs longs, jalons, bilans)', s: '', run: () => (location.hash = '#/objectifs') },
+    { t: 'Skills et rôles (méthodes, rôles, notes, à relire)', s: '', run: () => (location.hash = '#/skills') },
     { t: 'Réglages', s: '', run: () => openReglages() },
     { t: 'Agents en cours (qui travaille pour toi, sur quel modèle, depuis quand)', s: 'Alt+M', run: () => (location.hash = '#/agents') },
     { t: 'Basculer incognito', s: 'Ctrl+I', run: toggleIncognito },
@@ -2775,6 +2882,8 @@ async function ajouterModuleJacquard() {
   }, 400);
 }
 async function newThread() {
+  // Appli de bureau (07/12, l’utilisateur) : un nouveau fil s'ouvre dans un NOUVEL onglet (bouton, menu, Ctrl+N), comme Chrome.
+  window.jacquardOnglets?.ouvrir('', 'Nouveau fil', { devant: true });
   const t = await api('/api/threads', { method: 'POST', body: { project_id: S.pid } });
   go({ pid: S.pid, tid: t.id });
 }
@@ -2850,7 +2959,7 @@ function dessinerJours(el, parJour) {
     const montrerBulle = ev => {
       const r = s.getBoundingClientRect(), i = Math.floor((ev.clientX - r.left - G) / cren);
       if (i < 0 || i >= N) { bulle.hidden = true; return; }
-      const x = jours[i], date = new Date(x.d + 'T12:00:00Z').toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'long', day: 'numeric', month: 'long' });
+      const x = jours[i], date = new Date(x.d + 'T12:00:00Z').toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'long', day: 'numeric', month: 'long' });
       const part = x.j?.cost_usd ? partSem(x.j.cost_usd) : null;
       bulle.innerHTML = `<b>${esc(date)}${x.d === auj ? ' (aujourd’hui)' : ''}</b>${x.tot
         ? `<div><i class="g-neufs"></i>${fmtTok(x.neufs)} tokens neufs</div><div><i class="g-cache"></i>${fmtTok(x.cache)} relus du cache</div>${x.j?.sortie != null ? `<div class="muted">dont ${fmtTok(x.j.sortie)} en sortie</div>` : ''}${part != null ? `<div class="muted">≈ ${pct(part)} de la semaine (estimé)</div>` : ''}`
@@ -2876,8 +2985,8 @@ async function renderUsage(v) {
   if (u.erreur) { v.innerHTML = `<div class="pane"><p class="err">${esc(u.erreur)}</p></div>`; return; }
   try { S.quotas = (await api('/api/quotas')).quotas || []; } catch {}
   const T = u.taux_usd_eur || 0.86;
-  const eur = x => x == null ? '' : x.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', maximumFractionDigits: x < 10 ? 2 : 0 });
-  const quand = iso => { if (!iso) return ''; const d = new Date(iso), h = (d - Date.now()) / 3600e3; return h < 0 ? 'réinitialisée' : h < 24 ? `repart dans ${Math.max(1, Math.round(h))} h` : `repart ${d.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`; };
+  const eur = x => x == null ? '' : x.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', maximumFractionDigits: x < 10 ? 2 : 0 });
+  const quand = iso => { if (!iso) return ''; const d = new Date(iso), h = (d - Date.now()) / 3600e3; return h < 0 ? 'réinitialisée' : h < 24 ? `repart dans ${Math.max(1, Math.round(h))} h` : `repart ${d.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`; };
   const barre = p => `<div class="q-bar big"><span class="${p > 85 ? 'bad' : p > 60 ? 'warn' : ''}" style="width:${Math.min(100, Math.max(0, p))}%"></span></div>`;
   // 1. Les abonnements, comme la page d'usage de Claude : chaque jauge, son pourcentage, sa réinitialisation.
   const abos = (S.quotas || []).filter(q => q.provider && q.plan !== 'local' && (q.fenetres || []).length);
@@ -3123,7 +3232,7 @@ async function renderVersions() {
   const [v, mj] = await Promise.all([api('/api/versions'), api('/api/mises-a-jour').catch(() => null)]);
   const s = v.suivante, es = mj?.en_service;
   // Version en service (29/11) : le commit réellement en service et sa date (le numéro de package.json ne bouge jamais).
-  const enService = es?.court ? `<code>${esc(es.court)}</code> du ${esc(new Date(es.date).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}` : esc(v.version);
+  const enService = es?.court ? `<code>${esc(es.court)}</code> du ${esc(new Date(es.date).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}` : esc(v.version);
   const r = resumeVersion(s);
   el.className = '';
   el.innerHTML = `<div class="card"><div class="card-h"><span class="lbl">Version en service : ${enService}</span><span class="muted">branche ${esc(v.branche_principale)}</span></div>${es?.sujet ? `<div class="card-s">${esc(es.sujet)}</div>` : ''}
@@ -3177,7 +3286,7 @@ async function dialogueAppliquer(v, s, r) {
 const ETAPE_IC = { ok: '✓', 'en cours': '…', 'échec': '✗', 'en attente': '⏸' };
 const DECISION = { redemarrage: 'un redémarrage', chaud: 'sans redémarrage', aucun: 'sans effet sur le service' };
 const STATUT_H = { en_service: 'en service', redemarrage: 'redémarrage en cours', annule: 'annulée', inconnu: 'état inconnu', en_cours: 'en cours' };
-const quand = d => d ? new Date(d).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' }) : '';
+const quand = d => d ? new Date(d).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' }) : '';
 // Clic de mise à jour : son erreur reste affichée dans le bandeau (et le bouton grisé reste grisé si une autre tourne).
 const avecErreurMaj = fn => async () => { try { S.majErreur = null; return await fn(); } catch (x) { S.majErreur = x.message || String(x); S.majErreurVu = false; clearTimeout(S.majErreurT); S.majErreurT = setTimeout(() => { S.majErreur = null; if ($('#maj')) renderMisesAJour(); }, 60000); setTimeout(() => { if ($('#maj')) renderMisesAJour(); }, 0); throw x; } };
 async function renderMisesAJour() {
@@ -3232,13 +3341,13 @@ async function renderMisesAJour() {
   const AU_R = { ok: '✓ redémarré', echec: '✗ échec, version d’avant remise', abandon: 'abandonné', annulee: 'annonce retirée' };
   const autoHtml = `<div class="card maj-auto"><div class="card-h"><span class="lbl">Redémarrages automatiques</span><span class="muted">${au.actif ? 'actifs' : 'coupés'}${au.dernier_passage ? ` · vérifié ${quand(au.dernier_passage)}` : ''}</span></div>
       <div class="card-s">${esc(au.message || '')}</div>
-      ${au.annonce && au.annonce.etat === 'annonce' ? `<div class="card-s" style="color:var(--o-attn)">Redémarrage prévu à ${esc(new Date(au.annonce.a).toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }))} : ${esc(au.annonce.resume || '')}</div>` : ''}
+      ${au.annonce && au.annonce.etat === 'annonce' ? `<div class="card-s" style="color:var(--o-attn)">Redémarrage prévu à ${esc(new Date(au.annonce.a).toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }))} : ${esc(au.annonce.resume || '')}</div>` : ''}
       ${(au.historique || []).filter(h => h.type === 'redemarrage').slice(0, 1).map(h => `<div class="card-s">Dernier : ${quand(h.le)} · ${esc(AU_R[h.resultat] || h.resultat)} · <code>${esc(String(h.de || '').slice(0, 8))}</code> → <code>${esc(String(h.vers || '').slice(0, 8))}</code>${h.duree_s ? ` en ${h.duree_s} s` : ''}${h.resume ? ` — ${esc(h.resume)}` : ''}</div>`).join('')}
       <div class="card-s muted">Hors noyau seulement, par lots, à un moment calme, annoncé 2 min avant. Le noyau garde ta phrase.</div></div>`;
   // Un seul bandeau d'état, lisible (demande de l’utilisateur, 27/11) ; tout le détail technique va dans « Avancé ».
   // Un ancien échec antérieur au dernier déploiement réussi (ou à une intégration prête) ne reste pas affiché en rouge (R2).
   const ETAPE_FR = { 'vérification': 'vérification de la nouvelle version', classement: 'tri de ce qui touche le noyau', tests: 'tests', 'essai de démarrage': 'essai de démarrage à part', 'déploiement': 'mise en service', noyau: 'partie noyau (ta phrase)' };
-  const hm = d => d ? new Date(d).toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : '';
+  const hm = d => d ? new Date(d).toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' }) : '';
   const nd = noyau.find(d => d.statut === 'attend_phrase');
   const dernierDepl = histo.find(h => h.statut === 'en_service')?.le || m.en_service?.date || '';
   const tacheEchecActuel = t?.statut === 'echoue' && !m.pret && (!dernierDepl || (t.fin || t.debut || '') >= dernierDepl);
@@ -3355,7 +3464,7 @@ function surVersion(ev) {
     let b = $('#bandeau-auto');
     if (a.etat === 'annonce') {
       if (!b) { b = document.createElement('div'); b.id = 'bandeau-auto'; b.className = 'bandeau-auto'; document.body.append(b); }
-      b.textContent = `Jacquard redémarre vers ${new Date(a.a).toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' })} pour : ${a.resume || 'mise à jour'}${a.force ? ' (une conversation tourne encore)' : ''}`;
+      b.textContent = `Jacquard redémarre vers ${new Date(a.a).toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' })} pour : ${a.resume || 'mise à jour'}${a.force ? ' (une conversation tourne encore)' : ''}`;
       toast(b.textContent, 'warn');
     } else {
       if (b) b.hidden = true;
@@ -3863,7 +3972,7 @@ document.addEventListener('keydown', e => {
   if (ctrl && e.key.toLowerCase() === 'i') { e.preventDefault(); return toggleIncognito(); }
   if (ctrl && e.key === '.') { e.preventDefault(); basculerDroit(); return; }
   if (ctrl && e.key.toLowerCase() === 'b') { e.preventDefault(); document.body.classList.toggle(RAIL() ? 'side-open' : 'no-side'); return; }
-  if (ctrl && /^[1-6]$/.test(e.key) && ongletsVisibles()[+e.key - 1]) { e.preventDefault(); return go({ pid: S.pid, tid: S.thread?.kind === 'coordinateur' ? null : S.thread?.id, tab: ongletsVisibles()[+e.key - 1].id }); }
+  if (ctrl && /^[1-9]$/.test(e.key) && ongletsVisibles()[+e.key - 1]) { e.preventDefault(); return go({ pid: S.pid, tid: S.thread?.kind === 'coordinateur' ? null : S.thread?.id, tab: ongletsVisibles()[+e.key - 1].id }); }
   if (e.altKey && e.key.startsWith('Arrow')) { e.preventDefault(); return moveProject(e.key.slice(5).toLowerCase()); }
   if (e.key === 'Escape' && !$('#apercu').hidden) { closePreview(); return; }
   if (ctrl && e.shiftKey && e.key.toLowerCase() === 'f' && !$('#apercu').hidden) { e.preventDefault(); document.body.classList.toggle('ap-max'); return; }
@@ -3894,8 +4003,30 @@ document.addEventListener('click', async e => {
   if (lt) { e.preventDefault(); return go({ pid: S.pid, tab: 'taches' }); }
   const lm = e.target.closest('#view [data-mail]');
   if (lm) { e.preventDefault(); const i = $('#input'); i.value = `Prépare un brouillon de mail pour ${lm.dataset.mail} : `; grow(); i.focus(); return; }
+  const chDeja = e.target.closest('.choix.repondue[data-deja-rep]');
+  if (chDeja) { toast(chDeja.dataset.dejaRep, 'warn'); return; }
   const ch = e.target.closest('[data-choix]');
-  if (ch) { const [id, i] = ch.dataset.choix.split('|'); try { await api(`/api/messages/${id}/choix`, { method: 'POST', body: { option: Number(i) } }); toast('Réponse envoyée à Jacquard'); if (S.thread) { await loadThread(S.thread.id); redrawConv(); } } catch (err) { toast(err.message, 'bad'); } return; }
+  if (ch) {
+    const [id, i] = ch.dataset.choix.split('|');
+    const carte = ch.closest('.choix, .dq, .aq');
+    carte?.querySelectorAll('[data-choix], .choix-f input, .choix-f button').forEach(x => { x.disabled = true; });
+    try {
+      await api(`/api/messages/${id}/choix`, { method: 'POST', body: { option: Number(i) } });
+      toast('Réponse envoyée à Jacquard');
+      if (S.thread) { await loadThread(S.thread.id); redrawConv(); }
+      loadDemandes();
+    } catch (err) {
+      if (err.status === 409 || err.data?.deja_repondu) {
+        toast(err.message, 'warn');
+        griserCarteRepondue(ch, err.message, err.data?.option_choisie || '');
+        loadDemandes();
+      } else {
+        carte?.querySelectorAll('[data-choix], .choix-f input, .choix-f button').forEach(x => { x.disabled = false; });
+        toast(err.message, 'bad');
+      }
+    }
+    return;
+  }
   const ap = e.target.closest('[data-apprendre]');
   if (ap) { ap.disabled = true; toast('Je rédige une skill à partir de cette réponse…'); try { const r = await api(`/api/messages/${ap.dataset.apprendre}/apprendre`, { method: 'POST' }); if (r.cree) { toast(`Skill « ${r.nom} » créé, il sert dès le prochain tour`); projectSettings('skills'); } else { S.propositionSkill = r.proposition; projectSettings('skills'); } } catch (err) { toast(err.message, 'bad'); ap.disabled = false; } return; }
   const an = e.target.closest('[data-annuler]');
@@ -3999,6 +4130,7 @@ $('#input').oninput = () => {
   if (S.sugg?.vue && !vide) { S.sugg = { ...S.sugg, vue: false, retenue: true }; suggAfficher(true); }
   else if (vide && S.sugg?.retenue && !S.sugg.masque && S.sugg.tid === S.thread?.id) { S.sugg = { ...S.sugg, vue: true }; suggAfficher(true); }
 };
+brancherCommandes($('#input'), { grow });
 $('#input').onkeydown = e => {
   if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && S.sugg?.vue && !$('#input').value && suggAccepter()) { e.preventDefault(); return; }
   if (e.key === 'Escape' && S.sugg?.vue && !$('#input').value) { e.preventDefault(); e.stopPropagation(); S.sugg = { ...S.sugg, vue: false, masque: S.sugg.texte }; suggAfficher(true); return; }
@@ -4222,7 +4354,7 @@ async function renderRappels() {
   const el = $('#rappels'); if (!el) return;
   const l = await api('/api/rappels').catch(() => []);
   el.classList.toggle('muted', !l.length);
-  el.innerHTML = l.length ? l.map(r => `<div class="rp"><span class="num">${new Date(r.quand).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span><span>${esc(r.texte)}${r.agir ? ' <span class="muted">(Jacquard agira)</span>' : ''}</span><button class="btn sm" data-rp="${r.id}">Annuler</button></div>`).join('') : 'Aucun. Dis à Jacquard « rappelle-moi demain à 8 h de… ».';
+  el.innerHTML = l.length ? l.map(r => `<div class="rp"><span class="num">${new Date(r.quand).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span><span>${esc(r.texte)}${r.agir ? ' <span class="muted">(Jacquard agira)</span>' : ''}</span><button class="btn sm" data-rp="${r.id}">Annuler</button></div>`).join('') : 'Aucun. Dis à Jacquard « rappelle-moi demain à 8 h de… ».';
   $$('[data-rp]', el).forEach(b => b.onclick = () => actionReglage(b, async () => { await api(`/api/rappels/${b.dataset.rp}`, { method: 'DELETE' }); renderRappels(); }));
 }
 // Notifications sur ce téléphone (ou ce navigateur), même appli fermée : « a besoin de toi » (accord, message à valider,
@@ -4269,7 +4401,7 @@ navigator.serviceWorker?.addEventListener('message', e => {
   try { const u = new URL(e.data.url); if (u.origin === location.origin) { if (u.pathname === location.pathname) location.hash = u.hash; else location.href = u.href; } } catch {}
 });
 // Connexion sans phrase (clés d'accès) et appareils connectés : pour chaque compte, sur cet appareil.
-const quandCourt = t => t ? new Date(t).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' }) : '—';
+const quandCourt = t => t ? new Date(t).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' }) : '—';
 async function renderConnexion() {
   const el = $('#connexion-appareils'); if (!el) return;
   const [cles, apps] = await Promise.all([api('/api/login/passkeys').catch(() => []), api('/api/login/appareils').catch(() => [])]);
@@ -4333,7 +4465,7 @@ async function renderComptes() {
   // Connexion : chaque compte a son identifiant et sa phrase de passe.
   let auth = await fetch('/api/login/etat').then(r => r.json()).catch(() => null);
   if (auth && !auth.connecte) { await loginScreen(auth); auth = await fetch('/api/login/etat').then(r => r.json()); }
-  CONNECTE = !!auth?.connecte;
+  CONNECTE = !!auth?.connecte; if (CONNECTE) setTimeout(() => chargerAbsence(), 300); // mode absent : seulement une fois connecté (t45 : aucun 401 avant la connexion)
   MOI = auth?.moi || null;
   PK.nb = auth?.passkeys || 0;
   if (MOI) setTimeout(() => proposerCle(auth), 1500);
@@ -4441,7 +4573,7 @@ function cxEtat(id, c, mail) {
   if (google) {
     if (!mail?.client || !conn.length) return { k: 'non', t: 'Non connecté' };
     const a = conn.find(x => x.expire || x.echeance?.alerte || x.a_reconnecter);
-    if (a) return { k: 'reco', t: a.expire ? 'À reconnecter' : a.a_reconnecter && !a.echeance?.alerte ? 'À reconnecter (nouveaux droits)' : `À reconnecter avant le ${new Date(a.echeance.expire_le).toLocaleDateString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' })}` };
+    if (a) return { k: 'reco', t: a.expire ? 'À reconnecter' : a.a_reconnecter && !a.echeance?.alerte ? 'À reconnecter (nouveaux droits)' : `À reconnecter avant le ${new Date(a.echeance.expire_le).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short' })}` };
     return { k: 'ok', t: conn.length > 1 ? `Connecté · ${conn.length} comptes` : 'Connecté' };
   }
   return { k: 'info', t: c?.local ? 'Local' : 'Via ton compte Claude' };
@@ -4500,7 +4632,8 @@ function cxAcces(zone, id, c, projets) {
     <div class="cx-projets ${tous ? 'herite' : ''}">${autres.length ? autres.map(p => `<div class="reg-row"><span><span class="lbl">${esc(p.name)}</span>${p.sensible ? '<div class="sub">Projet sensible : aucun connecteur.</div>' : tous ? '<div class="sub">Hérité de « Tous les projets ».</div>' : ''}</span><label class="switch"><input type="checkbox" data-cxp="${esc(p.id)}" ${tous || cxProj(p).includes(id) ? 'checked' : ''} ${tous || p.sensible ? 'disabled' : ''}><span></span></label></div>`).join('') : '<p class="muted">Aucun autre projet pour l’instant.</p>'}</div>`;
   const enregistrer = async (p, coche, retour) => {
     const l = new Set(cxProj(p)); coche ? l.add(id) : l.delete(id);
-    try { await api(`/api/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', body: { connecteurs: [...l] } }); p.connecteurs = JSON.stringify([...l]); toast(`${c.nom} ${coche ? 'activé' : 'retiré'} pour ${p.id === ROOT_PID ? 'tous les projets' : p.name}`); renderConnecteurs(); }
+    // 07/12 : l'état affiché vient de la réponse du serveur (ce qui est VRAIMENT enregistré), jamais de la demande.
+    try { const up = await api(`/api/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', body: { connecteurs: [...l] } }); p.connecteurs = up?.connecteurs ?? p.connecteurs; const ok = cxProj(p).includes(id) === coche; toast(ok ? `${c.nom} ${coche ? 'activé' : 'retiré'} pour ${p.id === ROOT_PID ? 'tous les projets' : p.name}` : `${c.nom} : rien n’a été enregistré`, ok ? undefined : 'bad'); renderConnecteurs(); }
     catch (e) { toast(e.message, 'bad'); retour(); }
   };
   $('#cx-tous').onchange = e => racine && enregistrer(racine, e.target.checked, () => { e.target.checked = !e.target.checked; });
@@ -4511,7 +4644,7 @@ async function blocComptesGoogle(zone, rerender) {
   S.mail = await api('/api/mail').catch(() => S.mail || null);
   const m = S.mail || { client: false, comptes: [], services: [] };
   // a_reconnecter (06/12) : Jacquard demande des autorisations que ce jeton n'a pas encore (Drive, Docs, Sheets…).
-  const etatCpt = c => !c.connecte ? '<i class="cx-etat non">Pas connecté</i>' : c.expire ? '<i class="cx-etat reco">À reconnecter</i>' : c.a_reconnecter ? `<i class="cx-etat reco" title="${esc((c.manque || []).join(', '))}">À reconnecter : nouveaux droits</i>` : c.echeance?.alerte ? `<i class="cx-etat reco">Expire le ${esc(new Date(c.echeance.expire_le).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</i>` : '<i class="cx-etat ok">Connecté</i>';
+  const etatCpt = c => !c.connecte ? '<i class="cx-etat non">Pas connecté</i>' : c.expire ? '<i class="cx-etat reco">À reconnecter</i>' : c.a_reconnecter ? `<i class="cx-etat reco" title="${esc((c.manque || []).join(', '))}">À reconnecter : nouveaux droits</i>` : c.echeance?.alerte ? `<i class="cx-etat reco">Expire le ${esc(new Date(c.echeance.expire_le).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</i>` : '<i class="cx-etat ok">Connecté</i>';
   const droit = (c, s) => { const v = c.services?.[s.id] || {}; return `<div class="cx-droit"><span class="lbl">${esc(s.nom)}</span>
     <span class="cx-niv">${v.lecture ? '<i class="cx-etat ok">Lecture</i>' : `<button class="btn sm" data-svc="${esc(c.compte)}|${s.id}">Autoriser la lecture</button>`}
     ${v.ecriture ? '<i class="cx-etat ok">Écriture</i>' : `<button class="btn sm" data-svc="${esc(c.compte)}|${s.id}:ecriture" title="Drive, Docs, Sheets, Tâches : écriture dans tes fichiers privés ; partage, corbeille et fichiers partagés attendent ton clic">Autoriser l’écriture</button>`}</span></div>`; };
@@ -4560,6 +4693,48 @@ async function blocComptesGoogle(zone, rerender) {
 async function regMessagerie(el) {
   el.innerHTML = `<h3>Comptes Google</h3><p class="muted" style="margin-top:0">Jacquard lit tes mails, ton agenda, Drive, Docs, Sheets, tâches, contacts et YouTube avec ses propres accès Google : ça marche avec tous les modèles. Il écrit dans tes fichiers Drive privés et tes tâches ; rien ne part, rien n'est partagé ni mis à la corbeille sans ton clic sur la carte. Tout est aussi dans Réglages › Connecteurs.</p><div id="cx-comptes"></div>`;
   blocComptesGoogle($('#cx-comptes'), null);
+  const z = document.createElement('div'); z.id = 'reg-bx'; el.append(z); regMessagerieUnifiee(z);
+}
+// Messagerie unifiée (lot 2) : comptes mail IMAP, Instagram, bot Discord, et accès de l'IA PAR COMPTE.
+// Les jetons et mots de passe se saisissent dans Messagerie › « + Ajouter un compte » ; ici : état, nom, retrait, niveau IA.
+const NIVEAUX_IA_REG = { aucun: 'Aucun', demande: 'À la demande', auto: 'Suggestions automatiques' };
+async function regMessagerieUnifiee(z) {
+  let d, cx;
+  try { [d, cx] = await Promise.all([api('/api/boite?limite=1'), api('/api/boite/connecteurs')]); }
+  catch (e) { z.innerHTML = `<h3>Messagerie unifiée</h3><p class="muted">${esc(e.message)}</p>`; return; }
+  const comptes = new Map();
+  for (const g of d.comptes_gmail || []) comptes.set(`gmail:${g.id}`.toLowerCase(), `Mail ${g.nom || g.id}`);
+  for (const m of d.comptes_mail || []) comptes.set(`mail:${m.id}`, m.nom);
+  for (const c of d.totaux?.comptes || []) { const k = (['gmail', 'mail'].includes(c.reseau) ? `${c.reseau}:${c.compte}` : c.reseau).toLowerCase(); if (!comptes.has(k)) comptes.set(k, d.noms_comptes?.[c.reseau] || c.reseau_nom || c.reseau); }
+  const niv = d.niveaux_ia || {}, ig = cx.instagram || {}, dc = cx.discord || {};
+  z.innerHTML = `<h3>Messagerie unifiée</h3>
+    <p class="muted" style="margin-top:0">Comptes lus par la messagerie (toutes les 10 min). Pour en ajouter un ou coller un jeton : <a href="#/messagerie">Messagerie</a> › « + Ajouter un compte ».</p>
+    <div class="reg-row"><span><span class="lbl">Instagram</span><div class="sub">${ig.relie ? (ig.a_reconnecter ? 'à reconnecter' : `relié${ig.username ? ` (@${esc(ig.username)})` : ''}${ig.expire_le ? ` · jeton jusqu’au ${esc(new Date(ig.expire_le).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR')))}` : ''}`) : 'pas relié'}</div></span>${ig.relie ? '<button class="btn sm" data-rbx="ig-retirer">Retirer</button>' : ''}</div>
+    <div class="reg-row"><span><span class="lbl">Discord (bot)</span><div class="sub">${dc.relie ? esc(dc.passerelle?.erreur || dc.passerelle?.etat || 'relié') : 'pas relié'}</div></span>${dc.relie ? '<button class="btn sm" data-rbx="dc-retirer">Retirer</button>' : ''}</div>
+    ${(cx.imap || []).map(c => `<div class="reg-row"><span><span class="lbl">${esc(c.nom)}</span><div class="sub">${esc(c.adresse)} · ${esc(c.imap?.hote || '')}${c.erreur ? ` · ${esc(c.erreur)}` : ''}</div></span><span><button class="btn sm" data-rbx="imap-renommer" data-id="${esc(c.id)}">Renommer</button> <button class="btn sm" data-rbx="imap-retirer" data-id="${esc(c.id)}">Retirer</button></span></div>`).join('')}
+    <h4>Accès de l’IA par compte</h4>
+    <p class="muted" style="margin-top:0">Aucun : pas de bouton IA. À la demande : par conversation, sur ton clic. Suggestions automatiques : un petit modèle sans outil propose des réponses à l’ouverture (privé N3 exclu). Tout est noté dans Messagerie › … › « Ce que Jacquard a lu ».</p>
+    ${[...comptes].map(([k, nom]) => `<div class="reg-row"><span class="lbl">${esc(nom)}</span><select data-rbx-niv="${esc(k)}" aria-label="Accès de l’IA pour ${esc(nom)}">${Object.entries(NIVEAUX_IA_REG).map(([v, l]) => `<option value="${v}" ${(niv[k] || 'demande') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`).join('') || '<p class="muted">Aucun compte dans la messagerie pour l’instant.</p>'}
+    <div id="rbx-notifs">${notifsReglagesHtml([...comptes])}</div>`;
+  await chargerNotifs(); const zn = z.querySelector('#rbx-notifs'); if (zn) zn.innerHTML = notifsReglagesHtml([...comptes]);
+  z.onchange = async e => {
+    if (await gererChangementNotifs(e)) { const x = z.querySelector('#rbx-notifs'); if (x) x.innerHTML = notifsReglagesHtml([...comptes]); return; }
+    const s2 = e.target.closest('[data-rbx-niv]'); if (!s2) return;
+    try { await api('/api/boite/niveaux-ia', { method: 'POST', body: { compte: s2.dataset.rbxNiv, niveau: s2.value } }); toast(`IA : ${NIVEAUX_IA_REG[s2.value]}`); } catch (err) { toast(err.message, 'bad'); }
+    regMessagerieUnifiee(z);
+  };
+  z.onclick = async e => {
+    if (await gererClicNotifs(e)) { const x = z.querySelector('#rbx-notifs'); if (x) x.innerHTML = notifsReglagesHtml([...comptes]); return; }
+    const b = e.target.closest('[data-rbx]'); if (!b) return;
+    const act = b.dataset.rbx, id = b.dataset.id;
+    try {
+      if (act === 'ig-retirer' && await confirmer('Retirer Instagram ? Le jeton est effacé ; les messages déjà lus restent.')) await api('/api/boite/connecteurs/instagram', { method: 'DELETE' });
+      if (act === 'dc-retirer' && await confirmer('Retirer le bot Discord ? Son jeton est effacé.')) await api('/api/boite/connecteurs/discord', { method: 'DELETE' });
+      if (act === 'imap-renommer') { const nom = prompt('Nouveau nom du compte :', (cx.imap || []).find(x => x.id === id)?.nom || id); if (!nom?.trim()) return; await api(`/api/boite/connecteurs/imap/${encodeURIComponent(id)}`, { method: 'PATCH', body: { nom: nom.trim() } }); }
+      if (act === 'imap-retirer' && await confirmer('Retirer ce compte mail ? Son mot de passe est effacé ; les mails déjà lus restent.')) await api(`/api/boite/connecteurs/imap/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (err) { toast(err.message, 'bad'); }
+    regMessagerieUnifiee(z);
+  };
 }
 
 // Réglages › Autorisations : les règles « Toujours autoriser » mémorisées, révocables. Une suppression n'en a jamais.
@@ -4577,7 +4752,7 @@ async function regJournalGarde(el, filtre = '') {
   let l = [];
   try { l = (await api('/api/garde/journal?limit=200')).entrees || []; } catch (e) { el.innerHTML = `<h3>Journal du garde</h3><p class="muted">${esc(e.message)}</p>`; return; }
   const vues = filtre ? l.filter(e => e.decision === filtre) : l;
-  const date = iso => new Date(iso).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const date = iso => new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const choix = ['', ...Object.keys(DECISIONS_GARDE).filter(d => l.some(e => e.decision === d))];
   el.innerHTML = `<h3>Journal du garde</h3>
     <p class="muted" style="margin-top:0">Les 200 derniers événements : refus du garde, cartes d’accord et tes décisions, corbeille d’executer_code. Lecture seule.</p>
@@ -4616,7 +4791,7 @@ function tachesFondHtml() {
   const ids = l.map(t => t.id).join(','), ouvert = S.dqOuverts.has('taches');
   const recent = l.map(t => t.updated_at).sort().pop();
   const une = t => `<div class="dq-tl"><span class="dq-n">#${t.id}</span><span class="dq-1t" title="${esc(t.titre)}">${esc(titreCourt(t.titre, 60))}</span><span class="dq-age">${ago(t.updated_at)}</span>
-      <div class="dq-tl-pq muted">${esc(t.etat === 'alerte' ? 'une règle a été enfreinte' : titreCourt(t.verdict || `${t.essais}/${t.max_essais} essais sans réussir`, 160))}</div>
+      <div class="dq-tl-pq muted">${esc(t.etat === 'alerte' ? (t.motif || 'Voir la vérification') : titreCourt(t.verdict || `${t.essais}/${t.max_essais} essais sans réussir`, 160))}</div>
       <div class="dq-b"><button class="btn sm" data-task-run="${t.id}">Relancer</button>${t.thread_id ? `<button class="btn sm ghost" data-goto-thread="${esc(t.project_id)}:${esc(t.thread_id)}">Voir le fil</button>` : ''}<button class="btn sm ghost" data-effacer-tache="${t.id}" title="Sortir de la liste (la tâche reste dans Tâches)">Effacer</button></div></div>`;
   return `<div class="dq dq-c dq-taches ouverte${ouvert ? ' ouvert' : ''}" data-dq-row="taches"><div class="dq-1" data-dq-pli="taches" role="button" tabindex="0" aria-expanded="${ouvert}">${ic('task')}<span class="dq-1t">${esc(texteTachesFond(l.length))}</span><span class="dq-age">${recent ? ago(recent) : ''}</span><button class="btn sm primary" data-taches-relancer="${ids}">Tout relancer</button><button class="btn sm ghost dq-voir" data-dq-pli="taches">${ouvert ? 'Masquer' : 'Voir'}</button></div>
     <div class="dq-plus">${l.map(une).join('')}</div></div>`;
@@ -4659,26 +4834,37 @@ const OU_ATTENTE = { pc: 'sur ton PC', nas: 'sur le NAS (Jacquard)', bac: 'dans 
 function attenteCorps(d, compact) {
   const lien = d.lien ? (/^https?:\/\//.test(d.lien) ? `<a href="${esc(d.lien)}" target="_blank" rel="noopener noreferrer">${esc(d.lien)}</a>` : /^#?\/?#\//.test(d.lien) || d.lien.startsWith('#/') ? `<a href="${esc(d.lien.replace(/^\/?/, ''))}">${esc(d.lien)}</a>` : `<code>${esc(d.lien)}</code>`) : '';
   return `${d.texte && !compact ? `<div class="aq-texte">${esc(d.texte)}</div>` : ''}
-    ${d.commande ? `<div class="aq-cmd"><span class="muted">${esc(libelleCommande(d))}</span><pre class="perm-cible">${esc(d.commande)}</pre><button class="btn sm ghost" data-copier="${esc(d.commande)}">Copier</button>${d.statut === 'ouverte' && d.indispo ? `<div class="aq-note">${esc(d.indispo.replace(/^./, c => c.toUpperCase()))} : copie la commande.</div>` : d.statut === 'ouverte' && d.installe ? '<div class="aq-note">Elle installe l’appli Jacquard du PC : Jacquard ne peut pas la lancer lui-même, copie-la.</div>' : ''}</div>` : ''}
+    ${d.commande ? `<div class="aq-cmd"><span class="muted">${esc(libelleCommande(d))}</span><pre class="perm-cible">${esc(d.commande)}</pre><button class="btn sm ghost" data-copier="${esc(d.commande)}">Copier</button>${dernierEssaiHtml(d)}${d.statut === 'ouverte' && d.indispo ? `<div class="aq-note">${esc(d.indispo.replace(/^./, c => c.toUpperCase()))} : copie la commande.</div>` : d.statut === 'ouverte' && d.installe ? '<div class="aq-note">Elle installe l’appli Jacquard du PC : Jacquard ne peut pas la lancer lui-même, copie-la.</div>' : ''}</div>` : ''}
     ${lien ? `<div class="aq-l"><span>Lien</span>${lien}</div>` : ''}
     ${d.verification && d.statut === 'ouverte' ? `<div class="aq-note">Se coche tout seul quand ${esc(d.verification)}.</div>` : ''}`;
 }
 // Commande d'un élément : « à taper toi-même » si l'exécuteur ciblé n'est pas joignable maintenant (aucun PC associé…) ou
 // si la commande installe l'exécuteur lui-même ; le serveur dit ce qui est exécutable (executable), en direct (SSE).
 const peutExecuter = d => !!d.commande && ['pc', 'nas', 'bac'].includes(d.ou) && d.executable !== false && !d.indispo;
+// Dernière exécution (07/12 soir, Q257) : état, raison et sortie complète, repliée ; sans elle, un échec ne se lisait pas.
+function dernierEssaiHtml(d) {
+  const x = d.derniere_execution; if (!x || x.etat === 'fait') return '';
+  const quand = x.le ? hhmm(x.le) : '';
+  const titre = x.etat === 'accord' ? 'Le garde a demandé ton accord' : x.etat === 'laisse' ? 'Laissée pour toi' : 'Dernier essai en échec';
+  return `<details class="aq-essai"><summary>${esc(titre)}${quand ? ` · ${esc(quand)}` : ''}${x.par ? ` · ${esc(x.par)}` : ''}</summary>${x.info ? `<div class="aq-note">${esc(x.info)}</div>` : ''}${x.sortie ? `<pre class="perm-cible">${esc(x.sortie)}</pre>` : ''}</details>`;
+}
 function libelleCommande(d) {
   if (peutExecuter(d)) return `Commande ${OU_ATTENTE[d.ou] || ''}`;
   const lieu = (d.ou_prevu || d.ou) === 'pc' || d.installe ? ' sur ton PC' : (d.ou_prevu || d.ou) === 'nas' ? ' sur le NAS' : '';
   return `Commande à taper toi-même${lieu}`;
 }
 const ATT_EN_VOL = new Set(); // éléments dont une action est en cours d'envoi : un seul appel (et un seul toast) à la fois
+// Phrase exigée (07/12, panneau fluide) : « Copier » ouvre le fil avec la phrase exacte dans la saisie ; tu l'envoies (Entrée).
+const boutonPhrase = (d, taille) => d.phrase && d.thread_id ? `<button class="btn ${taille} primary" data-att-copier-phrase="${d.id}" title="Ouvre le fil avec cette phrase dans la saisie : il ne reste qu’à appuyer sur Entrée">Copier « ${esc(d.phrase)} »</button>` : '';
 function attenteBoutons(d, taille, surPlace = false) {
   if (d.statut !== 'ouverte') return '';
+  if (boutonPhrase(d, taille)) return `${boutonPhrase(d, taille)}<button class="btn ${taille}" data-att="${d.id}:plus_besoin" title="Plus besoin : l’agent est prévenu">Plus besoin</button>`;
   const vol = ATT_EN_VOL.has(String(d.id));
   const ex = peutExecuter(d) ? `<button class="btn ${taille} primary" data-att="${d.id}:executer"${d.execution === 'en_cours' || vol ? ' disabled' : ''} title="La commande passe par le garde ; s'il demande ton accord, elle part dans la file d'accords">${d.execution === 'en_cours' || vol ? 'Exécution…' : `Exécuter ${d.ou === 'pc' ? 'sur le PC' : d.ou === 'nas' ? 'sur le NAS' : 'dans le bac'}`}</button>` : '';
   const rep = d.type === 'question' ? `<textarea class="aq-rep" rows="${surPlace ? 1 : 2}" placeholder="Ta réponse (elle part dans le fil, qui reprend)" aria-label="Ta réponse à Q${d.id}"></textarea><button class="btn ${taille} primary" data-att="${d.id}:repondre">Répondre</button>` : '';
   // Accord ou question : un clic suffit (Valider / Refuser), même route que « Répondre » ; « Fait » reste pour les gestes.
-  if (d.type === 'accord' || d.type === 'question') return `${rep}<button class="btn ${taille} primary" data-att="${d.id}:valider" title="Oui : l’agent est prévenu et continue">Valider</button><button class="btn ${taille}" data-att="${d.id}:refuser" title="Non : l’agent est prévenu et ne le fait pas">Refuser</button>`;
+  const plusieurs = d.type === 'question' && pointsQuestion(d.texte).length >= 2;
+  if (d.type === 'accord' || d.type === 'question') return `${rep}<button class="btn ${taille} primary" data-att="${d.id}:valider" title="${plusieurs ? 'Oui à tous les points' : 'Oui'} : l’agent est prévenu et continue">${plusieurs ? 'Valider tout' : 'Valider'}</button><button class="btn ${taille}" data-att="${d.id}:refuser" title="${plusieurs ? 'Non à tous les points' : 'Non'} : l’agent est prévenu et ne le fait pas">${plusieurs ? 'Tout refuser' : 'Refuser'}</button>`;
   return `${rep}${ex}<button class="btn ${taille}${!ex && !rep ? ' primary' : ''}" data-att="${d.id}:fait" title="C’est fait : l’agent est prévenu">Fait</button>`;
 }
 // Compteur de tout ce qui attend : onglet, cloche, titre de l'onglet du navigateur, icône de l'appli (téléphone, bureau).
@@ -4695,6 +4881,15 @@ document.addEventListener('click', async e => {
   catch (err) { toast(err.message, 'bad'); }
   finally { b.disabled = false; loadDemandes(); }
 });
+// « Copier « phrase » » : ouvre le fil de la carte, la phrase exacte dans la saisie (comme « En parler à Jacquard »). L’utilisateur
+// l'envoie lui-même ; le serveur ferme la carte à la réception (attente.phraseRecue).
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('[data-att-copier-phrase]'); if (!b) return;
+  const d = (S.demandes || []).find(x => String(x.id) === b.dataset.attCopierPhrase); if (!d?.phrase || !d.thread_id) return;
+  if (S.attentePop) fermerAttente();
+  go({ pid: d.project_id, tid: d.thread_id });
+  setTimeout(() => { const i = $('#input'); if (!i) return; i.value = d.phrase; grow(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); toast('Phrase dans la saisie : appuie sur Entrée pour l’envoyer'); }, 300);
+});
 document.addEventListener('click', e => { const b = e.target.closest?.('[data-copier]'); if (!b) return; navigator.clipboard?.writeText(b.dataset.copier).then(() => toast('Commande copiée'), () => toast('Copie impossible', 'bad')); });
 document.addEventListener('click', async e => {
   const b = e.target.closest?.('[data-att]'); if (!b) return;
@@ -4705,13 +4900,24 @@ document.addEventListener('click', async e => {
   ATT_EN_VOL.add(id);
   document.querySelectorAll(`[data-att^="${id}:"]`).forEach(x => x.disabled = true);
   boite?.querySelectorAll('button').forEach(x => x.disabled = true);
+  const libelleAvant = b.textContent;
   if (action === 'executer') b.textContent = 'Exécution…';
   try {
     const r = await api(`/api/attente/${id}`, { method: 'POST', body: { action, texte } });
     toast(action === 'valider' ? 'Validé : l’agent est prévenu' : action === 'refuser' ? 'Refusé : l’agent est prévenu' : action === 'fait' ? `Q${id} cochée` : action === 'plus_besoin' ? `Q${id} écartée` : action === 'repondre' ? 'Réponse envoyée : le fil reprend'
       : r.etat === 'fait' ? `Q${id} faite : commande réussie` : r.etat === 'accord' ? `Le garde demande ton accord : Q${r.demande}` : `Échec : ${r.info || 'commande en échec'}`, r.etat === 'echec' ? 'bad' : r.etat === 'accord' ? 'warn' : undefined);
-  } catch (err) { toast(err.message, 'bad'); }
-  finally { ATT_EN_VOL.delete(id); }
+  } catch (err) {
+    if (err.status === 409 || err.data?.deja_repondu) { toast(err.message, 'warn'); griserCarteRepondue(b, err.message, err.data?.option_choisie || ''); }
+    else toast(err.message, 'bad');
+  }
+  finally {
+    ATT_EN_VOL.delete(id);
+    // La carte du fil n'est pas toujours redessinée par loadDemandes : on rend le bouton tel quel (07/12 soir, Q257 restée
+    // sur « Exécution… » alors que le serveur avait fini). Un élément fermé est grisé par le rafraîchissement.
+    if (b.isConnected && action === 'executer') b.textContent = libelleAvant;
+    document.querySelectorAll(`[data-att^="${id}:"]`).forEach(x => x.disabled = false);
+    boite?.querySelectorAll('button').forEach(x => x.disabled = false);
+  }
   loadDemandes();
 });
 // Case « Demandes » du panneau (30/11/2026) : les demandes ouvertes triées (web/demandes-boite.js), regroupées par fil. Les
@@ -4739,6 +4945,7 @@ function principalDemande(d) {
   if (d.differee) return d.renforce ? `<button class="btn sm primary" data-go-attente="${d.id}">Confirmer…</button>` : `<button class="btn sm${d.type === 'suppression' ? ' danger' : ' primary'}" data-dq-rep="${d.id}:oui">Valider</button>`;
   if (d.type === 'permission' || d.type === 'suppression') return (S.permissions || []).find(p => p.id === d.detail?.id)?.renforce ? `<button class="btn sm primary" data-dq-ouvrir="${d.id}">Voir</button>` : `<button class="btn sm${d.type === 'suppression' ? ' danger' : ' primary'}" data-dq-perm="${esc(d.detail?.id)}:oui">Autoriser</button>`;
   if (d.attente) {
+    if (boutonPhrase(d, 'sm')) return boutonPhrase(d, 'sm');
     if (d.type === 'question') return `<button class="btn sm primary" data-dq-ouvrir="${d.id}">Répondre</button>`;
     if (d.type === 'accord') return `<button class="btn sm primary" data-att="${d.id}:valider"${ATT_EN_VOL.has(String(d.id)) ? ' disabled' : ''}>Valider</button>`;
     return `<button class="btn sm primary" data-att="${d.id}:fait"${ATT_EN_VOL.has(String(d.id)) ? ' disabled' : ''} title="C’est fait : l’agent est prévenu">Fait</button>`;
@@ -4792,6 +4999,43 @@ function demandesHtml(panneau = false, sel = null, compact = false) {
 // Ancré sous la cloche (haut à droite) ; feuille en bas sur téléphone. Il ne remplace jamais la vue : le fil reste
 // visible derrière, « Ouvrir le fil » l'ouvre sans fermer le panneau (sauf sur téléphone, où la feuille le cacherait).
 // Fermeture : clic dehors, Échap, croix ou cloche. L'ancienne adresse #/attente/Qn ouvre ce panneau sur la vue courante.
+configurerAbsence({ api, esc, toast, surRetour: () => { loadDemandes(); ouvrirAttente(); } });
+function majAbsenceHaut() { const z = $('#abs-haut'); if (z) z.innerHTML = boutonAbsenceHtml(); }
+surAbsence(majAbsenceHaut);
+document.addEventListener('click', e => { gererClicAbsence(e); });
+document.addEventListener('submit', e => { gererSubmitAbsence(e); }, true);
+majAbsenceHaut();
+setInterval(() => { if (CONNECTE && !document.hidden) chargerAbsence(); }, 60e3);
+// Notifications de messages (06/12, web/notifs-messages.js). « T'attend » ne montre que ce qui attend un geste ; les
+// nouveautés vont dans la section repliée « Quoi de neuf », en bas du panneau de la cloche (07/12 : ni onglet ni
+// changement du panneau de droite « Fils », dont la structure et la largeur restent celles d'avant). Un point bleu sur
+// la cloche signale des nouveautés non vues (il ne bat pas en silencieux) ; l'interrupteur « Notifications / Silencieux »
+// est dans cette section, sur la page Messagerie et dans Réglages.
+configurerNotifs({ api, esc, toast, confirmer: t => confirmer(t), aller: h => { fermerAttente(); if (TEL() || TIROIR_DROIT()) document.body.classList.remove('right-open'); location.hash = h; } });
+function quoiDeNeufSection() {
+  const N = etatNotifs(), ouvert = ATT_DEPLIES.has('neuf');
+  return `<details class="aq-det ap-neuf" data-det="neuf"${ouvert ? ' open' : ''}><summary>Quoi de neuf${N.non_vues ? `<b class="ap-neuf-n" title="${N.non_vues} nouveauté${N.non_vues > 1 ? 's' : ''} non vue${N.non_vues > 1 ? 's' : ''}">${N.non_vues > 99 ? '99+' : N.non_vues}</b>` : ''}</summary><div id="pd-neuf-z">${quoiDeNeufHtml()}</div></details>`;
+}
+function majNotifsHaut() {
+  const N = etatNotifs();
+  $$('.attente-btn').forEach(c => { c.classList.toggle('a-neuf', N.non_vues > 0); c.classList.toggle('bat', N.non_vues > 0 && !N.silence.actif); });
+  if (S.attentePop) { attentePopHtml = ''; renderAttentePop(); }
+}
+// Section dépliée : les nouveautés sont marquées vues au bout de 2,5 s (comme l'ancien onglet).
+document.addEventListener('toggle', e => {
+  const d = e.target; if (!(d instanceof Element) || !d.matches('#attente-pop details[data-det="neuf"]') || !d.open) return;
+  chargerNotifs().then(() => setTimeout(() => { if (S.attentePop && d.isConnected && d.open) marquerToutVu(); }, 2500));
+}, true);
+surNotifs(majNotifsHaut);
+document.addEventListener('click', e => {
+  if (e.target.closest?.('#pd-neuf-z')) { gererClicNotifs(e); return; }
+  const N = etatNotifs(); // menu des durées ouvert ailleurs (page Messagerie, Réglages) : un clic dehors le ferme
+  if (N.menuSilence && !e.target.closest?.('.nm-sil-zone')) { N.menuSilence = false; majNotifsHaut(); }
+});
+// Pas de lecture au chargement de la page (07/12) : la première lecture ouvre la boîte côté serveur, ce qui bloquait le
+// serveur plus d'une seconde juste au démarrage (t22). Lecture à l'ouverture de la cloche, sur l'événement « boite-notif »,
+// sur la page Messagerie (web/boite.js), puis toutes les 2 min.
+setInterval(() => { if (!document.hidden) chargerNotifs(); }, 120e3);
 S.attentePop = false;
 const ATT_DEPLIES = new Set(); // commandes / détails dépliés (gardés d'un rafraîchissement à l'autre)
 let attentePopHtml = '';
@@ -4811,7 +5055,7 @@ function ouvrirAttente(focus = null) {
   el.hidden = false; $('#attente-voile')?.removeAttribute('hidden');
   $$('.attente-btn').forEach(b => b.setAttribute('aria-expanded', 'true'));
   attentePopHtml = ''; placerAttente(); renderAttentePop();
-  if (!deja) { loadDemandes(); loadTasksAll(); requestAnimationFrame(() => (el.querySelector('.aq.focus [data-dq-rep], .aq.focus [data-att]') || el.querySelector('.ap-fermer'))?.focus({ preventScroll: true })); }
+  if (!deja) { loadDemandes(); loadTasksAll(); chargerNotifs(); requestAnimationFrame(() => (el.querySelector('.aq.focus [data-dq-rep], .aq.focus [data-att]') || el.querySelector('.ap-fermer'))?.focus({ preventScroll: true })); }
 }
 function fermerAttente() {
   const el = $('#attente-pop'); if (!el || el.hidden) return;
@@ -4836,7 +5080,7 @@ document.addEventListener('click', e => {
 });
 // « Ouvrir le fil » depuis le panneau : sur téléphone la feuille se replie (elle cacherait le fil), ailleurs elle reste.
 document.addEventListener('click', e => { if (TEL() && S.attentePop && e.target.closest?.('#attente-pop [data-goto-thread]')) setTimeout(fermerAttente, 0); });
-const heureCourte = iso => { if (!iso) return ''; const d = new Date(iso), auj = new Date().toDateString() === d.toDateString(); return d.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', ...(auj ? {} : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' }); };
+const heureCourte = iso => { if (!iso) return ''; const d = new Date(iso), auj = new Date().toDateString() === d.toDateString(); return d.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { timeZone: 'Europe/Paris', ...(auj ? {} : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' }); };
 // Bloc replié sur deux lignes (commande, cible, texte) ; un clic le déplie.
 const pliHtml = (cle, texte, cls = 'perm-cible') => `<pre class="${cls} aq-pli${ATT_DEPLIES.has(cle) ? ' deplie' : ''}" data-pli="${esc(cle)}" title="Cliquer pour déplier ou replier">${esc(texte)}</pre>`;
 const detailsHtml = (cle, titre, contenu) => contenu ? `<details class="aq-det" data-det="${esc(cle)}"${ATT_DEPLIES.has(cle) ? ' open' : ''}><summary>${esc(titre)}</summary>${contenu}</details>` : '';
@@ -4862,7 +5106,7 @@ function attenteCarte(d) {
       act = `<button class="btn sm${d.type === 'suppression' ? ' danger' : ' primary'}" data-dq-rep="${d.id}:oui">${oui}</button>${d.toujours ? `<button class="btn sm" data-dq-rep="${d.id}:toujours" title="Valider, et ne plus demander pour « ${esc(d.toujours.prefixe || d.toujours.dossier)} »">Toujours</button>` : ''}<button class="btn sm" data-dq-rep="${d.id}:non">Refuser</button>`;
     }
   } else if (d.attente) {
-    corps = `${d.texte ? pliHtml(`t${d.id}`, d.texte, 'aq-texte') : ''}${d.commande ? `<div class="aq-cmd"><div class="aq-cmd-l"><span class="muted">${esc(libelleCommande(d))}</span><button class="aq-copier" data-copier="${esc(d.commande)}" title="Copier la commande">Copier</button></div>${pliHtml(`k${d.id}`, d.commande)}</div>` : ''}`;
+    corps = `${d.texte ? pliHtml(`t${d.id}`, d.texte, 'aq-texte') : ''}${d.commande ? `<div class="aq-cmd"><div class="aq-cmd-l"><span class="muted">${esc(libelleCommande(d))}</span><button class="aq-copier" data-copier="${esc(d.commande)}" title="Copier la commande">Copier</button></div>${pliHtml(`k${d.id}`, d.commande)}${dernierEssaiHtml(d)}</div>` : ''}`;
     const l = d.lien ? String(d.lien) : '';
     const lien = !l ? '' : /^https?:\/\//.test(l) ? `<a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a>` : l.replace(/^\/?/, '').startsWith('#/') ? `<a href="${esc(l.replace(/^\/?/, ''))}">${esc(l)}</a>` : `<code>${esc(l)}</code>`;
     const note = ouverte && d.commande && d.indispo ? `${esc(d.indispo.replace(/^./, c => c.toUpperCase()))} : copie la commande.` : ouverte && d.installe ? 'Elle installe l’appli Jacquard du PC : copie-la.' : '';
@@ -4910,14 +5154,14 @@ function resumeCourtHtml(d) {
   const r = d.resume; if (!r?.phrase) return '';
   const faits = (r.faits || []).filter(f => f.texte && !r.phrase.includes(f.texte));
   return `<div class="dq-clair${r.lecture_seule ? ' lecture' : ''}">${esc(r.phrase)}</div>`
-    + (r.avertissements || []).map(a => `<div class="dq-alerte" role="alert">⚠ ${esc(a)}</div>`).join('')
+    + (r.avertissements || []).map(a => `<div class="dq-alerte" role="alert">${ic('alert')} ${esc(a)}</div>`).join('')
     + (faits.length ? `<ul class="dq-faits">${faits.slice(0, 4).map(f => `<li class="${CAT_FAIT[f.categorie] || ''}">${esc(f.texte)}</li>`).join('')}${faits.length > 4 ? `<li class="muted">… et ${faits.length - 4} autre${faits.length > 5 ? 's' : ''}</li>` : ''}</ul>` : '')
     + (r.selon_agent ? `<div class="dq-selon">Selon l’agent : « ${esc(r.selon_agent)} »</div>` : '');
 }
 function resumeHtml(d) {
   const r = d.resume; if (!r) return '';
   return `<div class="aq-resume${r.lecture_seule ? ' lecture' : ''}">${r.lecture_seule ? '<span class="aq-tag">lecture seule</span>' : ''}${esc(r.phrase)}</div>
-    ${r.avertissements.map(a => `<div class="aq-alerte" role="alert">⚠ ${esc(a)}</div>`).join('')}
+    ${r.avertissements.map(a => `<div class="aq-alerte" role="alert">${ic('alert')} ${esc(a)}</div>`).join('')}
     <ul class="aq-faits">${r.faits.map(f => `<li class="${CAT_FAIT[f.categorie] || ''}">${esc(f.texte)}</li>`).join('')}</ul>
     ${r.selon_agent ? `<div class="aq-selon"><span>Selon l’agent :</span> « ${esc(r.selon_agent)} »</div>` : ''}
     ${r.incertain ? `<div class="aq-auto">${esc(r.incertain)}</div>` : ''}
@@ -4981,9 +5225,10 @@ function attenteHtml() {
   const auto = ouv.some(d => d.attente && d.commande && ['nas', 'bac'].includes(d.ou)) ? '<button class="btn sm ghost" data-att-traiter title="Jacquard lance lui-même les commandes que le garde permet (sur le NAS ou dans le bac) et coche ce qui a marché ; le reste t’attend. Il le fait aussi tout seul toutes les 10 minutes.">Laisser Jacquard faire</button>' : '';
   return `<header class="ap-h"><b>En attente de toi</b>${n ? `<span class="ap-n" title="${n} chose${n > 1 ? 's' : ''} à décider">${n}</span>` : ''}<span class="grow"></span>${auto}${n ? '<button class="btn sm ghost" data-effacer-tout title="Tout sortir de la liste sans rien faire : rien n’est exécuté ni accepté">Tout effacer</button>' : ''}<button class="icon-btn ap-fermer" data-attente-fermer title="Fermer (Échap)" aria-label="Fermer">${ic('x')}</button></header>
     <div class="ap-corps">${cartes.map(c => c.groupe ? groupeCarte(c) : attenteCarte(c)).join('')}
-    ${taches.map(t => `<article class="aq c"><header class="aq-h">${ic('task')}<b>Tâche #${t.id} ${t.etat === 'bloque' ? 'bloquée' : 'arrêtée'}</b>${origineAttente(t.project_id, t.thread_id, null, t.updated_at)}<button class="aq-x" data-effacer-tache="${t.id}" title="Sortir de la liste (la tâche reste dans Tâches)" aria-label="Effacer">${ic('x')}</button></header><div class="aq-phrase">${esc(t.titre)}</div><div class="aq-pq"><span>Pourquoi</span>${esc(t.verdict || (t.etat === 'bloque' ? `${t.essais}/${t.max_essais} essais sans réussir` : 'une règle a été enfreinte'))}</div><div class="aq-b"><button class="btn sm" data-task-run="${t.id}">Relancer</button></div></article>`).join('')}
+    ${taches.map(t => `<article class="aq c"><header class="aq-h">${ic('task')}<b>Tâche #${t.id} ${t.etat === 'bloque' ? 'bloquée' : 'arrêtée'}</b>${origineAttente(t.project_id, t.thread_id, null, t.updated_at)}<button class="aq-x" data-effacer-tache="${t.id}" title="Sortir de la liste (la tâche reste dans Tâches)" aria-label="Effacer">${ic('x')}</button></header><div class="aq-phrase">${esc(t.titre)}</div><div class="aq-pq"><span>Pourquoi</span>${esc(t.etat === 'alerte' ? (t.motif || 'Voir la vérification') : (t.verdict || `${t.essais}/${t.max_essais} essais sans réussir`))}</div><div class="aq-b"><button class="btn sm" data-task-run="${t.id}">Relancer</button></div></article>`).join('')}
     ${!n ? '<p class="muted ap-vide">Rien n’attend ta réponse.</p>' : ''}
-    ${hist.length ? detailsHtml('hist', `Déjà traitées (${hist.length})`, hist.map(attenteCarte).join('')).replace('class="aq-det"', 'class="dq-hist"') : ''}</div>`;
+    ${hist.length ? detailsHtml('hist', `Déjà traitées (${hist.length})`, hist.map(attenteCarte).join('')).replace('class="aq-det"', 'class="dq-hist"') : ''}
+    ${quoiDeNeufSection()}</div>`;
 }
 // Effacer : une carte (ou un groupe), une tâche, ou tout. Rien n'est exécuté ni accepté (un accord effacé est refusé, un
 // message proposé ne part pas) ; tout reste dans l'historique « Déjà traitées ».
@@ -5027,7 +5272,10 @@ document.addEventListener('click', async e => {
   b.closest('.aq')?.querySelectorAll('button').forEach(x => x.disabled = true);
   const conf = b.closest('.aq')?.querySelector('.aq-conf')?.value || '';
   try { const r = await api(`/api/demandes/${id}`, { method: 'POST', body: { decision, confirmation: conf } }); toast(decision === 'non' ? 'Refusé : l’agent est prévenu' : r.statut === 'en_cours' ? 'Validé : Jacquard exécute l’action et prévient le fil' : r.statut === 'validee' ? 'Validé : l’agent refait l’action' : (r.relance ? 'Autorisé : le fil reprend' : 'Autorisé')); }
-  catch (err) { toast(err.message, 'bad'); b.closest('.aq')?.querySelectorAll('button').forEach(x => x.disabled = false); return; }
+  catch (err) {
+    if (err.status === 409 || err.data?.deja_repondu) { toast(err.message, 'warn'); griserCarteRepondue(b, err.message, err.data?.option_choisie || ''); loadDemandes(); return; }
+    toast(err.message, 'bad'); b.closest('.aq')?.querySelectorAll('button').forEach(x => x.disabled = false); return;
+  }
   S.focusDemande = null; loadPermissions(); loadDemandes();
 });
 document.addEventListener('click', async e => {
@@ -5071,6 +5319,22 @@ async function regPC(el) {
   $('#pc-menu-mode', el)?.addEventListener('click', ev => { ev.stopPropagation(); closeModal(); setTimeout(() => { if (!estPatron()) { toast('Le menu Mode est dans la barre de saisie du fil principal de Jacquard'); return; } pickLevel(); }, 80); });
   $('#pc-on', el)?.addEventListener('click', ev => actionReglage(ev.currentTarget, async () => { const r = await associerCePC({ demande: true }); if (r === 'associe') toast('PC associé'); else if (r === 'autre-pc') toast('Un PC est déjà associé : dissocie-le d’abord', 'warn'); setTimeout(() => el.isConnected && regPC(el), 3000); }));
   $('#pc-off', el)?.addEventListener('click', async () => { if (!await confirmer('Dissocier le PC ? Jacquard ne pourra plus y lancer de commande.')) return; await api('/api/pc', { method: 'DELETE' }).catch(err => toast(err.message, 'bad')); regPC(el); });
+  regChrome(el);
+}
+// Chrome du PC (07/12, server/navigateur-pc.mjs) : l'extension « Jacquard » laisse les agents (tous les moteurs) lire et
+// agir dans le Chrome de l’utilisateur, seulement dans le groupe d'onglets « Jacquard ». Reliée par un code affiché ici.
+async function regChrome(el) {
+  const c = await api('/api/chrome').catch(() => null);
+  if (!c || !el.isConnected) return;
+  const box = document.createElement('div'); box.id = 'chrome-pc';
+  const etat = !c.relie ? 'pas relié' : !c.en_ligne ? `relié, hors ligne${c.vu ? ` (vu ${ago(c.vu)})` : ''} : Chrome fermé ou PC éteint` : c.actif ? `relié et allumé${c.version ? ` · extension ${esc(c.version)}` : ''}` : 'relié, coupé dans l’extension (les agents n’y touchent pas)';
+  box.innerHTML = `<h3 style="margin-top:18px">Chrome du PC</h3>
+    <p class="muted" style="margin-top:0">Avec l’extension Jacquard, les agents (Claude, Gemini, Codex, local) lisent et agissent dans ton Chrome, avec tes connexions, mais seulement dans le groupe d’onglets « Jacquard ». Jamais de compte Google, de paiement ni de mot de passe ; un bouton qui envoie ou publie te demande une carte.</p>
+    <div class="reg-row"><span><span class="lbl">État</span><div class="sub">${etat}</div></span>${c.relie ? '<button class="btn sm" id="chrome-off">Délier</button>' : ''}</div>
+    <div class="reg-row"><span><span class="lbl">Relier</span><div class="sub" id="chrome-code">Installe l’extension (dossier extension-chrome, ou Projets\\jacquard\\installeurs sur le NAS), puis colle ce code dans sa fenêtre.</div></span><button class="btn sm${c.relie ? '' : ' primary'}" id="chrome-on">${c.relie ? 'Nouveau code' : 'Afficher un code'}</button></div>`;
+  el.querySelector('#chrome-pc')?.remove(); el.appendChild(box);
+  $('#chrome-on', box).addEventListener('click', ev => actionReglage(ev.currentTarget, async () => { const r = await api('/api/chrome/code', { method: 'POST', body: {} }); $('#chrome-code', box).innerHTML = `Code : <b style="font-size:1.2em;letter-spacing:.08em">${esc(r.code)}</b> · valable ${r.expire_min} min, une seule fois`; }));
+  $('#chrome-off', box)?.addEventListener('click', async () => { if (!await confirmer('Délier Chrome ? Les agents ne pourront plus utiliser ton navigateur.')) return; await api('/api/chrome', { method: 'DELETE' }).catch(err => toast(err.message, 'bad')); regChrome(el); });
 }
 // Association de CE PC depuis l'appli de bureau. Appli récente (associerAuto) : elle demande elle-même « Oui » sur le PC
 // (fenêtre de Windows), fabrique le jeton et n'envoie que son empreinte. Appli installée plus ancienne : la demande est
@@ -5243,10 +5507,10 @@ const TAUX_EUR = () => S.tauxEur || 0.86;
 const famQuota = m => /gpt|codex|o\d/i.test(m || '') ? 'codex' : 'claude';
 const semUsd = (fam = 'claude') => S.qr?.etalons?.[fam]?.semaine_usd || (fam === 'codex' ? 150 : 1500);
 const partSem = (usdX, fam = 'claude') => usdX == null ? null : 100 * usdX / semUsd(fam);
-const pct = p => p == null ? '—' : p > 0 && p < 0.01 ? '< 0,01 %' : `${(p < 1 ? Math.round(p * 100) / 100 : p < 10 ? Math.round(p * 10) / 10 : Math.round(p)).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'))} %`;
-const eurApi = x => x == null ? '—' : (x * TAUX_EUR()).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', minimumFractionDigits: x * TAUX_EUR() < 1 ? 3 : 2, maximumFractionDigits: x * TAUX_EUR() < 1 ? 3 : 2 });
+const pct = p => p == null ? '—' : p > 0 && p < 0.01 ? '< 0,01 %' : `${(p < 1 ? Math.round(p * 100) / 100 : p < 10 ? Math.round(p * 10) / 10 : Math.round(p)).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'))} %`;
+const eurApi = x => x == null ? '—' : (x * TAUX_EUR()).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', minimumFractionDigits: x * TAUX_EUR() < 1 ? 3 : 2, maximumFractionDigits: x * TAUX_EUR() < 1 ? 3 : 2 });
 const usd = eurApi; // compatibilité : tout montant affiché est en euros (équivalent API indicatif)
-const quandRaz = iso => { if (!iso) return ''; const d = new Date(iso); if (d < Date.now()) return ''; const h = (d - Date.now()) / 3600e3; return h < 20 ? `à ${d.toLocaleTimeString((window.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' })}` : d.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
+const quandRaz = iso => { if (!iso) return ''; const d = new Date(iso); if (d < Date.now()) return ''; const h = (d - Date.now()) / 3600e3; return h < 20 ? `à ${d.toLocaleTimeString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { hour: '2-digit', minute: '2-digit' })}` : d.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
 // Modèle EXACT du tour (02/12, server/modele-trace.mjs) : lu chez le moteur (transcription agy, flux Claude, réponse du
 // local, journal Codex). Badge discret sur chaque réponse ; l'infobulle donne la source de la preuve.
 function nomModeleExact(id) {
@@ -5284,6 +5548,29 @@ function accordLignes(id) {
   }
   return accIdx.map.get(id) || [];
 }
+// Question à plusieurs points (07/12, l’utilisateur : « plus simple ») : chaque point numéroté « 1. … » reçoit Oui / Non ;
+// les choix s'écrivent dans la réponse (« 1 oui, 2 non… »), qui reste modifiable à la main. Valider = oui à tout,
+// Refuser = non à tout. Purs : testés par test/ui/t49-cartes-question.
+function pointsQuestion(texte) {
+  const l = [];
+  for (const ligne of String(texte || '').split(/\n/)) { const m = /^\s*(\d{1,2})[.)]\s+(.+)$/.exec(ligne); if (m) l.push({ n: +m[1], texte: m[2].trim() }); else if (l.length && ligne.trim() && !/^\s*(détail|detail)\b/i.test(ligne)) l.at(-1).texte += ' ' + ligne.trim(); }
+  return l.length >= 2 && l.every((p, i) => p.n === i + 1) ? l : [];
+}
+const texteSansPoints = texte => { const L = String(texte || '').split(/\n/), i = L.findIndex(x => /^\s*\d{1,2}[.)]\s+/.test(x)); return [...L.slice(0, i < 0 ? L.length : i), ...L.slice(i < 0 ? L.length : i).filter(x => /^\s*(détail|detail)\b/i.test(x))].join('\n').trim(); };
+function pointsHtml(q) {
+  const pts = pointsQuestion(q.texte); if (!pts.length) return '';
+  return `<ol class="aq-points" data-aq-points="${q.id}">${pts.map(p => `<li class="aq-pt" data-n="${p.n}"><span class="aq-pt-n">${p.n}</span><span class="aq-pt-t">${esc(p.texte)}</span><span class="aq-on" role="group" aria-label="Point ${p.n}"><button type="button" data-aq-choix="oui" aria-pressed="false">Oui</button><button type="button" data-aq-choix="non" aria-pressed="false">Non</button></span></li>`).join('')}</ol>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('[data-aq-choix]'); if (!b) return;
+  const pt = b.closest('.aq-pt'), ol = b.closest('.aq-points'), carte = b.closest('.aq, .dq'); if (!pt || !ol) return;
+  const deja = b.getAttribute('aria-pressed') === 'true';
+  pt.querySelectorAll('[data-aq-choix]').forEach(x => x.setAttribute('aria-pressed', 'false'));
+  if (!deja) b.setAttribute('aria-pressed', 'true');
+  pt.dataset.choix = deja ? '' : b.dataset.aqChoix;
+  const rep = carte?.querySelector('.aq-rep'); if (!rep) return;
+  rep.value = [...ol.querySelectorAll('.aq-pt')].filter(x => x.dataset.choix).map(x => `${x.dataset.n} ${x.dataset.choix}`).join(', ');
+});
 // Événements du fil (role « evenement ») : une ligne de séparation, dépliable.
 function evenementHtml(m, meta) {
   meta = meta || {};
@@ -5318,7 +5605,7 @@ function evenementHtml(m, meta) {
     const st = q && (a.statut === 'ouverte' || vraiAccord) ? q.statut : (stLignes || a.statut);
     // Demande d'accord du garde encore ouverte : Autoriser / Refuser sur la carte même (un clic, aucun message envoyé).
     if (vraiAccord && q && q.statut === 'ouverte' && q.differee && !q.renforce && (q.type === 'permission' || q.type === 'suppression')) {
-      return `<div class="m-ev acc-carte acc-perm" data-qid="${q.id}"><div class="acc-carte-q">${ic('shield')}<b>${q.type === 'suppression' ? 'Supprimer ?' : 'Est-ce que tu acceptes ?'}</b><a class="acc-q" href="#/attente/${q.id}" title="Ouvrir le détail dans « En attente de toi »">Q${q.id}</a>${heure}</div><div class="acc-carte-t">${esc(q.resume?.phrase || q.titre)}</div><div class="acc-carte-b"><button class="btn sm${q.type === 'suppression' ? ' danger' : ' primary'}" data-dq-rep="${q.id}:oui">Autoriser</button><button class="btn sm" data-dq-rep="${q.id}:non">Refuser</button></div></div>`;
+      return `<div class="m-ev acc-carte acc-perm" data-qid="${q.id}"><div class="acc-carte-q">${ic('shield')}<b>${q.type === 'suppression' ? 'Supprimer ?' : 'Est-ce que tu acceptes ?'}</b><a class="acc-q" href="#/attente/${q.id}" title="Ouvrir le détail dans « En attente de toi »">Q${q.id}</a>${heure}</div><div class="acc-carte-t">${esc(q.resume?.phrase || q.titre)}</div><div class="acc-carte-b"><button class="btn sm${q.type === 'suppression' ? ' danger' : ' primary'}" data-dq-rep="${q.id}:oui">Autoriser</button>${q.toujours ? `<button class="btn sm" data-dq-rep="${q.id}:toujours" title="Autoriser maintenant et ne plus redemander ce genre de commande dans ce projet">Toujours pour ce projet</button>` : ''}<button class="btn sm" data-dq-rep="${q.id}:non">Refuser</button></div></div>`;
     }
     if (vraiAccord && st && st !== 'ouverte') {
       const titre = String(q?.resume?.phrase || q?.titre || m.content).replace(/^Accord demandé : /, '').replace(/\s*→ En attente de toi \(Q\d+\)\s*$/, '');
@@ -5326,7 +5613,7 @@ function evenementHtml(m, meta) {
     }
     // Accord ou question encore ouvert : vraie carte Valider / Refuser dans le fil (comme la carte d'un message à envoyer).
     if (q && q.statut === 'ouverte' && q.attente && (q.type === 'accord' || q.type === 'question')) {
-      return `<div class="m-ev acc-carte aq" data-qid="${q.id}"><div class="acc-carte-q">${ic(q.type === 'question' ? 'chat' : 'shield')}<b>${q.type === 'question' ? 'Question' : 'Est-ce que tu acceptes ?'}</b></div><div class="acc-carte-t">${esc(q.titre)}</div>${q.texte ? `<div class="aq-texte">${esc(q.texte)}</div>` : ''}${q.commande ? `<pre class="perm-cible">${esc(q.commande)}</pre>` : ''}<div class="acc-carte-b">${attenteBoutons(q, 'sm')}</div></div>`;
+      return `<div class="m-ev acc-carte aq ouverte" data-qid="${q.id}"><div class="acc-carte-q">${ic(q.type === 'question' ? 'chat' : 'shield')}<b>${q.type === 'question' ? 'Question' : 'Est-ce que tu acceptes ?'}</b></div><div class="acc-carte-t">${esc(q.titre)}</div>${q.texte ? `<div class="aq-texte">${esc(pointsQuestion(q.texte).length >= 2 ? texteSansPoints(q.texte) : q.texte)}</div>` : ''}${q.type === 'question' ? pointsHtml(q) : ''}${q.commande ? `<pre class="perm-cible">${esc(q.commande)}</pre>` : ''}<div class="acc-carte-b">${attenteBoutons(q, 'sm')}</div></div>`;
     }
     return `<a class="m-ev acc ${esc(st)}" href="#/attente/${a.id}" title="Ouvrir la demande Q${a.id} dans « En attente de toi »"><span class="m-ev-l"></span>${ic(meta.accord.icone || 'shield')}<b title="${esc(m.content)}">${esc(evenementCourt(m.content))}</b>${a.statut === 'ouverte' ? `<span class="acc-st">${esc(ETAT_ACCORD[st] || st)}</span>` : ''}${heure}<span class="m-ev-l"></span></a>`;
   }
@@ -5359,7 +5646,7 @@ async function rafraichirCtx() {
 async function fenetreCtx() {
   const d = await rafraichirCtx(); if (!d) return;
   const b = d.budget || {}, p = d.tokens && d.seuil ? Math.min(100, Math.round(100 * d.tokens / d.seuil)) : 0;
-  const lignes = (d.compactions || []).map(c => `<details class="cx-h"><summary><b>${({ auto: 'Résumé automatique', manuel: '/compact', avant: 'Résumé jusqu’à un message', apres: 'Résumé à partir d’un message', passation: 'Passation de relais', cli: 'Résumé de Claude Code' })[c.declencheur] || c.declencheur}</b> · messages #${c.de_message}–#${c.a_message}${c.tokens_avant ? ` · ${fmtTok(c.tokens_avant)} avant` : ''} · ${new Date(c.cree_le).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' })}${c.actif ? '' : ' · <span class="muted">désactivé (retour arrière)</span>'}</summary><div class="m-body">${md(c.resume || '')}</div></details>`).join('') || '<p class="muted">Aucun résumé pour l’instant.</p>';
+  const lignes = (d.compactions || []).map(c => `<details class="cx-h"><summary><b>${({ auto: 'Résumé automatique', manuel: '/compact', avant: 'Résumé jusqu’à un message', apres: 'Résumé à partir d’un message', passation: 'Passation de relais', cli: 'Résumé de Claude Code' })[c.declencheur] || c.declencheur}</b> · messages #${c.de_message}–#${c.a_message}${c.tokens_avant ? ` · ${fmtTok(c.tokens_avant)} avant` : ''} · ${new Date(c.cree_le).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' })}${c.actif ? '' : ' · <span class="muted">désactivé (retour arrière)</span>'}</summary><div class="m-body">${md(c.resume || '')}</div></details>`).join('') || '<p class="muted">Aucun résumé pour l’instant.</p>';
   await chargerQuotasRapides();
   $('#modal').innerHTML = `<div class="dialog cx-dialog"><div class="dialog-h">Contexte et consommation du fil</div><div class="dialog-b">
     <div class="cx-sec"><div class="cx-t">Contexte</div><div class="u-l"><span>${d.tokens ? fmtTok(d.tokens) : '—'} tokens au dernier appel</span><span>${p} % du seuil (${fmtTok(d.seuil)})</span></div><div class="q-bar big"><span class="${p > 90 ? 'bad' : p > 70 ? 'warn' : ''}" style="width:${p}%"></span></div>
@@ -5394,9 +5681,15 @@ async function commandeSlash(text) {
 // « /oublie X » (lot E, server/memoire-oubli.mjs) : la liste des lignes trouvées, toutes cochées ; rien n'est retiré avant
 // « Oublier ». Rien de ce dialogue n'entre dans le fil (seulement « N ligne(s) retirée(s) » après confirmation).
 function dialogueOubli(r) {
-  if (!r.total) { toast(`Rien à oublier : aucune ligne de mémoire ne parle de « ${r.texte} »`); return; }
   const d = document.createElement('div');
   d.id = 'confiance';
+  if (!r.total) { // retour visible et durable (un toast bref passait inaperçu : « disparaît sans retour »)
+    d.innerHTML = `<div class="dialog oubli"><div class="dialog-h">Rien à oublier</div><div class="dialog-b"><p>Aucune ligne de mémoire ne parle de « ${esc(r.texte)} ». Essaie avec quelques mots exacts du souvenir.</p></div><div class="dialog-f"><button type="button" class="btn primary" data-non>OK</button></div></div>`;
+    document.body.append(d);
+    d.querySelector('[data-non]').onclick = () => d.remove();
+    d.addEventListener('click', e => { if (e.target === d) d.remove(); });
+    return;
+  }
   d.innerHTML = `<form class="dialog oubli"><div class="dialog-h">Oublier « ${esc(r.texte)} »</div><div class="dialog-b">
     <p class="muted">${r.total} ligne(s) dans ${r.fichiers} fichier(s). Décoche ce qu’il faut garder. Les lignes cochées seront retirées pour de bon, et le journal ne notera que leur nombre.</p>
     <div class="oubli-l">${r.lignes.map(l => `<label><input type="checkbox" value="${esc(l.id)}" checked> <span><b>${esc(l.fichier)}</b>${l.prive ? ' · privé' : ''} · ligne ${l.n}<br>${esc(l.ligne)}</span></label>`).join('')}</div>
@@ -5479,7 +5772,17 @@ document.addEventListener('click', async e => {
 function surEvCtx(ev, here) {
   switch (ev.type) {
     case 'conso': S.conso[ev.thread_id] = ev; if (here) { rendreChipsCtx(); const el = $('.m-bot .live-conso'); if (el) el.textContent = consoTexte(ev); } break;
-    case 'compaction': if (here) { if (ev.etat === 'en_cours') { S.ctx = { ...(S.ctx || {}), en_cours: true }; rendreChipsCtx(); toast('Contexte long : résumé en cours…'); } else rafraichirCtx(); } break;
+    case 'compaction':
+      // La mesure en direct précède le résumé. La prochaine mesure provient du contexte recalculé par le serveur.
+      if (ev.etat === 'fini' && S.conso[ev.thread_id]) delete S.conso[ev.thread_id].contexte;
+      if (here) {
+        if (ev.etat === 'en_cours') {
+          S.ctx = { ...(S.ctx || {}), en_cours: true };
+          rendreChipsCtx();
+          toast('Contexte long : résumé en cours…');
+        } else rafraichirCtx();
+      }
+      break;
     case 'arret_demande': if (here) toast(ev.raison === 'contexte' ? 'Contexte plein : l’agent termine son étape et écrit sa fiche de passation' : 'Filet de sécurité : l’agent a continué malgré l’avertissement, il termine son étape et le fil sera mis en pause', 'warn'); break;
     case 'pause_filet': loadDemandes(); if (here) { rafraichirCtx(); loadThread(ev.thread_id).then(() => renderConv($('#view'))); } else toast('Un fil a été mis en pause par le filet de sécurité (emballement)', 'warn'); break;
     case 'quota': S.qr = null; break;
@@ -5526,7 +5829,7 @@ function quotasRoutageHtml() {
   const etatNiv = q => q.routage?.niveaux ? NIV_QUOTA.map(([n, lib]) => { const x = q.routage.niveaux[n]; return x ? `<span class="tag ${x.ok ? '' : 'warn'}" title="réserve ${x.reserve} % restant">${lib} : ${x.ok ? 'oui' : 'autre moteur'}</span>` : ''; }).join('') : '';
   if (!qs.length) return `<div id="seuils-quota">${seuilsQuotaHtml()}</div>`;
   return `<div id="seuils-quota">${seuilsQuotaHtml()}</div><div class="u-sec"><div class="u-t">Quotas et routeur <span class="muted">· part restante de la pire fenêtre ; au-delà de ${qs[0]?.routage?.seuil ?? 90} % utilisés, l’abonnement passe aussi en dernier dans toutes les chaînes automatiques</span></div>
-    ${qs.map(q => `<div class="u-q"><b>${esc(provName(q.provider))}</b>${q.routage?.restant != null ? `<span class="tag">${q.routage.restant} % restant</span>` : ''}${q.routage?.evite ? `<span class="tag warn">évité (${esc(q.routage.fenetre)} ${Math.round(q.routage.pct)} %)</span>` : ''}${etatNiv(q)}<span class="muted">${(q.fenetres || []).length ? q.fenetres.map(w => `${esc(w.nom)} ${w.usedPct != null ? Math.round(w.usedPct) + ' %' : '?'}${w.resetsAt ? ` (${new Date(w.resetsAt).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', hour: '2-digit', minute: '2-digit' })})` : ''}`).join(' · ') : esc(q.erreur || 'pas de mesure')}</span>
+    ${qs.map(q => `<div class="u-q"><b>${esc(provName(q.provider))}</b>${q.routage?.restant != null ? `<span class="tag">${q.routage.restant} % restant</span>` : ''}${q.routage?.evite ? `<span class="tag warn">évité (${esc(q.routage.fenetre)} ${Math.round(q.routage.pct)} %)</span>` : ''}${etatNiv(q)}<span class="muted">${(q.fenetres || []).length ? q.fenetres.map(w => `${esc(w.nom)} ${w.usedPct != null ? Math.round(w.usedPct) + ' %' : '?'}${w.resetsAt ? ` (${new Date(w.resetsAt).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { weekday: 'short', hour: '2-digit', minute: '2-digit' })})` : ''}`).join(' · ') : esc(q.erreur || 'pas de mesure')}</span>
       <span class="muted">Compté par Jacquard : 5 h ${q.compteur_local?.cinq_heures?.appels ?? 0} tours, ${fmtTok(q.compteur_local?.cinq_heures?.tokens || 0)} tokens · 7 j ${q.compteur_local?.semaine?.appels ?? 0} tours, ${fmtTok(q.compteur_local?.semaine?.tokens || 0)} tokens</span></div>`).join('')}</div>`;
 }
 // ---------- Orchestration visible (banc A1/A2) : lignes de fils sous le message, vue Manager, raccourcis ----------
@@ -5601,8 +5904,8 @@ function renderManager(v, maj = false) {
   const actif = n => ['en_cours', 'file', 'attend'].includes(n.etat);
   const sousArbre = n => [n, ...tous.filter(k => k.parent_thread_id === n.id).flatMap(sousArbre)];
   let racines = tous.filter(n => !n.parent_thread_id);
-  // Un fil en échec demande ton attention (Relancer) : il reste visible dans « En ce moment » (banc réel, 30/11).
-  if (S.mgFiltre === 'actifs') racines = racines.filter(r => sousArbre(r).some(n => actif(n) || n.etat === 'a_relire' || n.etat === 'echec'));
+  // « En ce moment » = ce qui tourne, est en file ou attend l’utilisateur (06/12 : les fils finis, à relire ou en échec vont dans « Dernières 24 h »).
+  if (S.mgFiltre === 'actifs') racines = racines.filter(r => sousArbre(r).some(actif));
   racines.sort((a, b) => (b.maj_le || '').localeCompare(a.maj_le || ''));
   const ligne = (n, niv) => {
     const ouvrir = n.kind === 'sous-agent' ? '' : `data-thread-go="${esc(n.project_id)}:${esc(n.id)}"`;
@@ -5629,7 +5932,7 @@ function renderManager(v, maj = false) {
   // activité, lien. Le reste (profondeur, budget, jetons, workflows, limites) est replié dans « Détails techniques ».
   const ETAT_SIMPLE = { file: 'attend son tour', en_cours: 'travaille', attend: 'attend ton accord', a_relire: 'à relire', fini: 'terminé', echec: 'a échoué', arrete: 'arrêté' };
   // #96 : coût en euros (équivalent API) de la session en cours de l'agent et de tout son fil.
-  const eurC = x => x.toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', minimumFractionDigits: x > 0 && x < 0.1 ? 3 : 2, maximumFractionDigits: x > 0 && x < 0.1 ? 3 : 2 });
+  const eurC = x => x.toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { style: 'currency', currency: 'EUR', minimumFractionDigits: x > 0 && x < 0.1 ? 3 : 2, maximumFractionDigits: x > 0 && x < 0.1 ? 3 : 2 });
   const coutAgentTxt = n => n.cout_session_eur == null && n.cout_fil_eur == null ? '' : `<span class="ag-cout" title="Coût en équivalent API (tes abonnements ne sont pas facturés à l’usage) : session en cours de l’agent, puis tout son fil">${n.cout_session_eur != null ? `${eurC(n.cout_session_eur)} cette session` : ''}${n.cout_session_eur != null && n.cout_fil_eur != null && n.cout_fil_eur !== n.cout_session_eur ? ' · ' : ''}${n.cout_fil_eur != null && n.cout_fil_eur !== n.cout_session_eur ? `${eurC(n.cout_fil_eur)} en tout` : ''}</span>`;
   const carte = (n, niv) => {
     const nom = n.kind === 'coordinateur' ? (n.project_id === ROOT_PID ? 'Conversation principale' : `Pilote · ${n.projet}`) : n.titre;
@@ -5765,7 +6068,7 @@ async function chargerContexteAuto() {
   const i = await api(`/api/projects/${S.pid}/contexte-auto`).catch(() => null);
   if (!i) { el.innerHTML = ''; return; }
   const src = i.sources?.fils?.length ? ` · sources : ${i.sources.fils.map(f => `<a href="#/p/${encodeURIComponent(S.pid)}/t/${f.id}">${esc(f.titre || f.id)}</a>`).join(', ')}` : '';
-  el.innerHTML = `<div class="cx-auto-l">${ic('brain')}<span>${i.maj_le ? `Fiche du projet mise à jour le ${new Date(i.maj_le).toLocaleString((window.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' })}${i.modele ? ` (${esc(i.modele)})` : ''}${src}` : 'Fiche du projet pas encore générée : elle se crée après la première activité significative.'}${i.prevue ? ' · mise à jour prévue' : ''}${i.en_cours ? ' · mise à jour en cours…' : ''}</span><button class="btn sm" id="cx-auto-maj">Mettre à jour maintenant</button></div>
+  el.innerHTML = `<div class="cx-auto-l">${ic('brain')}<span>${i.maj_le ? `Fiche du projet mise à jour le ${new Date(i.maj_le).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR'), { dateStyle: 'short', timeStyle: 'short' })}${i.modele ? ` (${esc(i.modele)})` : ''}${src}` : 'Fiche du projet pas encore générée : elle se crée après la première activité significative.'}${i.prevue ? ' · mise à jour prévue' : ''}${i.en_cours ? ' · mise à jour en cours…' : ''}</span><button class="btn sm" id="cx-auto-maj">Mettre à jour maintenant</button></div>
     ${i.proposition ? `<details class="cx-auto-p" open><summary>Mise à jour proposée (tu as modifié la fiche à la main : elle n’est pas écrasée)</summary><div class="m-body">${md(i.proposition)}</div><button class="btn sm primary" id="cx-auto-ok">Remplacer ma version par celle-ci</button></details>` : ''}`;
   $('#cx-auto-maj').onclick = async () => { const b = $('#cx-auto-maj'); b.disabled = true; b.textContent = 'Mise à jour…'; try { const r = await api(`/api/projects/${S.pid}/contexte-auto/maj`, { method: 'POST', body: {} }); toast(r.resultat === 'propose' ? 'Proposition prête : ta version manuelle n’a pas été touchée' : 'Fiche du projet mise à jour'); S.proj = await api(`/api/projects/${encodeURIComponent(S.pid)}`); renderView(); } catch (err) { toast(err.message, 'bad'); b.disabled = false; } };
   $('#cx-auto-ok')?.addEventListener('click', async () => { try { await api(`/api/projects/${S.pid}/contexte-auto/accepter`, { method: 'POST', body: {} }); toast('Fiche remplacée'); S.proj = await api(`/api/projects/${encodeURIComponent(S.pid)}`); renderView(); } catch (err) { toast(err.message, 'bad'); } });

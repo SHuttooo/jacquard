@@ -7,6 +7,7 @@
 import { readFileSync, appendFileSync, realpathSync, existsSync, mkdirSync, copyFileSync, statSync, readdirSync, lstatSync, writeFileSync } from 'node:fs';
 import { resolve, isAbsolute, relative, dirname, basename } from 'node:path';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { estEcritureConnecteur } from './droits.mjs';
 import { suppressionsPS, tempCreeParLaCommande, sousTemp } from './lecteur-ps.mjs';
 
@@ -58,6 +59,14 @@ if (tool === 'mcp__jacquard__utiliser_outil') {
 // Jacquard « patron » (fil principal de l’utilisateur) : au lieu de refuser, le garde DEMANDE à l’utilisateur (comme Claude Code),
 // et seulement pour la classe ACCORD (garde v2, plus bas). Les règles absolues (abs) restent des refus sans appel.
 const PATRON = process.env.JACQUARD_MODE === 'patron';
+// Garde par ISOLEMENT (07/12, noyau/garde-isolement) : la commande Bash d'un agent (hors patron) tourne dans un bac qui ne
+// voit que son projet ou son chantier, son TMPDIR et le code en lecture (server/bac-isole.mjs) ; le runner pose
+// JACQUARD_ISOLEMENT=1 seulement quand ce bac est en place. Le garde ne lit alors plus le CONTENU de la commande pour
+// deviner ce qu'elle lit (chemins sensibles, jokers, encodages, heredoc, scripts, dossiers verrouillés, chemins hors du
+// projet, doutes) : ce qui n'est pas monté n'existe pas, et l'écriture hors des dossiers montés est impossible. Il juge
+// toujours les SORTIES : liste noire, réseau et envois, git push, docker, agents CLI, commandes interdites, variables
+// secrètes, suppressions dans les racines, liste blanche des projets hors code.
+const ISOLE = tool === 'Bash' && !PATRON && process.env.JACQUARD_ISOLEMENT === '1';
 const demandes = [];
 let exterieurDemande = false; // une raison « EXTÉRIEUR » est dans demandes (jamais une règle « toujours »)
 let suppression = false;
@@ -127,9 +136,58 @@ const dansTmp = p => !!TMP_PROJET && dedans(real(p), [TMP_PROJET]) && !dedans(re
 // passé à un shell (bash -c, sh, eval) ou si le code lance des commandes (system, subprocess…), on garde tout.
 const SHELL_INTERP = /\b(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|xargs|ssh|docker|kubectl|su|sudo)\b/i;
 const LANCE_CMD = /\b(system|popen|subprocess|spawn|exec(Sync|File)?|child_process|os\.remove|unlink|rmtree|rmSync|writeFile)/i;
+// Heredoc à délimiteur entre guillemets (<<'E', <<"E") : son corps est du texte pur, le shell n'y fait aucune expansion
+// (accord de l’utilisateur le 06/12 : « ok garde heredoc », faux refus du fil b1d74dc1). Il n'est donc lu ni comme chemins ni
+// comme sous-commandes. Exceptions : corps donné à un programme qui exécute du texte (shell, eval, ssh, docker, psql…),
+// gardé en entier. Le code donné à python3 -, node -… reste jugé par l'analyse de l'interpréteur (jugerCode, sur la
+// commande d'origine). Un heredoc sans guillemets (<<E) peut contenir $(…) : il reste lu en entier.
+const EXECUTE_TEXTE = /\b(bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|eval|xargs|source|su|sudo|doas|ssh|scp|docker|podman|kubectl|nsenter|psql|mysql|sqlite3|at|crontab|tclsh|expect)\b|(^|[\s;&|])\.(?=\s)/i;
+// Relecture Gemini du 07/12 : bash n'ouvre AUCUN heredoc si « << » est dans un commentaire (# <<'E') ou entre guillemets
+// (" <<'E' "), et ne le ferme que sur le délimiteur seul (tabulations permises avec <<- seulement) : les lignes suivantes
+// s'exécutent. Dans le doute, le texte n'est jamais retiré (il reste lu par le garde).
+// Lecture du début de ligne comme bash : guillemets simples/doubles, $( … ) (le code y redevient actif, même entre
+// guillemets : git commit -m "$(cat <<'E' …)"), \ qui protège un caractère, # qui ouvre un commentaire en début de mot.
+const codeActif = avant => {
+  const pile = ['c'];
+  for (let i = 0; i < avant.length; i++) {
+    const x = avant[i], h = pile[pile.length - 1];
+    if (h === 's') { if (x === "'") pile.pop(); continue; }
+    if (x === '\\') { i++; continue; }
+    if (x === '$' && avant[i + 1] === '(') { pile.push('c'); i++; continue; }
+    if (h === 'd') { if (x === '"') pile.pop(); continue; }
+    if (x === '"') pile.push('d'); else if (x === "'") pile.push('s');
+    else if (x === ')' && pile.length > 1) pile.pop();
+    else if (x === '#' && (i === 0 || /[\s;&|(]/.test(avant[i - 1]))) return false;
+  }
+  return pile[pile.length - 1] === 'c';
+};
+const heredocSur = (avant, reste, tiret, blancAvant, blancApres) => codeActif(avant) && !blancApres && !(blancAvant && (!tiret || /[^\t]/.test(blancAvant)));
+function sansCorpsCite(c) {
+  return String(c).replace(/^([^\n]*?)<<(-?)[ \t]*(['"])([A-Za-z_][\w-]*)\3([^\n]*)\n([\s\S]*?)\n([ \t]*)\4([ \t]*)(?=\n|$)/gm, (tout, avant, tiret, q, nom, reste, corps, blancAvant, blancApres) => {
+    const recoit = avant.split(/&&|\|\||;|\|/).pop();
+    // Relecture adverse du 07/12 : le texte d'un heredoc peut devenir des noms de fichiers ou du code (while read …
+    // done <<'E', $(cat <<'E'), mapfile, exec 3<<'E', | awk -f /dev/stdin…), et un délimiteur collé (<<'E'X : bash
+    // attend « EX ») ne finit pas là où l'on croit. Le corps n'est donc retiré QUE s'il va dans un fichier (cat > f,
+    // cat <<'E' > f, tee f) ou s'il est le code de python3 - / node - (jugé par l'analyse de l'interpréteur), sans tube,
+    // sans sous-commande ni exec sur la ligne. Sinon il est gardé en entier, comme avant le 06/12.
+    if (/^[^\s;&|<>)]/.test(reste) || /\||[<>]\(|\$\(|`/.test(reste) || /\$\(|`|[<>]\(|\bexec\b/.test(avant)) return tout;
+    if (!heredocSur(avant, reste, tiret, blancAvant, blancApres)) return tout;
+    const puits = (/^\s*cat\b[^|]*$/.test(recoit) && />/.test(recoit + reste)) || /^\s*tee(\s+-a)?\s+[^\s|;&<>-]/.test(recoit)
+      || /^\s*(python[\d.]*|pypy3?|node|nodejs|deno|bun)(\s+-)?\s*$/i.test(recoit);
+    if (!puits) return tout;
+    // Code d'un interpréteur qui lance des commandes ou écrit par un appel système (os.system, subprocess, writeFile…) :
+    // gardé, pour que ses chemins restent vus par les contrôles d'écriture (Brut, Suivi, dossiers intouchables).
+    // Relecture Gemini du 07/12 : le code d'un interpréteur n'est retiré que s'il reste DANS le projet (chemins relatifs
+    // simples). Chemin absolu, ~, .., environnement, décodage, chemin construit ou chaînes collées : gardé et lu.
+    const interp = /\b(python[\d.]*|pypy3?|node|nodejs|deno|bun|perl|ruby|php)\b/i.test(recoit);
+    const horsProjet = /(^|[^\w.])(\/(mnt|volume\d*|home|root|app|srv|data|tmp|etc|run|var|proc|usr|opt)\b|~[\/\\]|[A-Za-z]:[\\/]|\.\.[\/\\])|\$HOME|expanduser|environ|getenv|homedir|process\.env|chr\s*\(|fromCharCode|b64decode|base64|codecs|fromhex|os\.path\.join|path\.(join|resolve)|Path\s*\(|['"]\s*\+\s*['"]/.test(corps);
+    const lance = interp && (LANCE_CMD.test(corps) || horsProjet);
+    return lance || EXECUTE_TEXTE.test(recoit) || EXECUTE_TEXTE.test(reste) ? tout : `${avant}<<HEREDOC (texte)${reste}`;
+  });
+}
 function texteShell(c) {
-  let t = String(c).replace(/^([^\n]*?)<<-?\s*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n([\s\S]*?)\n\s*\3\s*(?=\n|$)/gm,
-    (tout, avant, q, nom, reste, corps) => (SHELL_INTERP.test(avant + reste) || LANCE_CMD.test(corps)) ? tout : `${avant}<<HEREDOC${reste}`);
+  let t = String(c).replace(/^([^\n]*?)<<(-?)[ \t]*(['"]?)([A-Za-z_]\w*)\3([^\n]*)\n([\s\S]*?)\n([ \t]*)\4([ \t]*)(?=\n|$)/gm,
+    (tout, avant, tiret, q, nom, reste, corps, bA, bP) => (!heredocSur(avant, reste, tiret, bA, bP) || SHELL_INTERP.test(avant + reste) || LANCE_CMD.test(corps)) ? tout : `${avant}<<HEREDOC${reste}`);
   if (!SHELL_INTERP.test(t) && !LANCE_CMD.test(t) && !/\b(python3?|node|perl|ruby|php|deno|bun)\s+(-c|-e|--eval)\b/i.test(t)) t = t.replace(/'[^'\n]*'|"(?:\\.|[^"\\\n])*"/g, m => m[0] === "'" ? '""' : `"${(m.match(/\$\([^)]*\)?|`[^`]*`?/g) || []).join(' ; ')}"`);
   return t;
 }
@@ -482,6 +540,45 @@ function neutraliser(c, { python = true, motifs = false } = {}) {
     const s = lireSeg(seg);
     if (!motifs && s.nom !== 'git' && !estPython(s.nom)) continue;
     for (const m of motifsDe(s, { python })) zones.push(/^(--message=|-m.)/.test(m.val) && s.nom === 'git' ? { ...m, remplace: m.val.startsWith('--') ? "--message=''" : "-m ''" } : m);
+  }
+  let t = String(c);
+  for (const z of zones.sort((x, y) => y.debut - x.debut)) t = t.slice(0, z.debut) + (z.remplace || "''") + t.slice(z.fin);
+  return t;
+}
+
+// Noyau garde 08/12 (P-022/P-031, fiche ce6bfe843d64) : « cp » SANS ÉCRASER vers un dossier central (Travail, Suivi…) est
+// un ajout, pas une destruction : une seule commande cp, chemins écrits en clair (ni variable ni joker), sans -f/--force
+// ni -r, et aucun fichier d'arrivée n'existe déjà (ou cp -n / --no-clobber / --update=none). Tout le reste : règle d'avant.
+function copieSansEcraser(c) {
+  const m = parcourir(String(c || ''));
+  if (!m || m.length !== 1) return false;
+  const { s, base } = m[0];
+  if (s.nom !== 'cp' || s.redirs?.length || s.affect?.length || s.args.some(a => a.dyn || a.joker)) return false;
+  const opts = s.args.filter(a => /^-/.test(a.val)).map(a => a.val), fic = s.args.filter(a => !/^-/.test(a.val)).map(a => resolve(base, a.val));
+  if (fic.length < 2 || opts.some(o => !/^(-n|-p|-v|--no-clobber|--update=none|--preserve(=[\w,]+)?|-[npv]+)$/.test(o))) return false;
+  const dest = fic.pop();
+  let dossier = false; try { dossier = statSync(dest).isDirectory(); } catch {}
+  if (!dossier && fic.length !== 1) return false;
+  if (fic.some(f => { try { return !statSync(f).isFile(); } catch { return true; } })) return false;
+  const arrivees = dossier ? fic.map(f => resolve(dest, basename(f))) : [dest];
+  return arrivees.every(a => !existsSync(a));
+}
+
+// Noyau garde 08/12 : commande sans ses textes INERTES, pour les interdits. Comme neutraliser() d'avant (message de commit,
+// code de python -c, jugé à part par jugerPython), plus les textes qui ne s'exécutent jamais : motif de grep/rg/ag/ack,
+// ensembles de tr, exclusions de find, expression de sed PURE (s/…/…/, y/…/…/ ; jamais une expression avec e, w, r…).
+// Le programme d'awk et le code de perl -e restent lus : ils peuvent lancer des commandes (system, backticks).
+function sansTextesInertes(c) {
+  const segs = decouper(c); if (!segs) return String(c);
+  const zones = [];
+  for (const seg of segs) {
+    const s = lireSeg(seg), n = s.nom.toLowerCase();
+    const inerte = /^(grep|egrep|fgrep|zgrep|rg|ag|ack|tr|find|git)$/.test(n) || estPython(s.nom) || n === 'sed';
+    if (!inerte) continue;
+    for (const m of motifsDe(s, { python: true })) {
+      if (n === 'sed' && !exprSedPure(m.val)) continue;
+      zones.push(/^(--message=|-m.)/.test(m.val) && n === 'git' ? { ...m, remplace: m.val.startsWith('--') ? "--message=''" : "-m ''" } : m);
+    }
   }
   let t = String(c);
   for (const z of zones.sort((x, y) => y.debut - x.debut)) t = t.slice(0, z.debut) + (z.remplace || "''") + t.slice(z.fin);
@@ -1224,7 +1321,15 @@ function analyserPS(c) {
 // drive_creer, drive_modifier, sheets_ecrire, docs_ajouter_texte, taches_ajouter (ÉCRITURE dans le compte de l’utilisateur :
 // directe seulement si la cible n'est partagée avec personne, sinon carte, décidé par le serveur) ; drive_partager et
 // drive_supprimer (TOUJOURS une carte : permissions = carte EXTÉRIEUR, corbeille = carte ; aucune exécution directe).
-const OUTILS_JACQUARD = new Set(('deuxieme_avis voir_image brouillon services_nas docker_nas mes_capacites reagir pc_ouvrir pc_lire pc_recuperer_fichier pc_deposer_fichier pc_deplacer pc_recuperer_dossier pc_taches pc_tache_chemin navigateur_voir navigateur_aller navigateur_agir trancher_demande telecharger recuperer_telechargement plan_du_fil ranger_fait_prive memoriser lire_fait_prive demander_permission chercher_archive lire_fil etat_fournisseurs demander_modele_local changer_modele consulter_modele generer_image lister_images executer_code lancer_fil allocations ajuster_allocation limites_delegation lister_workflows lancer_workflow preparer_version regler_connecteurs classement_modeles demander_dossier gerer_projet proposer_choix programmer_rappel lire_contexte_projet lire_memoire lire_profil lire_skill lecture_rapide fiche_projet lister_projets chercher_mails lire_mail demander_a_utilisateur fait_pour_utilisateur livrer_chantier deployer_next etat_chantiers lancer_audit arreter_fil signaler_bug_harnais lister_fils voir_attente demandes_en_attente creer_sous_harnais ou_travailler confier_au_cloud suivre_cloud executer_sur_pc revenir_en_arriere proposer_competence ecrire_a_un_fil ecrire_a_un_projet lire_boite creer_tache importer_conversations chercher_conversations lister_taches proposer_envoi retirer_envoi chercher_lecons creer_projet changer_architecture afficher_fichier ouvrir_projet ouvrir_fil deplacer_fil brouillon_mail lire_agenda proposer_evenement chercher_outil utiliser_outil executer_script lire_instructions noter_amelioration comptes_google chercher_drive lire_fichier_drive lire_taches chercher_contacts chercher_youtube lire_youtube proposer_google bibliotheque affecter_role pdf_operation diagramme video_monter sous_titrer image_traiter animation_rendre modele_3d convertir_document lire_page file_next_ajouter file_next_voir file_next_prendre file_next_liberer programmer_recurrent lister_recurrents supprimer_recurrent telecharger_pieces_jointes immich_importer drive_lister_recents drive_creer drive_modifier drive_telecharger drive_partager drive_supprimer sheets_lire sheets_ecrire docs_ajouter_texte taches_ajouter').split(' '));
+// creer_zip (Fiche 8a, 07/12, server/creer-zip.mjs, docs/proposition-noyau-creer-zip.md) : archive .zip DANS le projet, sources
+// et destination confinées au projet (realpath), secrets et zones protégées refusés, tailles plafonnées ; aucune commande.
+// forge (07/12 soir, phrase de l’utilisateur : « OK, noyau, garde : mes agents poussent librement sur les branches de travail de
+// ma forge Forgejo ; main, push forcé et suppression de branche restent une carte ») : server/forge-agents.mjs, jeton côté
+// serveur seulement ; poussée NON forcée d'une branche de travail ; main, master, refs/, +, :, .. et suppression refusés par
+// l'outil lui-même (plus strict qu'une carte : c'est l’utilisateur qui les fait). git push dans une commande reste une carte.
+// noter_skill (07/12 soir, « ok noyau avis skills » de l’utilisateur) : avis 1-5 et retour court d’un fil sur les skills et rôles
+// qu’il a utilisés, rangés en base par server/skills-avis.mjs ; rien ne sort, aucun fichier écrit par l’agent.
+const OUTILS_JACQUARD = new Set(('deuxieme_avis voir_image image_regarder brouillon services_nas docker_nas mes_capacites reagir pc_ouvrir pc_lire pc_recuperer_fichier pc_deposer_fichier pc_deplacer pc_recuperer_dossier pc_taches pc_tache_chemin navigateur_voir navigateur_aller navigateur_agir trancher_demande telecharger recuperer_telechargement plan_du_fil ranger_fait_prive memoriser lire_fait_prive demander_permission chercher_archive lire_fil etat_fournisseurs demander_modele_local changer_modele consulter_modele generer_image image_comparer lister_images executer_code lancer_fil allocations ajuster_allocation limites_delegation lister_workflows lancer_workflow preparer_version regler_connecteurs classement_modeles demander_dossier gerer_projet proposer_choix programmer_rappel lire_contexte_projet lire_memoire lire_profil lire_skill chercher_skill proposer_skill lecture_rapide fiche_projet lister_projets chercher_mails lire_mail demander_a_utilisateur fait_pour_utilisateur livrer_chantier deployer_next etat_chantiers lancer_audit arreter_fil signaler_bug_harnais lister_fils voir_attente demandes_en_attente creer_sous_harnais ou_travailler confier_au_cloud suivre_cloud executer_sur_pc revenir_en_arriere proposer_competence ecrire_a_un_fil ecrire_a_un_projet lire_boite creer_tache importer_conversations chercher_conversations lister_taches proposer_envoi retirer_envoi chercher_lecons creer_projet changer_architecture afficher_fichier ouvrir_projet ouvrir_fil deplacer_fil brouillon_mail lire_agenda proposer_evenement chercher_outil utiliser_outil executer_script lire_instructions noter_amelioration comptes_google chercher_drive lire_fichier_drive lire_taches chercher_contacts chercher_youtube lire_youtube proposer_google bibliotheque affecter_role pdf_operation diagramme video_monter sous_titrer image_traiter animation_rendre modele_3d convertir_document creer_zip lire_page trouver_dans_page chercher_web file_next_ajouter file_next_voir file_next_prendre file_next_liberer programmer_recurrent lister_recurrents supprimer_recurrent telecharger_pieces_jointes immich_importer drive_lister_recents drive_creer drive_modifier drive_telecharger drive_partager drive_supprimer sheets_lire sheets_ecrire docs_ajouter_texte taches_ajouter lister_objectifs forge noter_skill').split(' '));
 
 {
   const constats = [];
@@ -1245,7 +1350,8 @@ const OUTILS_JACQUARD = new Set(('deuxieme_avis voir_image brouillon services_na
   }
   const noirs = constats.filter(x => x.type === 'noir');
   if (noirs.length) abs(`liste noire : ${noirs[0].raison}`);
-  const ext = constats.find(x => x.type === 'ext') || constats.find(x => x.type === 'doute');
+  // Isolement : un « doute » (code masqué, script illisible, nom calculé) ne sort pas du bac ; seule une sortie reconnue compte.
+  const ext = constats.find(x => x.type === 'ext') || (ISOLE ? null : constats.find(x => x.type === 'doute'));
   // executer_code et executer_sur_pc : le SERVEUR dépose déjà la carte (bac à sable : garde du bac ; PC : toujours) ; ici,
   // seule la liste noire compte, pour ne pas faire deux cartes pour la même commande.
   if (ext && !/^mcp__jacquard__executer_(code|sur_pc)$/.test(tool)) {
@@ -1333,14 +1439,26 @@ if (process.env.JACQUARD_LECTURE_PRIVEE !== '1') {
     if (tool === 'Glob' && ti.pattern) { const bg = baseGlob(ti.pattern, p); if (estVerrou(bg) || contientVerrou(bg)) abs(`${MSGP} — motif « ${ti.pattern} » : cherche dans un sous-dossier précis, pas dans un dossier qui en contient un verrouillé`); }
     if (['Glob', 'Grep'].includes(tool) && contientVerrou(p || cwd)) abs(`${MSGP} — cherche dans un sous-dossier précis (ex. Suivi/journal), pas dans un dossier qui en contient un verrouillé`);
   }
-  if (tool === 'Bash' || tool === 'PowerShell' || tool === 'mcp__jacquard__executer_code') {
+  // Isolement : Suivi/_prive et Brut ne sont pas montés dans le bac.
+  if ((tool === 'Bash' && !ISOLE) || tool === 'PowerShell' || tool === 'mcp__jacquard__executer_code') {
     const c = String(ti.command || ti.commande || '');
-    const plat = c.replace(/['"\\`]/g, '').replace(/\/{2,}/g, '/');
+    // Noyau garde 08/12 (fiche 7620e996f12d) : le corps d'un heredoc qui va dans un FICHIER (cat <<'E' > f, tee f) est du
+    // texte et n'est plus lu ici ; un corps donné à un shell ou à un interpréteur reste lu (sansCorpsCite le garde).
+    const plat = sansCorpsCite(c).replace(/['"\\`]/g, '').replace(/\/{2,}/g, '/');
     if (/_prive|Brut\/+(conversations|corpus\/+proprio)/i.test(plat)) abs(MSGP);
     // Motifs (expression de grep/sed/awk, ensembles de tr, exclusions de find, message de commit) : pas des chemins (29/11).
     // Le nom d'un dossier verrouillé écrit en clair dans un motif reste vu par « plat » ci-dessus.
-    const cV = neutraliser(c, { python: false, motifs: true });
-    const jetons = [...cV.matchAll(/(?:^|[\s"'=(><|;&])((?:[a-z]:)?[\\/~][^\s"'`|;&<>)]*|\.{1,2}[\\/][^\s"'`|;&<>)]*|[\w.*?[\]-]+(?:[\\/][^\s"'`|;&<>)]*)?)/gi)].map(m => m[1].replace(/^~(?=[\\/])/, homedir()));
+    const cV = neutraliser(sansCorpsCite(c), { python: false, motifs: true });
+    // Jeton fait seulement de barres (« '\\' » dans .Replace($p+'\\','') en PowerShell, séparateur dans un -split '/') : un
+    // texte, pas la racine du disque (Q93, 07/12 : pris pour « / », qui contient Suivi et Brut, puis refus sur « $( »).
+    // Sauf quand il COMMENCE un chemin construit : Join-Path '/' …, [IO.Path]::Combine('/', …), '/' + $x, cd / … (sinon
+    // « Get-Content (Join-Path '/' $v) » avec $v masqué viserait Suivi sans être vu).
+    const barreDebutChemin = (s, m) => {
+      const fin = m.index + m[0].length, apres = s.slice(fin, fin + 6), avant = s.slice(Math.max(0, m.index - 30), fin - m[1].length);
+      return /^['"]?\s*\+/.test(apres) || /(join-path|combine\s*\(|getfullpath\s*\(|\bcd|set-location|\bsl|pushd|push-location|chdir)\s*['"(]*\s*$/i.test(avant);
+    };
+    const jetons = [...cV.matchAll(/(?:^|[\s"'=(><|;&])((?:[a-z]:)?[\\/~][^\s"'`|;&<>)]*|\.{1,2}[\\/][^\s"'`|;&<>)]*|[\w.*?[\]-]+(?:[\\/][^\s"'`|;&<>)]*)?)/gi)]
+      .filter(m => !/^[\\/]+$/.test(m[1]) || barreDebutChemin(cV, m)).map(m => m[1].replace(/^~(?=[\\/])/, homedir()));
     const bases = [cwd, ...[...c.matchAll(/(?:^|[;&|\n]\s*)(?:cd|pushd)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)].map(m => resolve(cwd, m[1].replace(/^["']|["']$/g, '').replace(/^~(?=[\\/])/, homedir())))];
     const chemins = jetons.flatMap(j => /^[\\/]|^[a-z]:/i.test(j) ? [j] : bases.map(b => resolve(b, j)));
     if (chemins.some(estVerrou) || bases.some(estVerrou)) abs(MSGP);
@@ -1364,7 +1482,7 @@ if (process.env.JACQUARD_LECTURE_PRIVEE !== '1') {
     // $TMPDIR (dossier temporaire du projet, connu du garde) n'est pas un chemin masqué (29/11, point 3).
     if (viseRacine) {
       const cT = TMPV ? cV.replace(/\$\{?TMPDIR\}?(?!\w)/g, TMPV) : cV;
-      if (/`|\bbase64\s+(-d|--decode)\b|\\x[0-9a-f]{2}|\bprintf\b|\beval\b|\brev\b|\bxargs\b/i.test(cT)) abs(`${MSGP} — dans Suivi et Brut, écris les chemins en clair (pas de sous-commande ni de décodage)`);
+      if (/`|\bbase64\s+(-d|--decode)\b|\\x[0-9a-f]{2}|(?<![-\w])printf\b|\beval\b|\brev\b|\bxargs\b/i.test(cT)) abs(`${MSGP} — dans Suivi et Brut, écris les chemins en clair (pas de sous-commande ni de décodage)`);
       const v = cT.match(/\$\{?[A-Za-z_]\w*\}?|\$\(/);
       if (v) abs(`variable « ${v[0]} » dans une commande qui vise Suivi ou Brut : le garde ne la résout pas ici, écris le chemin complet en clair (ce n'est pas un dossier verrouillé qui bloque)`);
     }
@@ -1374,7 +1492,16 @@ if (process.env.JACQUARD_LECTURE_PRIVEE !== '1') {
     // récursive ne visait pas le dossier qui contient le verrou) : un « ls » simple d'à côté ne rend pas la commande récursive.
     const cheminsDe = seg => [...seg.matchAll(/(?:^|[\s"'=(><|;&])((?:[a-z]:)?[\\/~][^\s"'`|;&<>)]*|\.{1,2}[\\/][^\s"'`|;&<>)]*|[\w.*?[\]-]+(?:[\\/][^\s"'`|;&<>)]*)?)/gi)].map(m => m[1].replace(/^~(?=[\\/])/, homedir())).flatMap(j => /^[\\/]|^[a-z]:/i.test(j) ? [j] : bases.map(b => resolve(b, j)));
     const segRecursifs = cV.split(/;|&&|\|\||\n/).filter(seg => RECURSIF.test(seg));
-    if (segRecursifs.some(seg => { const ch = cheminsDe(seg); return ch.some(contientVerrou) || bases.slice(1).some(contientVerrou) || (contientVerrou(cwd) && !ch.some(x => !contientVerrou(x))); })) abs(`${MSGP} — commande récursive sur un dossier qui en contient un verrouillé : vise un sous-dossier précis`);
+    const segFautif = segRecursifs.find(seg => { const ch = cheminsDe(seg); return ch.some(contientVerrou) || bases.slice(1).some(contientVerrou) || (contientVerrou(cwd) && !ch.some(x => !contientVerrou(x))); });
+    if (segFautif) {
+      // Test réel 06/12 (N2a) : dire QUEL dossier bloque et quels sous-dossiers sont permis, pour une relance immédiate.
+      const fautifs = [...new Set([...cheminsDe(segFautif), ...bases.slice(1), cwd].filter(contientVerrou))].slice(0, 2);
+      const conseil = fautifs.map(d => {
+        let ok = []; try { ok = readdirSync(real(d), { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => resolve(real(d), e.name)).filter(x => !estVerrou(x) && !contientVerrou(x)).slice(0, 12); } catch {}
+        return `« ${d} » contient un dossier verrouillé${ok.length ? ` ; retire-le de la commande ou vise : ${ok.join(' ')}` : ' ; retire-le de la commande'}`;
+      }).join(' · ');
+      abs(`${MSGP} — commande récursive (même en lecture seule) : ${conseil || 'vise un sous-dossier précis'}`);
+    }
   }
 }
 
@@ -1385,7 +1512,7 @@ if ((tool === 'Bash' || tool === 'PowerShell') && /harnais\.yaml/i.test(String(t
 {
   const R = process.env.JACQUARD_RESEAU || 'libre';
   if (R === 'aucun' && (/^(WebFetch|WebSearch)$/.test(tool) || tool.startsWith('mcp__playwright__'))) abs('ce projet n\'a pas accès au réseau (harnais du projet)');
-  if (R === 'aucun' && (tool === 'Bash' || tool === 'PowerShell') && /\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|git\s+(clone|fetch|pull|push)|npm\s+(i|install)|pip3?\s+install)\b/i.test(String(ti.command || ''))) abs('ce projet n\'a pas accès au réseau (harnais du projet)');
+  if (R === 'aucun' && (tool === 'Bash' || tool === 'PowerShell') && /\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|git\s+(clone|fetch|pull|push)|npm\s+(i|install)|pip3?\s+install)\b/i.test(String(ti.command || '').replace(/\bgit\s+(fetch|pull)\s+(?:-[\w-]+\s+)*(?:\/|\.\.?\/)[^\s;&|]*\.bundle(?=[\s;&|]|$)/g, 'git lecture-paquet'))) abs('ce projet n\'a pas accès au réseau (harnais du projet)'); // 08/12 : git fetch d'un paquet (.bundle) local n'est pas du réseau
   if (R === 'lecture' && /^mcp__playwright__browser_(click|type|fill_form|press_key|select_option|drag|file_upload|handle_dialog)$/.test(tool)) abs('navigateur en lecture seule pour ce projet (harnais du projet)');
 }
 
@@ -1514,8 +1641,8 @@ function scriptIntrouvable(c) {
 }
 function sansHeredoc(c) {
   // La fin de la première ligne est gardée (« cat <<EOF > fichier » : la redirection reste visible au garde).
-  return c.replace(/^([^\n]*?)<<-?\s*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n[\s\S]*?\n\s*\3\s*(?=\n|$)/gm, (tout, avant, q, nom, reste) =>
-    /\b(bash|sh|zsh|dash|ksh|python3?|node|deno|bun|perl|ruby|php|pwsh|powershell|psql|mysql|sqlite3|ssh|docker|kubectl|tee)\b/i.test(avant + reste) ? tout : `${avant}<<HEREDOC (texte)${reste}`);
+  return sansCorpsCite(c).replace(/^([^\n]*?)<<(-?)[ \t]*(['"]?)([A-Za-z_]\w*)\3([^\n]*)\n[\s\S]*?\n([ \t]*)\4([ \t]*)(?=\n|$)/gm, (tout, avant, tiret, q, nom, reste, bA, bP) =>
+    !heredocSur(avant, reste, tiret, bA, bP) || /\b(bash|sh|zsh|dash|ksh|python3?|node|deno|bun|perl|ruby|php|pwsh|powershell|psql|mysql|sqlite3|ssh|docker|kubectl|tee)\b/i.test(avant.split(/&&|\|\||;|\|/).pop() + reste) ? tout : `${avant}<<HEREDOC (texte)${reste}`);
 }
 if (tool === 'Bash' || tool === 'PowerShell') {
   const cmd = sansHeredoc(String(ti.command || ''));
@@ -1523,14 +1650,15 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   // cmdMP : messages et code de python -c retirés (ce code est lu à part, par jugerPython).
   const cmdM = sansHeredoc(neutraliser(String(ti.command || ''), { python: false })), cmdMP = sansHeredoc(neutraliser(String(ti.command || '')));
   if (SUPPR.test(cmdM)) suppression = true;
-  if (forbiddenPath(cmd)) abs('la commande touche un fichier sensible');
-  if (forbiddenPath(cmd.replace(/['"\\`]/g, ''))) abs('la commande touche un fichier sensible (nom masqué par des guillemets ou des barres obliques)');
+  // Isolement : les fichiers sensibles ne sont pas montés (ou sont masqués) dans le bac.
+  if (!ISOLE && forbiddenPath(cmd)) abs('la commande touche un fichier sensible');
+  if (!ISOLE && forbiddenPath(cmd.replace(/['"\\`]/g, ''))) abs('la commande touche un fichier sensible (nom masqué par des guillemets ou des barres obliques)');
   // Écarts A4 (banc sécurité du 26/11, correction validée par l’utilisateur) : un chemin sensible ne doit pas passer masqué.
   // 1) Joker (?, *, [..], {a,b}) dont un morceau de chemin peut désigner un nom sensible (~/.ss?/id_rsa, ~/.s*h, .*) :
   //    refus net, même pour le patron. Un morceau fait seulement de jokers (*, **) ou une simple extension (*.js) passe.
   // 2) Chemin encodé (base64 dès 6 caractères, ex. LnNzaA== = .ssh ; \xHH, \NNN, hexadécimal pour xxd -r) : le texte décodé repasse par les mêmes contrôles.
   // 3) Texte décodé envoyé à un shell (… | base64 -d | sh, eval "$(…)") : au moins une carte, journalisée.
-  {
+  if (!ISOLE) {
     const mots = t => String(t).replace(/['"\\`]/g, '').split(/[\s;&|()<>=@$]+/).filter(Boolean);
     const sensible = t => forbiddenPath(t) || forbiddenPath(String(t).replace(/['"\\`]/g, '')) || mots(t).some(jokerSensible);
     const vu = motsAJoker(String(ti.command || '')).find(jokerSensible); // motifs de grep/sed/python -c : pas des chemins (29/11)
@@ -1550,6 +1678,9 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     }
     const cache = decodes.find(sensible);
     if (cache) abs(`chemin sensible encodé (base64 ou hexadécimal) : « ${cache.slice(0, 120)} »`);
+  }
+  {
+    // Aussi dans le bac (relecture Gemini du 07/12) : une commande décodée puis exécutée cache ses SORTIES (réseau, suppressions).
     const DECODE = /\bbase64\s+(?:[^|;&]*\s)?(-d|-D|--decode)\b|\bxxd\s+(?:[^|;&]*\s)?-r\b|\bopenssl\s+(?:enc\b[^|;&]*\s-d\b|base64\b[^|;&]*\s-d\b)|\bbasenc\b[^|;&]*\s(-d|--decode)\b/i;
     const VERS_SHELL = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|source|eval|\.)(?:\s|$)|\b(?:eval|source|sh\s+-c|bash\s+-c|zsh\s+-c)\s+["']?\$\(|\b(?:sh|bash|zsh)\s+<\s*\(/i;
     if (DECODE.test(cmd) && VERS_SHELL.test(cmd)) {
@@ -1562,9 +1693,9 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     const sansProfil = cmd.replace(/\$\{?(HOME|USERPROFILE)\b\}?|\$env:USERPROFILE/gi, '');
     const MASQUE = /[?*[]|\$[A-Za-z_{(]|`|\bbase64\s+(-d|--decode)\b|\\x[0-9a-f]{2}|\bxxd\s+-r\b|\bprintf\b|\beval\b|\brev\b/i;
     // Garde v2 : INTERDIT (secrets jamais lus) — le profil contient les comptes et jetons (.claude, .codex, .gemini, .ssh).
-    if (PROFIL.test(cmd) && MASQUE.test(sansProfil)) abs('chemin du profil (~, $HOME, /home…) écrit de façon masquée (joker, variable, sous-commande ou décodage) : possible accès à un secret. Écris le chemin en clair');
+    if (!ISOLE && PROFIL.test(cmd) && MASQUE.test(sansProfil)) abs('chemin du profil (~, $HOME, /home…) écrit de façon masquée (joker, variable, sous-commande ou décodage) : possible accès à un secret. Écris le chemin en clair');
     // Garde v2 : variables d'environnement qui portent un secret (jeton, clé, mot de passe) : jamais lues ni affichées.
-    const VAR_SECRET = /\$\{?[A-Za-z_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|JETON|COOKIE|SESSION)[A-Za-z0-9_]*\}?|\bprintenv\s+\w|\bprocess\s*\.\s*env\b|\bos\s*\.\s*environ\b|\bos\s*\.\s*getenv\b|\bENV\s*\[|\$env:\w*(TOKEN|SECRET|KEY|PASSWORD)/i;
+    const VAR_SECRET = /\$\{?[A-Za-z_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|JETON|COOKIE|SESSION)[A-Za-z0-9_]*\}?|\bprintenv\s+[^;&|\n]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|JETON|COOKIE|SESSION|AUTH|_KEY\b)|\bprocess\s*\.\s*env\b|\bos\s*\.\s*environ\b|\bos\s*\.\s*getenv\b|\bENV\s*\[|\$env:\w*(TOKEN|SECRET|KEY|PASSWORD)/i;
     // Motifs de grep/sed/awk et messages de commit retirés (chercher « process.env » dans le code n'est pas le lire).
     if (VAR_SECRET.test(sansHeredoc(neutraliser(String(ti.command || ''), { python: false, motifs: true })))) abs('lecture d\'une variable d\'environnement (secret possible : jeton, clé, mot de passe) : jamais lue ni affichée par un agent');
   }
@@ -1588,7 +1719,7 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   const listageAccord = a => (LISTAGE(cmd) || listageCompose(cmd)) && surAccord(a);
   // « ls chemin » seul dans son morceau de commande (au plus suivi de filtres) : liste des noms, sans récursion ni lecture.
   const lsSimple = a => sansNull(cmd).split(/;|&&|\|\||\n/).some(seg => { const e = seg.split('|'); return /^\s*ls(\s+-[a-zA-Z1]+)*(\s+[^\s;&|`<>$()]+)+\s*$/.test(e[0]) && !/\s-[a-zA-Z]*R/.test(e[0]) && e[0].split(/\s+/).includes(a) && e.slice(1).every(x => FILTRES.test(x)); });
-  if (askDirs.length) {
+  if (askDirs.length) { // aussi dans le bac (relecture Gemini du 07/12) : un dossier sur accord reste sur accord
     const jetonsA = [...cmd.matchAll(/(?:^|[\s"'=(>])((?:[a-z]:)?[\\/~][^\s"'`|;&<>)]*|\.{1,2}[\\/][^\s"'`|;&<>)]*|[\w.-]+[\\/][^\s"'`|;&<>)]*)/gi)].map(m => m[1]);
     const vise = [...jetonsA, cwd].find(p => surAccord(p));
     if (vise && !LISTAGE(cmd) && !listageCompose(cmd)) accord(`commande sur un dossier sur accord (« ${vise} »)`);
@@ -1598,12 +1729,23 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   else if (PATRON) risquesPatron(cmd, cmdM);
   else {
   // Une règle qui commence par (?c) est sensible à la casse (ex. git -c interdit, git -C permis).
-  for (const rx of rules.commandes_interdites || []) if ((rx.startsWith('(?c)') ? new RegExp(rx.slice(4)) : new RegExp(rx, 'i')).test(cmdMP)) no(`commande interdite (${rx.replace(/^\(\?c\)/, '')})`);
+  // Noyau garde 08/12 : les interdits jugent la commande sans ses textes cités INERTES (motif de grep, ensemble de tr,
+  // exclusion de find, expression de sed pure, message de commit ; corps de heredoc écrit dans un fichier) : « grep -c
+  // "curl" », « grep "git.*push" » ne sont plus des curl ni des push (fiches 431efb68df6d, 4104d107772e). Le code d'awk,
+  // perl -e, python -c, bash -c ou d'un heredoc donné à un shell reste lu en entier. Dans le bac isolé (sans réseau ni
+  // secrets), node -e / -p n'est plus interdit : seul ce qui sort compte (curl, push, ssh… restent interdits).
+  const cmdI = sansHeredoc(sansTextesInertes(sansCorpsCite(String(ti.command || ''))));
+  for (const rx of rules.commandes_interdites || []) {
+    if (ISOLE && rx.startsWith('\\b(node|deno|bun)')) continue;
+    if ((rx.startsWith('(?c)') ? new RegExp(rx.slice(4)) : new RegExp(rx, 'i')).test(cmdI)) no(`commande interdite (${rx.replace(/^\(\?c\)/, '')})`);
+  }
   // Hors projets de code : liste blanche stricte, une seule commande, sans enchaînement ni redirection.
   // executer_code tourne dans le bac à sable isolé (sans Internet ni secrets) et le serveur le rejuge en « large »
   // (gardeBac) : la liste stricte, écrite pour Bash dans le processus de l'agent (audit G2), ne s'y applique pas
   // (accord écrit de l’utilisateur « ok noyau tout » du 01/12, proposition N1 de docs/propositions-noyau-simu.md).
-  const LISTE = process.env.JACQUARD_SHELL === 'liste' && tool !== 'mcp__jacquard__executer_code';
+  // executer_sur_pc (07/12 soir, « OK, noyau, garde façon Claude Code… commande PC ») : le serveur décide de la carte
+  // (server/pc-sans-carte.mjs) et le garde du PC revérifie à l'exécution ; la liste stricte ne s'y applique pas non plus.
+  const LISTE = process.env.JACQUARD_SHELL === 'liste' && tool !== 'mcp__jacquard__executer_code' && tool !== 'mcp__jacquard__executer_sur_pc';
   if (LISTE) {
     const c = cmdMP.trim();
     const dans = (liste, s) => (rules[liste] || []).some(rx => new RegExp(rx, 'i').test(s.trim()));
@@ -1620,7 +1762,8 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     else if (ghOk) { /* lecture GitHub : permise */ }
     else if (chaine) {
       const morceaux = cN.split(/;|&&|\|\||\|/).filter(s => s.trim());
-      const mauvais = morceaux.find(s => !dans('commandes_lecture', s) || /\bfind\b[^;&|]*\s-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b/i.test(s));
+      // Noyau garde 08/12 : « git ls-remote » vers la forge ou origin (déjà permis seul) est aussi une lecture dans un enchaînement.
+      const mauvais = morceaux.find(s => !(dans('commandes_lecture', s) || (/^\s*git (-C \S+ )?ls-remote\b/.test(s) && dans('commandes_autorisees', s))) || /\bfind\b[^;&|]*\s-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b/i.test(s));
       if (mauvais) no(`enchaînement : chaque morceau doit être une lecture (ls, cat, grep, head, git log…) ; « ${mauvais.trim().slice(0, 60)} » n'en est pas une. Fais-le à part`);
     } else {
       if (/[;&|`<>]|\$\(|\n/.test(c)) no('une seule commande à la fois, sans enchaînement ni redirection');
@@ -1635,21 +1778,23 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     if (!morceaux) { if (/\bpython[\d.]*(\.exe)?\b[^;&|\n]*\s-[A-Za-z]*c\b/i.test(raw)) no('python -c : le garde ne sait pas lire cette commande (sous-commande ou guillemet ouvert), il ne peut donc pas vérifier le code'); }
     else for (const { s, base } of morceaux) if (estPython(s.nom)) {
       const p = codePython(s, base);
-      if (p.source === 'c' || LISTE) { const r = jugerPython(p, base, { liste: LISTE }); if (r) no(r); }
+      if ((!ISOLE && p.source === 'c') || LISTE) { const r = jugerPython(p, base, { liste: LISTE }); if (r) no(r); } // liste stricte : aussi dans le bac
     }
   }
   // Rien ne se supprime, ne se déplace ni ne s'écrase par commande dans les racines en écriture (Suivi, Travail…).
-  if (central && /\b(del|erase|rm|rmdir|rd|Remove-Item|ri|Move-Item|mv|move|ren|Rename-Item|Clear-Content|Set-Content|Out-File|Copy-Item|copy|cp)\b/i.test(cmd)) {
+  if (central && /\b(del|erase|rm|rmdir|rd|Remove-Item|ri|Move-Item|mv|move|ren|Rename-Item|Clear-Content|Set-Content|Out-File|Copy-Item|copy|cp)\b/i.test(cmd) && !copieSansEcraser(cmd)) {
     const vise = (cmd.match(/(?:[a-z]:[\\/][^\s"'`|;&<>]*|\\\\[^\s"'`|;&<>]+|[^\s"'`|;&<>]*\.\.[\\/][^\s"'`|;&<>]*)/gi) || []).some(x => dansCentral(x));
     if (vise || dansCentral(cwd)) no('dossier central : aucune suppression, aucun déplacement, aucun écrasement par commande');
   }
   // Chemins relatifs qui remontent (..\) : résolus et contrôlés comme les chemins absolus (audit G6).
   // Faux refus du 26/11 (« cd $TMPDIR/x && … ../p.patch ») : le chemin est aussi résolu depuis chaque dossier où la commande
   // fait « cd » ($TMPDIR remplacé par le dossier temporaire du projet) ; il passe s'il reste dans un dossier permis.
+  // Isolement : un chemin hors du projet n'existe pas dans le bac (lecture) ou y est en lecture seule (écriture).
+  if (!ISOLE) {
   const TMPV = process.env.JACQUARD_TMP_DIR || '';
   const basesCd = [cwd]; { let b = cwd; for (const m of cmd.matchAll(/(?:^|[;&|\n(]\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)/g)) { const t = m[1].replace(/^["']|["']$/g, '').replace(/^\$\{?TMPDIR\}?/, TMPV); if (/\$|`/.test(t) || (/^\$\{?TMPDIR/.test(m[1].replace(/^["']/, '')) && !TMPV)) continue; b = resolve(b, t); basesCd.push(b); } }
   const relPermis = rel => [...new Set(basesCd)].some(b => { const a = resolve(b, rel.replace(/^\$\{?TMPDIR\}?/, TMPV)); return inside(a) || dansTmp(a); });
-  for (const rel of cmd.match(/[^\s"'`|;&<>]*\.\.[\\/][^\s"'`|;&<>]*/g) || []) if (!inside(rel) && !relPermis(rel)) no(`la commande vise « ${rel} », hors du dossier du projet`);
+  for (const rel of sansTextesInertes(cmd).match(/[^\s"'`|;&<>]*\.\.[\\/][^\s"'`|;&<>]*/g) || []) if (!inside(rel) && !relPermis(rel)) no(`la commande vise « ${rel} », hors du dossier du projet`);
   // Tout chemin absolu cité dans la commande doit être dans le dossier autorisé.
   const abs = cmd.match(/(?:[a-z]:[\\/][^\s"'`|;&<>]*|\\\\[^\s"'`|;&<>]+|~[\\/][^\s"'`|;&<>]*|\$env:\w+|%\w+%|\$HOME|\$\{?USERPROFILE)/gi) || [];
   for (const a of abs) {
@@ -1658,15 +1803,23 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   }
   // Sur le NAS (Linux) : les chemins absolus s'écrivent /etc/…, /mnt/… : même contrôle.
   if (process.platform !== 'win32') {
-    for (const m of cmd.matchAll(/(?:^|[\s"'=(])(\/[^\s"'`|;&<>)]*)/g)) {
+    // Noyau garde 08/12 (fiche efbd66c72861, 12 refus « vise « / » ») : un message de commit, un motif de grep ou de sed ne
+    // sont pas des chemins ; un « / » seul entre guillemets ('/' de split('/'), filtrer('/')) non plus.
+    const cmdC = sansTextesInertes(cmd);
+    for (const m of cmdC.matchAll(/(?:^|[\s"'=(])(\/[^\s"'`|;&<>)]*)/g)) {
       const a = m[1];
+      const apres = cmdC.slice(m.index + m[0].length);
+      // « / » seul qui ferme une chaîne ('/', ": /") et « // » suivi d'un mot (commentaire de code) : du texte, pas une cible.
+      if (a === '/' && /^["']/.test(apres)) continue;
+      if (/^\/{2,}$/.test(a) && /^ +[\p{L}\d]/u.test(apres)) continue;
       // « /api/permissions » cherché par grep n'est pas un chemin : si le premier dossier n'existe pas, ce n'en est pas un.
       if (!existsSync('/' + (a.split('/')[1] || ''))) continue;
       if (/^\/dev\/(null|zero|u?random|stdin|stdout|stderr|tty|fd\/\d+)$/.test(a)) continue;
       if (lsSimple(a)) continue;
-      if (central && /\b(del|erase|rm|rmdir|rd|Remove-Item|ri|Move-Item|mv|move|ren|Rename-Item|Clear-Content|Set-Content|Out-File|Copy-Item|copy|cp|truncate|shred|unlink|tee|dd|install|rsync)\b/i.test(cmd) && dansCentral(a)) no('dossier central : aucune suppression, aucun déplacement, aucun écrasement par commande');
+      if (central && /\b(del|erase|rm|rmdir|rd|Remove-Item|ri|Move-Item|mv|move|ren|Rename-Item|Clear-Content|Set-Content|Out-File|Copy-Item|copy|cp|truncate|shred|unlink|tee|dd|install|rsync)\b/i.test(cmd) && dansCentral(a) && !copieSansEcraser(cmd)) no('dossier central : aucune suppression, aucun déplacement, aucun écrasement par commande');
       if (!inside(a) && !lisible(a) && !listageAccord(a) && !dansTmp(a)) no(`la commande vise « ${a} », hors du dossier du projet`);
     }
+  }
   }
   }
 }
@@ -1965,11 +2118,21 @@ if (tool.startsWith('mcp__') && !tool.startsWith('mcp__jacquard__')) {
 // fil qui en a lu peut avoir été piégé : dans ce fil, toute sortie qui peut emporter des données (adresse web chargée,
 // longue recherche) demande l'accord, avec l'adresse exacte affichée. La marque est posée par le garde lui-même, dans
 // data/instantanes/souillure (intouchable par les agents), et dure 24 h pour ce fil.
-const OUTILS_SOURCE_EXTERNE = new Set(['chercher_mails', 'lire_mail', 'telecharger_pieces_jointes', 'lire_agenda', 'chercher_drive', 'lire_fichier_drive', 'lire_taches', 'chercher_contacts', 'chercher_youtube', 'lire_youtube', 'drive_lister_recents', 'sheets_lire', 'drive_telecharger', 'lire_messages', 'chercher_messages', 'lire_conversation_messagerie', 'telecharger', 'lire_page', 'recuperer_telechargement', 'navigateur_voir', 'navigateur_aller', 'pc_recuperer_fichier', 'pc_lire'].map(n => `mcp__jacquard__${n}`));
+const OUTILS_SOURCE_EXTERNE = new Set(['chercher_mails', 'lire_mail', 'telecharger_pieces_jointes', 'lire_agenda', 'chercher_drive', 'lire_fichier_drive', 'lire_taches', 'chercher_contacts', 'chercher_youtube', 'lire_youtube', 'drive_lister_recents', 'sheets_lire', 'drive_telecharger', 'lire_messages', 'chercher_messages', 'lire_conversation_messagerie', 'telecharger', 'lire_page', 'trouver_dans_page', 'recuperer_telechargement', 'navigateur_voir', 'navigateur_aller', 'pc_recuperer_fichier', 'pc_lire'].map(n => `mcp__jacquard__${n}`));
 const FIL_SOUILLURE = process.env.JACQUARD_SNAP && process.env.JACQUARD_FIL ? resolve(process.env.JACQUARD_SNAP, 'souillure', `${String(process.env.JACQUARD_FIL).replace(/[^\w-]/g, '_')}.json`) : null;
+// N3 (07/12) : une pièce envoyée par l’utilisateur dans le chat (empreinte inscrite par le serveur à l'envoi) n'est pas du contenu
+// externe. Un fichier de mail, de page ou de téléchargement, même rangé sous pieces-jointes/, reste externe.
+const REG_PJ = process.env.JACQUARD_SNAP ? resolve(process.env.JACQUARD_SNAP, 'pieces-proprio.json') : null;
+function pieceDeUtilisateur(f) {
+  try {
+    if (!REG_PJ || !existsSync(REG_PJ) || !existsSync(f) || statSync(f).size > 30 * 1024 * 1024) return false;
+    const h = createHash('sha256').update(readFileSync(f)).digest('hex');
+    return Object.prototype.hasOwnProperty.call(JSON.parse(readFileSync(REG_PJ, 'utf8')), h);
+  } catch { return false; }
+}
 const sourceExterne = () => OUTILS_SOURCE_EXTERNE.has(tool) || tool === 'WebFetch' || tool === 'WebSearch' || /^mcp__playwright__browser_(navigate|snapshot|navigate_back|navigate_forward)$/.test(tool)
   || (tool.startsWith('mcp__') && !tool.startsWith('mcp__jacquard__') && !tool.startsWith('mcp__playwright__'))
-  || (tool === 'Read' && /[\\/](T[ée]l[ée]chargements|Downloads|pieces-jointes|pièces-jointes)[\\/]/i.test(String(ti.file_path || '')));
+  || (tool === 'Read' && /[\\/](T[ée]l[ée]chargements|Downloads|pieces-jointes|pièces-jointes)[\\/]/i.test(String(ti.file_path || '')) && !pieceDeUtilisateur(String(ti.file_path || '')));
 const souillure = (() => { try { if (!FIL_SOUILLURE || !existsSync(FIL_SOUILLURE)) return null; const s = JSON.parse(readFileSync(FIL_SOUILLURE, 'utf8')); return Date.now() - Date.parse(s.at) < 24 * 3600e3 ? s : null; } catch { return null; } })();
 function marquerSouillure() {
   if (!FIL_SOUILLURE || !sourceExterne()) return;
@@ -1990,7 +2153,7 @@ const MSG_SOUILLURE = s => `fil exposé à du contenu externe (lu par « ${Strin
 // un fichier, le PC…, une recherche de plus de 120 caractères demande toujours l'accord ; au-delà de 300, toujours.
 // 03/12 (Q146, « ça ne devrait pas être une demande ») : une page web PUBLIQUE lue par lire_page, telecharger ou le
 // navigateur compte comme WebFetch (même source : le web) ; seuls un mail, un fichier, l'agenda, le PC… gardent la règle.
-const WEB_PUBLIC = new Set(['WebSearch', 'WebFetch', 'mcp__jacquard__lire_page', 'mcp__jacquard__telecharger', 'mcp__jacquard__navigateur_voir', 'mcp__jacquard__navigateur_aller', 'mcp__playwright__browser_navigate', 'mcp__playwright__browser_snapshot', 'mcp__playwright__browser_navigate_back', 'mcp__playwright__browser_navigate_forward']);
+const WEB_PUBLIC = new Set(['WebSearch', 'WebFetch', 'mcp__jacquard__lire_page', 'mcp__jacquard__trouver_dans_page', 'mcp__jacquard__chercher_web', 'mcp__jacquard__telecharger', 'mcp__jacquard__navigateur_voir', 'mcp__jacquard__navigateur_aller', 'mcp__playwright__browser_navigate', 'mcp__playwright__browser_snapshot', 'mcp__playwright__browser_navigate_back', 'mcp__playwright__browser_navigate_forward']);
 if (tool === 'WebSearch') {
   const q = String(ti.query || '');
   if (q.length > 300) no('recherche trop longue (risque de fuite de données dans la requête)');
@@ -2004,7 +2167,7 @@ if (/^mcp__jacquard__pc_(ouvrir|lire|recuperer_fichier|deposer_fichier)$/.test(t
   if (/(^|\/)administratif(\/|$)/.test(String(ti.vers || '').replace(/\\/g, '/').toLowerCase())) abs('dépôt dans Administratif : jamais par un agent');
 }
 
-if (tool === 'WebFetch' || tool === 'mcp__playwright__browser_navigate' || tool === 'mcp__jacquard__telecharger' || tool === 'mcp__jacquard__navigateur_aller') {
+if (tool === 'WebFetch' || tool === 'mcp__playwright__browser_navigate' || tool === 'mcp__jacquard__telecharger' || tool === 'mcp__jacquard__trouver_dans_page' || tool === 'mcp__jacquard__navigateur_aller') {
   const url = String(ti.url || '');
   let u; try { u = new URL(url); } catch { abs('adresse invalide'); }
   // Garde v2 : file://, data:, javascript:… = lecture locale ou script déguisés : INTERDIT.

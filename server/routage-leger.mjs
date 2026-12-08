@@ -71,3 +71,20 @@ export function plancherSensible(sel, texte, conf = lireRoutageLeger()) {
   if (!/^claude:haiku\b/.test(String(sel || '')) || !estSensible(texte, conf)) return null;
   return { sel: 'claude:sonnet', raison: 'sujet sensible (garde, sécurité, accords, noyau, déploiement…) : jamais Haiku, au moins Sonnet' };
 }
+
+/** La demande porte-t-elle sur un achat / comparatif / bons plans ? Pur (hors conf). */
+export function estDemandeAchat(texte = '', conf = lireRoutageLeger()) {
+  const t = sansAccents(texte);
+  if (!t.trim()) return false;
+  const d = conf?.types?.achat;
+  if (d) {
+    const det = liste(d.detecter);
+    if (det.length && det.every(s => re(s)?.test(t)) && !(d.exclure && re(d.exclure)?.test(t))) return true;
+  }
+  return false;
+}
+/** Plancher des demandes d'achat (07/12) : jamais Haiku, au moins Sonnet. → { sel, raison } ou null. */
+export function plancherAchat(sel, texte, conf = lireRoutageLeger()) {
+  if (!/^claude:haiku\b/.test(String(sel || '')) || !estDemandeAchat(texte, conf)) return null;
+  return { sel: 'claude:sonnet', raison: 'demande d’achat ou bons plans : jamais Haiku, au moins Sonnet' };
+}

@@ -36,7 +36,7 @@ export function titreHeuristique(texte, max = 70) {
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/@?"?(?:[a-z]:)?[\\/](?:[^\s"\\/]+[\\/])+[^\s"]*"?/gi, ' ')
     .replace(/\s+/g, ' ').trim();
-  t = t.replace(/^(\[[\w:./-]{1,40}\]\s*)+/, '').replace(/^\((Jacquard a redémarré[^)]*)\)\s*/i, '').trim();
+  t = t.replace(/^(\[[\w:./-]{1,40}\]\s*)+/, '').replace(/^\(((?:Jacquard|Jacquard) a redémarré[^)]*)\)\s*/i, '').trim();
   t = t.replace(SALUTATIONS, '').trim();
   t = t.replace(/^(?:je (?:voudrais|veux|souhaite|aimerais)|j'aimerais|peux[- ]tu|peut[- ]tu|tu peux|est-ce que tu peux|can you|please|i want to|i'd like to)\s+(?!que\b|qu')/i, '').trim();
   const phrase = (t.match(/^.{12,}?[.!?](?=\s|$)/) || [t])[0].replace(/[.!?]+$/, '').trim();

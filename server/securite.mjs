@@ -159,15 +159,19 @@ export function createSecurite({ port, hotes = [], db, onNewUser, confianceBoucl
     const deny = (code, msg) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: msg })); audit(req, { refus: code }); return true; };
     if (!allowedHosts.has(String(req.headers.host || '').toLowerCase())) return deny(421, 'hôte non autorisé');
     const origin = req.headers.origin;
-    if (origin && origin !== 'null') {
+    const p = url.pathname;
+    // Extension Chrome « Jacquard » (07/12, server/navigateur-pc.mjs) : origine chrome-extension://, jeton propre vérifié
+    // dans la route ; seulement sous /api/chrome/ext/ (jamais une session, jamais une autre route).
+    const extChrome = p.startsWith('/api/chrome/ext/') && /^chrome-extension:\/\/[a-p]{32}$/.test(String(origin || ''));
+    if (origin && origin !== 'null' && !extChrome) {
       let h = ''; try { h = new URL(origin).host.toLowerCase(); } catch {}
       if (!allowedHosts.has(h)) return deny(403, 'origine refusée');
     }
-    const p = url.pathname;
     const write = !['GET', 'HEAD'].includes(req.method);
     if (write && req.headers['x-jacquard-client'] !== '1' && !p.startsWith('/api/agent/')) return deny(403, 'en-tête x-jacquard-client manquant');
-    // /api/pc/travail : l'appli du PC (exécuteur) s'authentifie par son propre jeton, vérifié dans la route.
-    const public_ = p.startsWith('/api/login') || !p.startsWith('/api/') || p.startsWith('/api/agent/') || p.startsWith('/api/pc/travail');
+    // /api/pc/travail : l'appli du PC (exécuteur) s'authentifie par son propre jeton, vérifié dans la route ; de même
+    // /api/chrome/ext/ (extension Chrome, server/navigateur-pc.mjs).
+    const public_ = p.startsWith('/api/login') || !p.startsWith('/api/') || p.startsWith('/api/agent/') || p.startsWith('/api/pc/travail') || p.startsWith('/api/chrome/ext/');
     if (!public_) {
       const s = session(req);
       if (!s) return deny(401, nbUsers() ? 'connexion requise' : 'aucun compte : crée le compte administrateur depuis le PC');
