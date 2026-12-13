@@ -254,13 +254,14 @@ What to take from each:
 
 1. **Voice.** Dictation first (hands-free, sends after a silence), written replies. Spoken replies with a local voice come later.
 2. **Accounts and subscriptions.** An account can either **share** the subscriptions and quotas of another account (the same person under another name or on another device, or a household member) or **bring its own**. Both must be possible, chosen per account.
-3. **Raw layer sources.** Proposed default, each one switchable per person:
+3. **Raw layer sources.** Decided default, each one switchable per person:
    - *Automatic:* the person's mailboxes and calendars (read only), every Jacquard conversation, the local session logs of the coding agents on paired PCs (Claude Code, Codex), messages to Jacquard's own bots (Telegram, Discord).
    - *Drop a file, imported automatically:* account exports from other assistants (ChatGPT, Claude, Gemini) and from chat apps (WhatsApp, Instagram), dropped into one inbox folder.
    - *Never:* scraping a logged-in account (social networks, LinkedIn, X).
 4. **Default engine.** The default for a role is the engine with the most quota left among those the person allows, unless the person named one. Every default is a setting the person can change.
 5. **Weekly core card.** Core changes are grouped on one card a week, and the list of what needs the person's written sentence is kept in one place (4.4).
-6. **Who improves Jacquard, for now.** An outside coding agent (Claude Code) runs the improvement work and, as far as it can, has Jacquard's own agents do it; it takes over directly when they fail too often. Heavy work may run hidden on the PC to go faster. Evolution takes over once it is reliable (6.6).
+6. **Isolation before inspection (4.5) is adopted:** the guard shrinks to the core, outside effects and the private area; the rest of safety comes from what the sandbox does not mount.
+7. **Who improves Jacquard, for now.** An outside coding agent (Claude Code) runs the improvement work and, as far as it can, has Jacquard's own agents do it; it takes over directly when they fail too often. Heavy work may run hidden on the PC to go faster. Evolution takes over once it is reliable (6.6).
 
 ---
 
