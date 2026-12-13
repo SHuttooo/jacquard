@@ -217,6 +217,8 @@ The root causes, all addressed by the principles above:
 | Patches and memory without provenance | 2.4, 6.2 |
 | NAS ↔ PC protocol without version or safe replay | 1.3, 1.9 |
 
+**Goal (set December 2026): reliability 2.5 / 3**, with these six axes solid (✅ in the table below) and proven by golden paths, not by reading code: resume after a crash, a stop that really stops, state and scheduler in the database, sandbox by default, tests that block a release, self-improvement.
+
 The current plan (from those audits) in order: emergency stop that really stops → CI and a fault bench *before* refactors → engines through official protocols with typed adapters → persistent scheduler and task registry → versioned settings → packaged guard and runner → golden paths as the only gate.
 
 ### How the main harnesses compare on reliability
