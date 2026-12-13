@@ -158,7 +158,7 @@ Claude, Codex, Gemini and local models get the same tool catalogue, behind the s
 If a review, a test or a step is skipped (quota, outage), the person is told and the work moves to another engine. A thread keeps its engine unless that engine's quota is really exhausted; no ping-pong between engines.
 
 ### 5.3 Route by role and size
-A rule table maps each role and task size to an engine and an effort level. Light models do light work (sorting, reading, summaries); big models only where they change the result. The exact model behind every answer is recorded and shown.
+A rule table maps each role and task size to an engine and an effort level. When nothing more specific applies, the default is the allowed engine with the most quota left, unless the person named one; every default can be changed. Light models do light work (sorting, reading, summaries); big models only where they change the result. The exact model behind every answer is recorded and shown.
 
 ### 5.4 Several AIs on important work
 Important changes are written by one engine and reviewed by another vendor's engine, with a reduced context to keep cost down. Never a model reviewing its own work.
@@ -186,7 +186,7 @@ A batch that passes its golden paths and health checks goes live without asking,
 Skills, prompts, tools and engines compete; the person's satisfaction (one to five stars) is the judge.
 
 ### 6.6 Evolution is the goal; outside agents are the bootstrap
-The end state is that Jacquard improves itself through Evolution. Until Evolution is reliable, an outside coding agent (Codex CLI or Claude Code) may do the heavy plumbing **from outside Jacquard**, under the same rules: real-use proof, one author, no personal data, automatic rollback.
+The end state is that Jacquard improves itself through Evolution. Until Evolution is reliable, an outside coding agent (Claude Code or Codex CLI) leads the work: it hands tasks to Jacquard's own agents wherever they can do them, watches the result, and does the work itself when they fail too often. Same rules either way: real-use proof, one author, no personal data, automatic rollback.
 
 ---
 
@@ -195,7 +195,7 @@ The end state is that Jacquard improves itself through Evolution. Until Evolutio
 - **Never stuck.** Jacquard must never sit waiting without saying on what, and a stopped thing must say why and how to restart it.
 - **Simple, calm, readable.** Plain words, large enough text, technical details folded away. The sobriety of Claude Code, the modularity of VS Code (panels and tabs you arrange), Jacquard's own functions on top.
 - **One colour language for state, everywhere:** waiting for you = yellow, running = blinking blue, idle or done = grey, paused by quota = violet, interrupted = grey "Interrupted", red = real failures only.
-- **Invisible on the PC.** Jacquard never opens a console window or loads the PC while the person is using it; heavy work runs on the server or hidden at low priority.
+- **Invisible on the PC.** Jacquard never opens a console window. Heavy work (builds, test suites) may use the PC to go faster, hidden, at low priority, and steps aside when the person needs the machine; the server stays the source of truth.
 - **Everywhere.** Desktop app (Windows, Linux), browser, installable phone app with notifications, and voice.
 
 ---
@@ -248,12 +248,17 @@ What to take from each:
 
 ---
 
-## 9. Open questions
+## 9. Decisions (December 2026)
 
-These are decided by the owner of the project, not by an agent:
-1. **Voice out.** The top assistant is voice-first. Spoken replies (local text-to-speech) or dictation only?
-2. **People.** Does a second person on the same server get their own engines and quotas, or share the owner's?
-3. **Raw layer scope.** Which outside channels feed the raw layer automatically (mail, chat apps by official export, other AI assistants' history)?
+1. **Voice.** Dictation first (hands-free, sends after a silence), written replies. Spoken replies with a local voice come later.
+2. **Accounts and subscriptions.** An account can either **share** the subscriptions and quotas of another account (the same person under another name or on another device, or a household member) or **bring its own**. Both must be possible, chosen per account.
+3. **Raw layer sources.** Proposed default, each one switchable per person:
+   - *Automatic:* the person's mailboxes and calendars (read only), every Jacquard conversation, the local session logs of the coding agents on paired PCs (Claude Code, Codex), messages to Jacquard's own bots (Telegram, Discord).
+   - *Drop a file, imported automatically:* account exports from other assistants (ChatGPT, Claude, Gemini) and from chat apps (WhatsApp, Instagram), dropped into one inbox folder.
+   - *Never:* scraping a logged-in account (social networks, LinkedIn, X).
+4. **Default engine.** The default for a role is the engine with the most quota left among those the person allows, unless the person named one. Every default is a setting the person can change.
+5. **Weekly core card.** Core changes are grouped on one card a week, and the list of what needs the person's written sentence is kept in one place (4.4).
+6. **Who improves Jacquard, for now.** An outside coding agent (Claude Code) runs the improvement work and, as far as it can, has Jacquard's own agents do it; it takes over directly when they fail too often. Heavy work may run hidden on the PC to go faster. Evolution takes over once it is reliable (6.6).
 
 ---
 
