@@ -69,7 +69,7 @@ function analyserSegment(seg, ch) {
     return { categorie: 'reseau', quoi: `${envoi ? 'envoie des données à' : 'interroge'} ${hotes.join(', ') || (cmd === 'ssh' || cmd === 'scp' ? 'une autre machine' : 'une adresse réseau')}${ecrit ? ' et enregistre la réponse dans un fichier' : envoi ? '' : ' (lecture)'}`, cibles, hotes, envoi, ecrit };
   }
   if (/^(pip3?|npm|pnpm|yarn|apt(-get)?|apk|brew|winget|choco|conda|cargo|gem|dnf|yum)$/.test(cmd) || (/^python3?$/.test(cmd) && /-m\s+pip\s+install/.test(argsTexte))) {
-    if (/\b(install|add|i|update|upgrade|uninstall|remove)\b/.test(argsTexte)) return { categorie: 'installation', quoi: `installe ou change des logiciels (${cmd} ${args.filter(a => !/^-/.test(a)).slice(0, 5).join(' ')})`, cibles: [] };
+    if (/\b(install|add|i|ci|update|upgrade|uninstall|remove)\b/.test(argsTexte)) return { categorie: 'installation', quoi: `installe ou change des logiciels (${cmd} ${args.filter(a => !/^-/.test(a)).slice(0, 5).join(' ')})`, cibles: [] };
     if (cmd === 'npm' && /\b(test|run)\b/.test(argsTexte)) return { categorie: 'code', quoi: `lance des scripts du projet (npm ${args[0]})`, cibles: [] };
     return { categorie: 'lecture', quoi: `consulte ${cmd} (${args.slice(0, 2).join(' ')})`, cibles: [] };
   }

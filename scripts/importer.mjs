@@ -8,12 +8,12 @@
 // état, projets et leurs dépôts, mémoire à sa place selon le profil de machine, config traduite) ; 3. nouvelle identité
 // d'instance, routines et messagerie DÉSACTIVÉES ; 4. rapport de contrôle (mêmes nombres, mêmes empreintes).
 // N'écrase jamais rien : la cible doit être vide ou absente.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve, dirname, basename } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, statSync, realpathSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
+import { join, resolve, dirname, basename, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { hostname, tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import YAML from 'yaml';
 import { lireProfil, tableRacines, versPhysique, traduire, listerFichiers, sha256Fichier, dechiffrer, deballer, lirePhrase, compteursBase, empreinteMemoire, memoiresProjets, FORMAT } from '../server/portabilite.mjs';
@@ -39,6 +39,11 @@ const CIBLE = resolve(opt.cible);
 const echec = (msg, code = 2) => { console.error(`IMPORT REFUSÉ : ${msg}`); process.exit(code); };
 const git = (cwd, ...a) => { const r = spawnSync('git', ['-c', 'safe.directory=*', '-c', 'core.autocrlf=false', ...a], { cwd, encoding: 'utf8', maxBuffer: 1 << 26 }); return { ...r, stdout: r.stdout || '', stderr: r.stderr || String(r.error?.message || '') }; };
 const copier = (src, dst) => { mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); };
+const dans = (base, chemin) => { const r = relative(base, chemin); return r === '' || (!isAbsolute(r) && r !== '..' && !r.startsWith('..' + sep)); };
+function cheminManifeste(rel) {
+  if (typeof rel !== 'string' || /[\\:\0]/.test(rel) || rel.split('/').some(s => !s || s === '.' || s === '..') || !dans(EXP, resolve(EXP, rel))) echec('chemin du manifeste non confiné');
+  return join(EXP, rel);
+}
 
 // ---------- 1. Vérification ----------
 log('· vérification du manifeste');
@@ -48,8 +53,9 @@ if (manifest.application !== 'jacquard' || manifest.format !== FORMAT) echec(`fo
 if (existsSync(join(EXP, 'manifest.sha256'))) { const att = readFileSync(join(EXP, 'manifest.sha256'), 'utf8').split(/\s+/)[0]; if (att !== sha256Fichier(join(EXP, 'manifest.json'))) echec('manifest.json modifié (empreinte différente)'); }
 const abimes = [];
 for (const f of manifest.fichiers) {
-  const p = join(EXP, f.chemin);
+  const p = cheminManifeste(f.chemin);
   if (!existsSync(p)) abimes.push(`${f.chemin} : absent`);
+  else if (!dans(realpathSync(EXP), realpathSync(p))) echec('fichier du manifeste hors du dossier exporté');
   else if (statSync(p).size !== f.taille || sha256Fichier(p) !== f.sha256) abimes.push(`${f.chemin} : empreinte différente`);
 }
 const attendus = new Set([...manifest.fichiers.map(f => f.chemin), 'manifest.json', 'manifest.sha256']);
@@ -109,7 +115,49 @@ for (const rel of fichiers.filter(r => r.startsWith('projets/'))) copier(join(EX
 log('· mémoire');
 for (const m of manifest.memoire || []) copier(join(EXP, m.fichier), ou(m.logique));
 
-// ---------- 6. Skills (déjà dans le code), Brut ----------
+// ---------- 6. Skills, Brut ----------
+// Avec --code, une skill identique au commit source appartient à l'ancienne
+// version : conserver celle du nouveau code, y compris si elle y a été retirée.
+// Seules les skills ajoutées/modifiées localement sont superposées.
+const skills = fichiers.filter(r => r.startsWith('skills/'));
+function skillsLocales() {
+  if (!opt.code || !manifest.commit || !skills.length) return skills;
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(manifest.commit) || !fichiers.includes('code/jacquard.bundle')) throw new Error('provenance des skills source absente ou invalide');
+  const tmp = mkdtempSync(join(tmpdir(), 'jacquard-skills-source-'));
+  try {
+    const depot = join(tmp, 'source.git');
+    const clone = git(tmp, 'clone', '--bare', '--quiet', join(EXP, 'code/jacquard.bundle'), depot);
+    if (clone.status !== 0) throw new Error('bundle source illisible pour comparer les skills');
+    return skills.filter(rel => {
+      const nom = 'plugin/skills/' + rel.slice(7);
+      const suivi = git(depot, '--literal-pathspecs', 'ls-tree', '--full-tree', manifest.commit, '--', nom);
+      if (suivi.status !== 0) throw new Error('commit source illisible pour comparer les skills');
+      if (!suivi.stdout.trim()) return true;
+      const blob = spawnSync('git', ['-C', depot, 'show', '--no-textconv', `${manifest.commit}:${nom}`], { maxBuffer: 1 << 26, windowsHide: true });
+      if (blob.status !== 0) throw new Error('skill source illisible dans le bundle');
+      return createHash('sha256').update(blob.stdout).digest('hex') !== sha256Fichier(join(EXP, rel));
+    });
+  } finally {
+    if (dirname(tmp) !== resolve(tmpdir()) || !basename(tmp).startsWith('jacquard-skills-source-')) throw new Error('dossier temporaire de comparaison non confiné');
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+function destinationSkill(rel) {
+  const dst = resolve(CIBLE, 'plugin', 'skills', rel.slice(7));
+  if (!dans(resolve(CIBLE, 'plugin', 'skills'), dst)) echec('skill hors du dossier cible');
+  // Le nouveau code peut lui-même contenir un lien : ne jamais le suivre pour
+  // écrire hors de la copie, même si le chemin lexical reste dans plugin/skills.
+  let courant = CIBLE;
+  for (const segment of relative(CIBLE, dst).split(sep)) {
+    courant = join(courant, segment);
+    try { if (lstatSync(courant).isSymbolicLink()) echec('lien symbolique interdit pour restaurer une skill'); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  return dst;
+}
+let aRestaurer;
+try { aRestaurer = skillsLocales(); } catch (e) { echec(e.message); }
+for (const rel of aRestaurer) copier(cheminManifeste(rel), destinationSkill(rel));
 for (const rel of fichiers.filter(r => r.startsWith('brut/'))) copier(join(EXP, rel), join(ou('{racine:Brut}'), rel.slice(5)));
 
 // ---------- 7. Config locale de la machine ----------

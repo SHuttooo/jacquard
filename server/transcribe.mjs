@@ -70,21 +70,31 @@ process.on('exit', () => { try { serveur?.kill(); } catch {} });
 // Préchargement au démarrage de Jacquard, pour que la première dictée soit rapide.
 if (!process.env.JACQUARD_TEST_DIR && !DISTANT) setTimeout(() => demarrerServeur().catch(() => {}), 3000);
 
+// Budget total d'un morceau (14/12) : l'interface attend au plus ~45 s à l'arrêt ; au-delà, on rend une erreur nette au
+// lieu de laisser la dictée sur « transcription… » (PC 30 s, puis secours du NAS seulement dans le temps qui reste).
+const BUDGET_MS = () => Number(process.env.JACQUARD_DICTEE_BUDGET_MS) || 40000;
+const MIN_SECOURS_MS = 8000;
+const avant = (p, ms, quoi) => new Promise((ok, ko) => { const t = setTimeout(() => ko(new Error(`${quoi} : délai dépassé`)), ms); p.then(v => { clearTimeout(t); ok(v); }, e => { clearTimeout(t); ko(e); }); });
 async function viaServeur(wav, lang, contexte = '', partiel = false) {
+  const fin = Date.now() + BUDGET_MS();
   // NAS : d'abord le PC (carte graphique, gros modèle) ; s'il est éteint, le petit modèle du NAS
   // (sauf pour les textes partiels : trop lents sur le processeur du NAS, on s'en passe).
   if (DISTANT) {
-    try { return await envoyer(DISTANT, wav, lang, contexte, partiel); }
-    catch (e) { if (!SECOURS || partiel) throw e; console.error('whisper du PC injoignable, secours sur le NAS :', e.message); }
+    try { return await envoyer(DISTANT, wav, lang, contexte, partiel, fin); }
+    catch (e) {
+      if (!SECOURS || partiel) throw e;
+      if (fin - Date.now() < MIN_SECOURS_MS) throw new Error(`whisper du PC muet (${e.message}), plus le temps du secours du NAS`);
+      console.error('whisper du PC injoignable, secours sur le NAS :', e.message);
+    }
   }
-  await demarrerServeur(true);
-  return envoyer(`http://127.0.0.1:${SERVER_PORT}`, wav, lang, contexte, partiel);
+  await avant(demarrerServeur(true), Math.max(1000, fin - Date.now() - 2000), 'démarrage du whisper de secours');
+  return envoyer(`http://127.0.0.1:${SERVER_PORT}`, wav, lang, contexte, partiel, fin);
 }
-async function envoyer(base, wav, lang, contexte, partiel) {
+async function envoyer(base, wav, lang, contexte, partiel, fin = Date.now() + BUDGET_MS()) {
   const fd = new FormData();
   fd.append('file', new Blob([await readFile(wav)], { type: 'audio/wav' }), 'audio.wav');
   for (const [k, v] of Object.entries(champsInference(lang, contexte))) fd.append(k, v);
-  const delai = partiel ? 8000 : base === DISTANT ? 30000 : 120000;
+  const delai = Math.max(1000, Math.min(partiel ? 8000 : base === DISTANT ? 30000 : 120000, fin - Date.now()));
   const r = await fetch(`${base}/inference`, { method: 'POST', body: fd, signal: AbortSignal.timeout(delai) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();

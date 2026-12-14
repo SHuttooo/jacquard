@@ -77,9 +77,10 @@ export function avecOutilsFichiers(interne, { mcp, env = {}, cwd, noms = OUTILS_
     get defs() { const d = interne.defs; const pris = new Set(d.map(x => x.name)); return [...d, ...defs.filter(x => !pris.has(x.name))]; },
     exec,
     phrase: (name, a) => nomsFichiers().has(name) ? (PHRASES[name]?.(a || {}) || name) : interne.phrase(name, a),
-    preparer: async () => {
-      await interne.preparer?.();
-      await preparerFichiers().catch(e => { console.error('outils jacquard-fichiers (modèle local) :', e.message); });
+    preparer: async signal => {
+      await interne.preparer?.(signal);
+      signal?.throwIfAborted();
+      await preparerFichiers().catch(e => { if (!signal?.aborted) console.error('outils jacquard-fichiers (modèle local) :', e.message); });
     },
     fermer: () => { arreter(); interne.fermer?.(); },
   };

@@ -150,7 +150,7 @@ export function createGmail({ dossier = process.env.JACQUARD_GMAIL_DIR || DOSSIE
     const c = client();
     return { client: !!c, type_client: c?.type || null, chemin_retour: CHEMIN_RETOUR,
       services: Object.entries(SERVICES).map(([id, v]) => ({ id, nom: v.nom })),
-      comptes: liste().map(({ id: n, nom, fournisseur }) => { const t = lire(n); const ech = echeanceJeton(t, { maintenant: maintenant(), jours: dureeJetonJours });
+      comptes: liste().map(({ id: n, nom, fournisseur }) => { const t = lire(n); const ech = c?.dureeConfirmee ? null : echeanceJeton(t, { maintenant: maintenant(), jours: dureeJetonJours });
         const manque = t?.refresh_token ? porteesManquantes(t.portees, BASE_PORTEES) : [];
         return { compte: n, nom, fournisseur, services: t?.refresh_token ? niveauxAccordes(t.portees) : {}, connecte: !!t?.refresh_token, adresse: t?.adresse || null, agenda: !!t?.refresh_token && aAgenda(t), expire: !!t?.expire_le_refus || !!ech?.depasse, connecte_le: t?.connecte_le || null, ...(ech ? { echeance: ech } : {}),
           // Nouvelles autorisations de Jacquard pas encore données par ce compte : bouton « Reconnecter » mis en avant.
@@ -228,6 +228,12 @@ export function createGmail({ dossier = process.env.JACQUARD_GMAIL_DIR || DOSSIE
       if (e.code === 'expire') { ecrire(compte, { ...t, access_token: null, expire_le_refus: new Date().toISOString() }); throw new ErreurGoogle('expire', `l’autorisation Google du compte « ${compte} » a expiré ou a été retirée`, compte); }
       throw e;
     }
+    // Une date ancienne seule ne prouve rien. Google doit avoir accepté le renouvellement après J+7.
+    if (j.access_token && !c.dureeConfirmee && maintenant() > Date.parse(t.connecte_le) + DUREE_JETON_TEST_J * 86400e3) {
+      const origine = lire('client');
+      const profil = origine?.web || origine?.installed;
+      if (profil?.client_id === c.client_id) { profil.dureeConfirmee = true; ecrire('client', origine); }
+    }
     ecrire(compte, { ...t, access_token: j.access_token, expire: Date.now() + ((j.expires_in || 3600) - 60) * 1000, ...(j.scope ? { portees: j.scope } : {}), expire_le_refus: null });
     return j.access_token;
   }
@@ -252,7 +258,7 @@ export function createGmail({ dossier = process.env.JACQUARD_GMAIL_DIR || DOSSIE
     if (!client()) throw new ErreurGoogle('client_absent', 'client OAuth Google pas encore enregistré', compte);
     const t = lire(compte);
     if (!t?.refresh_token) throw new ErreurGoogle('non_connecte', `compte Google « ${compte} » pas connecté à Jacquard`, compte);
-    if (!niveauxAccordes(t.portees)[service]?.[niveau]) throw new ErreurGoogle('portee', `le compte « ${compte} » n’a pas encore autorisé ${SERVICES[service].nom} (${niveau === 'ecriture' ? 'écriture' : 'lecture'})`, compte, { service, niveau });
+    if (!niveauxAccordes(t.portees)[service]?.[niveau]) throw new ErreurGoogle('portee', `le compte « ${compte} » n’a pas encore autorisé ${SERVICES[service].nom} (${niveau === 'ecriture' ? 'écriture' : 'lecture'}) : reconnecte ton compte Google en accordant ce droit (Réglages › Connecteurs › Comptes Google)`, compte, { service, niveau });
   };
   const apis = creerApis({ appel, exiger, B });
 

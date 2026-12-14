@@ -57,7 +57,7 @@ try {
   db.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution', kind: 'code', niveau: 'edition' });
   const proj = db.createProject({ name: 'Projet essai', niveau: 'edition' });
   const bus = new EventEmitter();
-  const runner = { bus, emit: ev => bus.emit('ev', ev), runTask: () => {}, chantiers };
+  const runner = { planFil: { lire: () => ({ items: [{ texte: 'E1 Valeur attendue' }] }) }, bus, emit: ev => bus.emit('ev', ev), runTask: () => {}, chantiers };
   const evoDir = join(dir, 'next-donnees', 'evolution');
   const autoAm = createAutoAmelioration({ db, competences: createCompetences({ root, dataDir: join(dir, 'data'), db }), runner, dossierEvolution: () => evoDir });
   const retours = createRetoursEvolution({ db, autoAm, runner, dossierEvolution: () => evoDir, dossierBanc: () => join(dir, 'banc') }).brancher();
@@ -80,6 +80,8 @@ try {
   };
   const travailler = (lot, { valeur, test = true }) => {
     writeFileSync(join(lot.dir, 'server', 'outil.mjs'), `export const v = ${valeur};\n`);
+    const autoRelecture = Array.from({ length: 6 }, (_, i) => 'A' + (i + 1) + ' : valeur constante sans effet externe').join('\n');
+    db.addMessage({ thread_id: lot.thread_id, role: 'assistant', author: 'codeur', content: `E1 : FAIT — server/outil.mjs:1 scripts/test-outil-${valeur}.mjs\n${autoRelecture}` });
     if (test) writeFileSync(join(lot.dir, 'scripts', `test-outil-${valeur}.mjs`), `import { v } from '../server/outil.mjs';\nif (v !== ${valeur}) process.exit(1);\n`);
     g(['add', '-A'], lot.dir); g(['commit', '-qm', `outil ${valeur}`], lot.dir);
   };
@@ -142,15 +144,20 @@ try {
     check('Chantier qui contient une fusion : refusé, à refaire sur un chantier neuf', L.etat === 'echec' && /contient 1 fusion/.test(L.erreur || ''), `${L.etat} — ${L.erreur}`);
   }
 
-  // 2e. next refait après le lancement (la base n'y est plus) → refusé, rien de retiré n'est remis dans next.
+  // 2e. next refait pendant le codage : rejouer seulement les commits du lot.
   {
     const avant = g(['rev-parse', 'next']);
     avancerNext('server/garde.mjs', 'export const g = 5;\n', 'groupe en test, retiré ensuite');
     const e = lancer('Le bouton Exporter ne fait rien');
     travailler(e, { valeur: 6 });
     g(['reset', '-q', '--hard', avant], nextDir); // groupe retiré : next refait sans lui
+    const source = g(['rev-parse', 'HEAD'], e.dir);
     const L = await finir(e);
-    check('Base sortie de next (next refait) : refusé, next ne reçoit pas le commit retiré ; relancé une fois sur un chantier neuf (07/12, lot 14)', L.etat === 'abandonne' && /n'est plus dans next.*relancé une fois/.test(L.erreur || '') && g(['rev-parse', 'next']) === avant, `${L.etat} — ${L.erreur}`);
+    const livraison = JSON.parse(L.livraison || '{}');
+    check('Recalage tracé et branche d’origine conservée', livraison.recalage?.de === P.lot(e.lot).base
+      && livraison.recalage.a === avant && g(['rev-parse', 'HEAD'], e.dir) === source
+      && g(['rev-parse', livraison.branche]) === livraison.recalage.commit, JSON.stringify(livraison));
+    check('Base sortie de next : seul le correctif est rejoué et livré', L.etat === 'livre' && g(['show', 'next:server/outil.mjs']).includes('6') && g(['show', 'next:server/garde.mjs']) === g(['show', avant + ':server/garde.mjs']), `${L.etat} — ${L.erreur}`);
   }
 } catch (e) { ko++; console.log('ÉCHEC exception', e.stack); }
 finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }

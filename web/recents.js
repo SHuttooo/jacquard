@@ -37,6 +37,7 @@ const VIDE = { attend: 'rien n’attend ta réponse', en_cours: 'aucun agent ne 
 const LIGNES_DEFAUT = 12, LIGNES_MIN = 3, LIGNES_PLAFOND = 40, HAUTEUR_LIGNE = 28;
 let LIGNES_MAX = LIGNES_DEFAUT;
 import { poigneeSepHtml, installerPoigneeSep } from '/poignee-sep.js';
+import { vueEtat } from '/fils-roles.js';
 // Groupes de dates de la barre (comme les conversations de Claude) : Aujourd'hui, Hier, 7 derniers jours, Plus ancien.
 function jourDe(iso, maintenant = new Date()) {
   const d = new Date(iso); if (!isFinite(d)) return 'Plus ancien';
@@ -147,7 +148,7 @@ const titreLong = iso => { try { return new Date(iso).toLocaleString((globalThis
 const VERROU = '<svg class="rc-ic" viewBox="0 0 24 24" aria-label="sensible"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 const cleRelancer = f => f.etat === 'echec' && f.relancer ? (f.relancer === 'tache' && f.tache ? 'tache:' + f.tache : 'fil:' + f.id) : '';
 const etatTexte = f => f.etat === 'fini' ? (f.detail || '') : (f.detail || NOMS[f.etat]);
-const infoBulle = f => `${f.titre} — ${NOMS[f.etat] || ''}\n${[f.sous_fil && f.parent ? `${f.projet} · sous-fil de « ${f.parent.titre} »` : f.projet, etatTexte(f)].filter(Boolean).join(' · ')}\n${titreLong(f.activite)}`;
+const infoBulle = f => `${f.titre} — ${vueEtat(f.statut || f.etat).nom}\n${[f.sous_fil && f.parent ? `${f.projet} · sous-fil de « ${f.parent.titre} »` : f.projet, etatTexte(f)].filter(Boolean).join(' · ')}\n${titreLong(f.activite)}`;
 const boutonMasquer = f => f.masque
   ? `<button type="button" class="rc-remettre" data-rc-remettre="${X.esc(f.id)}" title="Remettre dans les Récents">Remettre</button>`
   : f.etat === 'en_cours' ? '' : `<button type="button" class="rc-masquer" data-rc-masquer="${X.esc(f.id)}" title="Masquer des Récents (il revient s’il se passe du nouveau)" aria-label="Masquer des Récents">×</button>`;
@@ -158,7 +159,7 @@ function ligneCompacte(f) {
   const { esc } = X;
   const cle = cleRelancer(f);
   return `<div class="rc-l rc-1 e-${f.etat}${X.courant?.() === f.id ? ' actif' : ''}${f.sous_fil && !f.de_proprio ? ' rc-sous' : ''}${f.non_lu ? ' non-lu' : ''}" data-rc-ouvrir="${esc(f.project_id + ':' + f.id)}"${cle ? ` data-rc-relance="${esc(cle)}"` : ''} role="link" tabindex="0" title="${esc(infoBulle(f))}">
-    <span class="rc-pt" aria-hidden="true"></span>${f.sous_fil && f.parent ? '<i class="rc-fl" aria-hidden="true">↳</i>' : ''}<span class="rc-t">${f.sensible ? VERROU : ''}${esc(f.titre || 'Fil')}</span><span class="rc-d" data-rc-temps="${esc(f.activite || '')}">${esc(temps(f.activite))}</span>${boutonRelancer(cle)}${boutonMasquer(f)}</div>`;
+    <span class="rc-pt etat-pastille" data-etat-vis="${esc(f.statut || f.etat)}" aria-hidden="true"></span>${f.sous_fil && f.parent ? '<i class="rc-fl" aria-hidden="true">↳</i>' : ''}<span class="rc-t">${f.sensible ? VERROU : ''}${esc(f.titre || 'Fil')}</span><span class="etat-lecteur">${esc(vueEtat(f.statut || f.etat).nom)}</span><span class="rc-d" data-rc-temps="${esc(f.activite || '')}">${esc(temps(f.activite))}</span>${boutonRelancer(cle)}${boutonMasquer(f)}</div>`;
 }
 
 function rendreBarre() {

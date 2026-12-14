@@ -4,7 +4,7 @@ const quand = iso => new Date(iso).toLocaleString((globalThis.JACQUARD_LOCALE ||
 const duree = ms => ms == null ? '' : ms < 60e3 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60e3)} min ${Math.round((ms % 60e3) / 1000)} s`;
 
 export async function renderImages(v, { api, esc, toast, confirmer = async t => confirm(t), focus = null }) {
-  const E = { liste: [], four: [], choix: localStorage.getItem('imgFour') || 'auto', refs: [], q: '', favoris: false, prompt: '' };
+  const E = { reglages: null, liste: [], four: [], choix: localStorage.getItem('imgFour') || 'auto', refs: [], q: '', favoris: false, prompt: '' };
   try { E.prompt = sessionStorage.getItem('imgPrompt') || ''; } catch {}
 
   async function charger() {
@@ -13,6 +13,7 @@ export async function renderImages(v, { api, esc, toast, confirmer = async t => 
       E.four.length ? Promise.resolve({ fournisseurs: E.four, dossier: E.dossier }) : api('/api/images/fournisseurs'),
     ]);
     E.liste = l.images; E.four = f.fournisseurs; E.dossier = f.dossier;
+    if (!E.reglages) { try { E.reglages = await api('/api/images/reglages'); } catch { E.reglages = null; } }
   }
   try { await charger(); } catch (e) { v.innerHTML = `<div class="pane"><h2>Images</h2><div class="card"><div class="card-s">${esc(e.message)}</div></div></div>`; return; }
 
@@ -38,7 +39,8 @@ export async function renderImages(v, { api, esc, toast, confirmer = async t => 
     const seg = [['auto', 'Auto', fo.some(f => f.ok), 'Gemini d’abord, ChatGPT en secours'], ...fo.map(f => [f.id === 'antigravity' ? 'gemini' : 'chatgpt', f.id === 'antigravity' ? 'Gemini' : 'ChatGPT', f.ok, `${f.nom} : ${f.detail}`])];
     if (!seg.find(s => s[0] === E.choix && s[2])) E.choix = 'auto';
     v.innerHTML = `<div class="pane img-page">
-      <div class="img-tete"><h2>Images</h2><span class="muted">Avec tes abonnements seulement · rangées dans ${esc(String(E.dossier || '').replace(/\\/g, '/').split('/').slice(-3).join('/'))}</span></div>
+      <div class="img-tete"><h2>Images</h2><span class="muted">Avec tes abonnements seulement · rangées dans ${esc(String(E.dossier || '').replace(/\\/g, '/').split('/').slice(-3).join('/'))}</span>
+        ${E.reglages ? `<label class="muted img-reglage" title="Images que les agents d’un même projet peuvent demander par heure. 0 = aucun plafond : seule la vraie limite de ton abonnement compte.">Plafond des agents <input type="number" id="img-limite" min="0" max="1000" step="1" value="${E.reglages.limite_horaire_agents}" style="width:5em"> / h (0 = aucun)</label>` : ''}</div>
       <form class="img-gen" id="img-gen">
         <textarea id="img-prompt" rows="3" placeholder="Décris l’image : sujet, style, cadrage, format (carré, 16:9…), texte éventuel">${esc(E.prompt)}</textarea>
         <div class="img-gen-bas">
@@ -55,6 +57,8 @@ export async function renderImages(v, { api, esc, toast, confirmer = async t => 
   }
 
   function brancher() {
+    const lim = v.querySelector('#img-limite');
+    if (lim) lim.onchange = async () => { try { E.reglages = await api('/api/images/reglages', { method: 'POST', body: { limite_horaire_agents: Number(lim.value) || 0 } }); lim.value = E.reglages.limite_horaire_agents; toast(E.reglages.limite_horaire_agents ? `Plafond des agents : ${E.reglages.limite_horaire_agents} images par heure` : 'Aucun plafond maison : seule la limite de ton abonnement compte'); } catch (err) { toast(err.message, 'bad'); } };
     const ta = v.querySelector('#img-prompt');
     ta.oninput = () => { E.prompt = ta.value; try { sessionStorage.setItem('imgPrompt', ta.value); } catch {} };
     ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); v.querySelector('#img-gen').requestSubmit(); } };
@@ -112,6 +116,8 @@ export async function renderImages(v, { api, esc, toast, confirmer = async t => 
   window.addEventListener('jacquard-image', surImage);
 
   dessiner();
+  // À l'ouverture : tout en haut, sur les images les plus récentes (13/12).
+  try { v.scrollTop = 0; (v.closest('.main, main') || document.scrollingElement)?.scrollTo?.(0, 0); } catch {}
   if (focus) {
     if (!E.liste.find(x => x.id === focus)) { try { const r = await api(`/api/images?limite=200`); E.liste = r.images; dessiner(); } catch {} }
     ouvrir(focus);

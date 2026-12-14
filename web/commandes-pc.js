@@ -44,6 +44,19 @@ export function installerCommandesPC(ctx) {
   setInterval(rafraichirPC, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) rafraichirPC(); });
   document.addEventListener('click', surClic);
+  document.addEventListener('jacquard-proposer-commande', e => {
+    const { commande, langage, thread_id } = e.detail || {};
+    if (!thread_id || thread_id !== X.threadId() || !Object.hasOwn(NOMS, langage) || !norm(commande)) return;
+    proposerCommande(thread_id, commande, langage).catch(err => X.toast(err.message, 'bad'));
+  });
+}
+function ouvrirTerminal(commande) {
+  document.dispatchEvent(new CustomEvent('jacquard-ouvrir-terminal', { detail: { commande } }));
+}
+async function proposerCommande(thread_id, commande, langage) {
+  const r = await X.api('/api/pc/commande', { method: 'POST', body: { thread_id, commande, langage } });
+  if (X.threadId() === thread_id) ouvrirModal(r);
+  else await X.api(`/api/pc/commande/${r.id}/annuler`, { method: 'POST', body: {} });
 }
 async function rafraichirPC() {
   const avant = JSON.stringify(etatBouton());
@@ -97,6 +110,7 @@ async function chargerFil(tid) {
 export function surEvCommande(ev) {
   const r = ev?.commande; if (!r) return;
   const cle = ranger(r);
+  document.dispatchEvent(new CustomEvent('jacquard-commande-terminal', { detail: { commande: r } }));
   if (modal && modal.id === r.id) majModal(r);
   document.querySelectorAll(`.cmd-bloc[data-cle="${cle}"]`).forEach(b => { majBarre(b); majSortie(b); });
 }
@@ -116,11 +130,16 @@ function majSortie(bloc) {
   el.className = `cmd-run ${enCours ? 'run' : ok ? 'ok' : 'ko'}`;
   el.innerHTML = `<div class="cmd-run-h"><span class="cmd-pastille"></span><b>${X.esc(etat)}</b><span class="muted">${[duree(r.duree_ms), quand, r.force ? 'lancée malgré l’avis du garde' : ''].filter(Boolean).map(X.esc).join(' · ')}</span><span class="grow"></span>${enCours && !r.arret ? `<button type="button" class="btn sm" data-cmd-arreter="${r.id}">Arrêter</button>` : ''}${r.sortie ? `<button type="button" class="btn sm" data-cmd-copier-sortie>Copier la sortie</button><button type="button" class="btn sm" data-cmd-plier>${ouvert ? 'Masquer' : 'Afficher'}</button>` : ''}</div>${r.sortie && ouvert ? `<pre class="cmd-sortie">${X.esc(r.sortie)}</pre>` : !r.sortie && !enCours ? '<div class="muted cmd-vide">(aucune sortie)</div>' : ''}`;
   const s = el.querySelector('.cmd-sortie'); if (s && enCours) s.scrollTop = s.scrollHeight;
+  const terminal = document.createElement('button');
+  terminal.type = 'button'; terminal.className = 'btn sm'; terminal.dataset.cmdTerminal = '';
+  terminal.textContent = 'Voir le terminal';
+  el.querySelector('.cmd-run-h').append(terminal);
 }
 
 async function surClic(e) {
   const b = e.target.closest?.('.cmd-bloc button, [data-cmd-arreter]'); if (!b) return;
   const bloc = b.closest('.cmd-bloc');
+  if (b.hasAttribute('data-cmd-terminal')) { const r = affichee(bloc.dataset.cle); if (r) ouvrirTerminal(r); return; }
   if (b.classList.contains('cmd-copier')) {
     try { await navigator.clipboard.writeText(norm(bloc.querySelector('pre code').textContent)); X.toast('Commande copiée'); } catch { X.toast('Copie impossible', 'bad'); }
     return;
@@ -131,8 +150,7 @@ async function surClic(e) {
   if (b.classList.contains('cmd-exec')) {
     b.disabled = true;
     try {
-      const r = await X.api('/api/pc/commande', { method: 'POST', body: { thread_id: X.threadId(), commande: norm(bloc.querySelector('pre code').textContent), langage: bloc.dataset.langage } });
-      ouvrirModal(r);
+      await proposerCommande(X.threadId(), norm(bloc.querySelector('pre code').textContent), bloc.dataset.langage);
     } catch (err) { X.toast(err.message, 'bad'); rafraichirPC(); }
     finally { if (b.isConnected) majBarre(bloc); }
   }
@@ -149,10 +167,13 @@ function ouvrirModal(r) {
       <div class="cmd-lbl">Commande exacte qui sera lancée</div>
       <pre class="cmd-apercu"></pre>
       <div class="cmd-avis"></div>
+      <label class="cmd-longue" hidden><input type="checkbox"> Garder en cours jusqu’à l’arrêt manuel</label>
       <label class="cmd-force" hidden><input type="checkbox"> Je comprends, la lancer quand même</label>
     </div>
     <div class="dialog-f"><button type="button" class="btn" data-non>Annuler</button><button class="btn primary" data-oui disabled>Exécuter</button></div></form>`;
   d.querySelector('.cmd-apercu').textContent = r.commande; // ce que le serveur a gardé : c'est exactement ce qui partira
+  const longue = d.querySelector('.cmd-longue');
+  longue.hidden = !pc?.capacites?.includes('duree_longue');
   modal = { id: r.id, el: d, t0: Date.now(), suivi: null };
   d.querySelector('[data-non]').onclick = () => fermerModal(true);
   d.onclick = e => { if (e.target === d) fermerModal(true); };
@@ -162,8 +183,11 @@ function ouvrirModal(r) {
     e.preventDefault();
     const oui = d.querySelector('[data-oui]'); oui.disabled = true;
     try {
-      const f = await X.api(`/api/pc/commande/${r.id}/executer`, { method: 'POST', body: { accepte_avertissement: d.querySelector('.cmd-force input').checked } });
+      const options = { accepte_avertissement: d.querySelector('.cmd-force input').checked };
+      if (!longue.hidden && longue.querySelector('input').checked) options.duree_longue = true;
+      const f = await X.api(`/api/pc/commande/${r.id}/executer`, { method: 'POST', body: options });
       surEvCommande({ commande: f }); fermerModal(false); X.toast('Commande envoyée au PC');
+      if (f.thread_id === X.threadId()) ouvrirTerminal(f);
       suivre(f.id);
     } catch (err) { X.toast(err.message, 'bad'); oui.disabled = false; }
   };
@@ -181,7 +205,7 @@ function majModal(r) {
   modal.dernier = r;
   const d = modal.el, a = r.analyse, avis = d.querySelector('.cmd-avis'), oui = d.querySelector('[data-oui]'), force = d.querySelector('.cmd-force');
   const ou = r.dossier || 'Documents\\Projets';
-  d.querySelector('.cmd-ou').textContent = `${NOMS[r.langage] || r.langage} · dans ${ou}${a?.os === 'ubuntu' ? ' (Ubuntu)' : ''} · sans fenêtre, tu peux continuer à jouer · arrêtée au bout de 10 minutes`;
+  d.querySelector('.cmd-ou').textContent = `${NOMS[r.langage] || r.langage} · dans ${ou}${a?.os === 'ubuntu' ? ' (Ubuntu)' : ''} · limite par défaut de 10 minutes`;
   if (r.statut === 'analyse' || r.statut === 'analyse_en_cours') {
     const lent = Date.now() - modal.t0 > 20000;
     avis.className = 'cmd-avis attente'; avis.textContent = lent ? 'Le PC ne répond pas pour l’instant (appli Jacquard fermée ou PC en veille ?).' : 'Le garde de Jacquard vérifie la commande sur ton PC…';

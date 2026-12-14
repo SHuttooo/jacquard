@@ -362,7 +362,12 @@ export function createSkillsModule({ db, competences, roles, classement, vivants
   }
 
   // ------------------------------------------------------------------ La semaine
-  const etatSemaine = () => { const d = meta('hebdo_dernier'); return { dernier: d?.le || null, bilan: d?.bilan || null, prochain: d?.le ? iso(Date.parse(d.le) + SEMAINE) : null }; };
+  const etatSemaine = () => {
+    const d = meta('hebdo_dernier'), planifiee = R().hebdo !== false;
+    const suiviActif = planifiee && !!minuterie;
+    return { dernier: d?.le || null, bilan: d?.bilan || null, planifiee, suivi_actif: suiviActif, en_cours: !!enCours,
+      prochain: d?.le ? iso(Date.parse(d.le) + SEMAINE) : null };
+  };
   function quoiDeNeuf() {
     try { return db.raw.prepare(`SELECT semaine, depot, nom, description, url, etoiles FROM skills_quoi_de_neuf ORDER BY id DESC LIMIT ?`).all(R().quoi_de_neuf_max); } catch { return []; }
   }
@@ -423,6 +428,7 @@ export function createSkillsModule({ db, competences, roles, classement, vivants
         // 3. Quoi de neuf : entrées des collections apparues depuis la dernière semaine.
         try {
           const entrees = await vivants.indexer({ forcer: true });
+          bilan.catalogues_lus = new Set(entrees.map(e => e.depot)).size;
           const connues = new Set(meta('index_connu') || []), premier = !connues.size;
           const nouvelles = entrees.filter(e => !connues.has(`${e.depot}|${e.chemin}`));
           const montrer = (premier ? [...nouvelles].sort((a, b) => (b.etoiles || 0) - (a.etoiles || 0)) : nouvelles).slice(0, r.quoi_de_neuf_max);
@@ -482,8 +488,8 @@ export function createSkillsModule({ db, competences, roles, classement, vivants
     return r ? `${r.texte.trim().slice(0, 500)} (avis de ${r.modele})` : null;
   }
   // Toutes les heures : la semaine est-elle passée ? (jamais pendant les tests, sauf appel direct)
-  const minuterie = automatique ? setInterval(() => { if (R().hebdo !== false) hebdo().catch(() => {}); }, 3600e3) : null; minuterie?.unref?.();
-  const arreter = () => { if (minuterie) clearInterval(minuterie); };
+  let minuterie = automatique ? setInterval(() => { if (R().hebdo !== false) hebdo().catch(() => {}); }, 3600e3) : null; minuterie?.unref?.();
+  const arreter = () => { clearInterval(minuterie); minuterie = null; };
 
   return { page, revueSemaine, usagesRole, chercher, noterLancement, noterParAgent: o => avisAg.noter(o), avisPourTour: th => avisAg.pourTour(th), avisAgents: (t, n) => avisAg.stats(t, n), competenceRecente, noter, regler, aRelire, decider, importerMethode, hebdo, quoiDeNeuf, etatSemaine, arreter, reglages: R, lireCompetences };
 }

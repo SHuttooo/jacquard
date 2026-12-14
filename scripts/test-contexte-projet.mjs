@@ -105,11 +105,16 @@ const p3 = db.createProject({ name: 'Projet ancien', parent_id: 'jacquard' });
 const t3 = db.createThread({ project_id: p3.id, title: 'F' });
 const f3 = join(contexte.projectDir(p3.id), 'CONTEXTE.md');
 writeFileSync(f3, '# Ancien\n', 'utf8');
-db.addMessage({ thread_id: t3.id, role: 'assistant', author: 'agent', content: 'travail' });
+// La date du système peut dépasser l'horloge simulée du contrôle enRetard.
+function activiteSimulee(fil, content) {
+  const m = db.addMessage({ thread_id: fil.id, role: 'assistant', author: 'agent', content });
+  db.raw.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(iso(), m.id);
+}
+activiteSimulee(t3, 'travail');
 await cp.mettreAJour(p3.id);
 writeFileSync(f3, remplacerBloc(readFileSync(f3, 'utf8'), '### État actuel\n- figé depuis longtemps'), 'utf8');
 db.raw.prepare('UPDATE contexte_projet SET manuel_le = ?, hash_manuel = NULL, proposition = ?, proposition_le = ? WHERE project_id = ?').run(new Date(horloge - 4 * jour).toISOString(), 'x', new Date(horloge - jour).toISOString(), p3.id);
-db.addMessage({ thread_id: t3.id, role: 'assistant', author: 'agent', content: 'activité' });
+activiteSimulee(t3, 'activité');
 r = await cp.mettreAJour(p3.id);
 check('ligne d’avant le correctif (figée depuis 4 jours) → réécrite dès la prochaine activité', r.resultat === 'ecrit' && /version/.test(extraireBloc(readFileSync(f3, 'utf8'))), r);
 
@@ -117,7 +122,7 @@ check('ligne d’avant le correctif (figée depuis 4 jours) → réécrite dès 
 const p4 = db.createProject({ name: 'Projet en retard', parent_id: 'jacquard' });
 const t4 = db.createThread({ project_id: p4.id, title: 'F' });
 writeFileSync(join(contexte.projectDir(p4.id), 'CONTEXTE.md'), '# Retard\n', 'utf8');
-db.addMessage({ thread_id: t4.id, role: 'assistant', author: 'agent', content: 'v' });
+activiteSimulee(t4, 'v');
 await cp.mettreAJour(p4.id);
 horloge += 5 * jour;
 db.raw.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(new Date(horloge - 3600e3).toISOString(), db.addMessage({ thread_id: t4.id, role: 'assistant', author: 'agent', content: 'w' }).id);
@@ -131,5 +136,17 @@ check('… plus listé une fois la fiche réécrite', !cp.enRetard({ jours: 3 })
 const cp0 = createContexteProjet({ db, contexte, resolveChain: () => [{ provider, model: null }], getRegles: () => ({ contexte_projet: { priorite_manuelle_jours: 1 } }), maintenant: () => new Date(horloge) });
 check('réglage priorite_manuelle_jours lu', cp0.info(p.id).priorite_manuelle_jours === 1 && cp.info(p.id).priorite_manuelle_jours === 3);
 
+horloge += jour;
+dire('Essai du contexte NAS.', iso());
+let recu, actif = false;
+const codex = { ...provider, type: 'codex-cli',
+  status: async () => ({ ok:true, capacites:{ natif:{ok:false}, contexteNas:actif } }),
+  async *chat(options) { recu = options.agent; yield* provider.chat(options); } };
+const nas = createContexteProjet({ db, contexte, resolveChain: () => [{provider:codex,model:null}], logActivity:()=>{}, maintenant:()=>new Date(horloge) });
+await nas.mettreAJour(p.id).catch(() => {});
+check('Contexte NAS désactivé : aucun appel', !recu);
+actif = true;
+await nas.mettreAJour(p.id);
+check('Contexte NAS activé : sans outils', recu?.verificationNas && recu.sandbox === 'read-only' && !recu.mcpConfig);
 console.log(`\n${ok} OK, ${ko} échec(s)`);
 process.exit(ko ? 1 : 0);

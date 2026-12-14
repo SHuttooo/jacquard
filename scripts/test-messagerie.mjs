@@ -174,9 +174,10 @@ try {
   check('Agent sans session : décision « envoyer » refusée (401), rien ne part', r.status === 401 && G.envoyes.length === 0, r.status);
   for (const a of ['envoyer', 'envoyer_mail', 'messagerie/envoyer', 'send']) { const x = await agent(a, { id: e1.id }, fil.id, pr.id); if (x._code === 200 || G.envoyes.length) { check(`Aucune action agent « ${a} » ne peut envoyer`, false, JSON.stringify(x)); } }
   check('Aucune action agent nommée « envoyer… » n’envoie (4 essais)', G.envoyes.length === 0);
+  await f(`/api/projects/${pr.id}`, { method: 'PATCH', body: { connecteurs_off: ['mail'] } });
   r = await agent('proposer_envoi', { canal: 'gmail', compte: 'pro', reponse_a: 'p1', texte: 'Bonjour Claire, jeudi 10 h ?' }, fil.id, pr.id);
-  check('Agent sans connecteur mail sur son projet : reponse_a refusé (comme lire_mail)', r._code === 403 && /Connecteurs/.test(r.error), JSON.stringify(r));
-  await f(`/api/projects/${pr.id}`, { method: 'PATCH', body: { connecteurs: ['gmail'] } });
+  check('Connecteur mail désactivé sur le projet : réponse refusée', r._code === 403 && r.connecteur === 'desactive', JSON.stringify(r));
+  await f(`/api/projects/${pr.id}`, { method: 'PATCH', body: { connecteurs_off: [] } });
   r = await agent('proposer_envoi', { canal: 'gmail', compte: 'pro', reponse_a: 'p1', texte: 'Bonjour Claire, jeudi 10 h ?' }, fil.id, pr.id);
   const env = (await f('/api/envois')).find(x => x.id === r.id);
   check('Agent : proposer_envoi + reponse_a → destinataire, Re:, fil et citation repris ; en attente', r.ok && env?.statut === 'en_attente' && env.destinataires === 'recrutement@entreprise.fr' && env.objet === 'Re: Entretien' && /^Bonjour Claire, jeudi 10 h \?\n\nLe .*a écrit :\n> Bonjour l’utilisateur,/.test(env.texte) && JSON.parse(env.reponse_a).message_id === '<p1@entreprise.fr>', JSON.stringify(env));

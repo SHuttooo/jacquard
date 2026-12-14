@@ -160,6 +160,7 @@ check('app.js : plan en haut de son tour (juste sous le message de l’utilisate
   check('survol : pas de plan = pas de carte', carteHtml({ id: 'X', plan: null }) === '');
   check('app.js : survol installé et suivi en direct', /installerSurvol\(\{ api, esc \}\)/.test(app) && /case 'plan': survolPlanMaj\(ev\)/.test(app));
 }
+db.raw.close();
 rmSync(dir, { recursive: true, force: true });
 console.log(`\n${ok} OK, ${ko} échec(s)`);
 process.exit(ko ? 1 : 0);

@@ -122,6 +122,42 @@ vrai((await H.sauvegarder('code')).deja_git && !existsSync(H.gitDir('code')), 'd
 { appels.length = 0; const H3 = createHistoriqueProjets({ db, projectDir: dir, dossier: join(T, 'historique-projets'), reglages: () => reglages, env: { PATH: process.env.PATH }, fetch: fakeFetch, cles: () => ({ forgejo: { cle: 'jeton-du-fichier-secret' } }) });
   writeFileSync(join(A, 'lettre.md'), 'Version 5\n'); await H3.sauvegarder('alpha', { pousser: false }); const p3 = await H3.pousser('alpha');
   vrai(p3.pousse && appels.every(a => a.auth === 'token jeton-du-fichier-secret'), 'jeton lu dans le fichier secret des services du NAS (clé forgejo)'); }
+{ appels.length = 0; const r2 = { ...reglages, forgejo: { ...reglages.forgejo, cle: 'forgejo_historique' } };
+  const H4 = createHistoriqueProjets({ db, projectDir: dir, dossier: join(T, 'historique-projets'), reglages: () => r2, env: { PATH: process.env.PATH }, fetch: fakeFetch, cles: () => ({ forgejo_agents: { cle: 'jeton-agents' }, forgejo_historique: { cle: 'jeton-dedie' } }) });
+  writeFileSync(join(A, 'lettre.md'), 'Version 6\n'); await H4.sauvegarder('alpha', { pousser: false }); const p4 = await H4.pousser('alpha');
+  vrai(p4.pousse && appels.length && appels.every(a => a.auth === 'token jeton-dedie'), 'clé réglable (forgejo.cle) : jeton du compte dédié, jamais celui des agents'); }
+// Secrets dans le contenu : jamais dans Git, même sous un nom banal ; _prive exclu.
+{
+  writeFileSync(join(A, 'notes-config.md'), '# Réglages\nmot_de_passe = Tr0ub4dor&3xyz\n');
+  writeFileSync(join(A, 'cle.txt'), '\u002d----BEGIN OPENSSH PRIVATE KEY-----\nabc\n');
+  writeFileSync(join(A, 'doc.md'), 'Le jeton se lit avec process.env.FORGEJO_TOKEN ; token: ${x}\n');
+  mkdirSync(join(A, '_prive'), { recursive: true }); writeFileSync(join(A, '_prive', 'n3.md'), 'privé\n');
+  await H.sauvegarder('alpha', { pousser: false });
+  const ls = git('ls-files').split('\n');
+  vrai(!ls.includes('notes-config.md') && !ls.includes('cle.txt') && existsSync(join(A, 'cle.txt')), 'mot de passe en clair et clé privée sous des noms banals : hors de Git, laissés sur le disque');
+  vrai(ls.includes('doc.md'), 'texte qui parle d’un jeton sans le contenir : gardé (pas de faux positif)');
+  vrai(!ls.some(f => f.startsWith('_prive/')), 'dossier _prive (N3) jamais dans Git');
+  const ex = (await H.liste('alpha')).exclus;
+  vrai(ex.some(x => x.chemin === 'cle.txt' && /clé privée/.test(x.raison)), 'l’onglet Historique dit quel fichier est gardé hors de Git et pourquoi');
+  writeFileSync(join(A, 'cle.txt'), '\u002d----BEGIN OPENSSH PRIVATE KEY-----\nautre\n');
+  await H.sauvegarder('alpha', { pousser: false });
+  vrai(!git('ls-files').split('\n').includes('cle.txt'), 'fichier à secret modifié ensuite : reste hors de Git');
+  vrai(!/BEGIN OPENSSH|Tr0ub4dor/.test(execFileSync('git', ['--git-dir', H.gitDir('alpha'), 'log', '-p', '--all'], { encoding: 'utf8' })), 'aucun secret dans tout l’historique');
+  // Alerte faible (motif « mot de passe en clair » sur du code) : le fichier reste versionné, l'alerte est seulement signalée.
+  mkdirSync(join(A, 'Source'), { recursive: true });
+  writeFileSync(join(A, 'Source', 'OroMenu.cpp'), 'void AOroMenu::Gagner()\n{\n\tJeton = ++JetonCourant;\n\tJeton++;\n}\n');
+  writeFileSync(join(A, 'serveur.mjs'), "const TOKEN = randomBytes(24).toString('hex');\n");
+  await H.sauvegarder('alpha', { pousser: false });
+  const ls2 = git('ls-files').split('\n');
+  vrai(ls2.includes('Source/OroMenu.cpp') && ls2.includes('serveur.mjs'), 'OroMenu.cpp avec « Jeton = ++JetonCourant » et TOKEN = randomBytes(…) : restent versionnés (alerte faible)');
+  const l2 = await H.liste('alpha');
+  vrai(l2.alertes?.some(x => x.chemin === 'Source/OroMenu.cpp' && /à vérifier/.test(x.raison)) && !l2.exclus.some(x => x.chemin === 'Source/OroMenu.cpp'), 'alerte faible signalée dans l’onglet Historique, sans exclusion');
+  vrai(journal.some(l => /à vérifier/.test(l) && /OroMenu\.cpp/.test(l)), 'alerte faible notée au journal du projet');
+  vrai(!git('ls-files').split('\n').includes('notes-config.md'), 'mot de passe littéral (Tr0ub4dor…) : reste une alerte forte, hors de Git');
+  writeFileSync(join(A, 'Source', 'OroMenu.cpp'), 'void AOroMenu::Gagner() {}\n');
+  await H.sauvegarder('alpha', { pousser: false });
+  vrai(!(await H.liste('alpha')).alertes?.some(x => x.chemin === 'Source/OroMenu.cpp'), 'alerte faible levée quand le fichier ne la déclenche plus');
+}
 reglages.actif = false;
 vrai(H.signaler('alpha', { fil: 'f1' }) === false && (await H.sauvegarder('alpha')).coupe, 'historique coupé dans les réglages : aucun commit');
 reglages.actif = true;

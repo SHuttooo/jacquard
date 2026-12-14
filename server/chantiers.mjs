@@ -1,17 +1,23 @@
+import { pruneSur } from './git-prune-sur.mjs';
+import { defaireLiens } from './retrait-chantier.mjs';
 // Chantiers de « Jacquard — évolution » (projet jacquard-next) : UNE copie git par fil (worktree data/chantiers/<fil>, branche
-// chantier/<fil>, partie de next). Audit du 26/11 (blocage des mises à jour) : les fils ne pouvaient pas commiter (git en
+// chantier/<fil>/travail, partie de next). Audit du 26/11 (blocage des mises à jour) : les fils ne pouvaient pas commiter (git en
 // lecture seule dans leur bac à sable) et cinq fils écrivaient en même temps dans la même copie next ; tout finissait en
 // patchs et en clics « Exécuter ». Désormais :
 //   - chaque fil commite lui-même dans SON chantier (le bac à sable n'ouvre que ce chantier, son dossier d'administration
-//     git, les objets et refs/heads/chantier/ : ni next, ni master, ni une autre branche) ;
+//     git, les objets et refs/heads/chantier/<fil>/ : ni next, ni master, ni une autre branche) ;
 //   - livrer_chantier fusionne le chantier dans next côté serveur, UNE livraison à la fois (verrou), sans clic : next n'est
 //     pas en service. La mise en service (next → master) reste le bouton « Appliquer » de l’utilisateur.
 //   - en cas de conflit, rien n'est laissé à moitié : la fusion est annulée et le fil reçoit la liste des fichiers.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { writeFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
 import { analyserPerimetre, changementsDeDiff, FICHIER_DONNEES } from './perimetre.mjs';
 import { statutSansBac, cheminStatut } from './preuve.mjs';
+import { createIntegrationNext } from './integration-next.mjs';
+import { createChargeNas } from './charge-nas.mjs';
 
 export const PROJET_CHANTIERS = 'jacquard-next';
 export const BRANCHE_BASE = 'next';
@@ -23,15 +29,31 @@ export const ENV_GIT_AGENT = {
 const ID_SERVEUR = { GIT_AUTHOR_NAME: 'Jacquard', GIT_AUTHOR_EMAIL: 'jacquard@localhost', GIT_COMMITTER_NAME: 'Jacquard', GIT_COMMITTER_EMAIL: 'jacquard@localhost' };
 
 export const idCourt = threadId => String(threadId || '').replace(/[^\w-]/g, '').slice(0, 8);
-export const brancheDe = threadId => `chantier/${idCourt(threadId)}`;
+const historique = threadId => `chantier/${idCourt(threadId)}`;
+export const brancheDe = threadId => historique(threadId) + '/travail';
 
 // demandeDe(threadId) → texte de la demande du fil (périmètre strict à la livraison, #16) ; null = pas de contrôle.
 // sansResynchro(threadId) → true : chantier jamais remis à jour sur next à la reprise (chantiers du Pilote Évolution, 07/12).
-export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-next'), dossier = join(root, 'data', 'chantiers'), demandeDe = null, sansResynchro = () => false }) {
+export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-next'), dossier = join(root, 'data', 'chantiers'), demandeDe = null, sansResynchro = () => false, repriseLivraisonMs = 5000 }) {
   const env = { ...process.env, ...ID_SERVEUR, GIT_TERMINAL_PROMPT: '0' };
   const git = (args, cwd = root) => execFileSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 }).trim();
   const tryGit = (args, cwd) => { try { return git(args, cwd); } catch { return null; } };
-  const dirDe = threadId => join(dossier, idCourt(threadId));
+  // Les références plates des anciens lots restent valides jusqu'à leur livraison.
+  const branchePour = id => tryGit(['show-ref', '--verify', '--hash', 'refs/heads/' + historique(id)]) ? historique(id) : brancheDe(id);
+  const proprietaires = join(dossier, '.proprietaires');
+  function dirDe(threadId, reserver = false) {
+    const court = idCourt(threadId);
+    if (!court) throw Error('Identifiant de fil vide.');
+    const marque = join(proprietaires, court);
+    const empreinte = createHash('sha256').update(String(threadId)).digest('hex');
+    if (reserver) {
+      mkdirSync(proprietaires, {recursive:true});
+      try { writeFileSync(marque, empreinte, {flag:'wx', mode:0o600}); }
+      catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    if (existsSync(marque) && readFileSync(marque,'utf8') !== empreinte) throw Error('Chantier réservé à un autre fil.');
+    return join(dossier, court);
+  }
   const actif = () => existsSync(join(nextDir, '.git')) && !!tryGit(['rev-parse', '--verify', '--quiet', BRANCHE_BASE]);
   // Dossier d'administration git du worktree (…/.git/worktrees/<nom>), lu dans son fichier .git.
   const adminDe = dir => {
@@ -40,24 +62,29 @@ export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-n
   const commun = () => { const c = tryGit(['rev-parse', '--git-common-dir']); return c ? resolve(root, c) : join(root, '.git'); };
 
   // Crée le chantier du fil au besoin (à partir de next), et rend ce qu'il faut au bac à sable pour y commiter.
-  function assurer(threadId) {
+  function assurer(threadId, { fige = false } = {}) {
     if (!idCourt(threadId) || !actif()) return null;
-    const dir = dirDe(threadId), br = brancheDe(threadId);
+    const dir = dirDe(threadId, true), br = branchePour(threadId);
     if (!existsSync(join(dir, '.git'))) {
       mkdirSync(dossier, { recursive: true });
-      tryGit(['worktree', 'prune']);
+      pruneSur({ cwd: root, env, journal: m => console.error('chantiers :', m) });
       if (tryGit(['rev-parse', '--verify', '--quiet', br])) git(['worktree', 'add', dir, br]);
-      else git(['worktree', 'add', '-b', br, dir, BRANCHE_BASE]);
+      else git(['worktree', 'add', '-b', br, dir, fige ? git(['rev-parse', '--verify', BRANCHE_BASE]) : BRANCHE_BASE]);
     }
+    if (tryGit(['symbolic-ref', '--quiet', 'HEAD'], dir) !== 'refs/heads/' + br)
+      throw Error('Chantier sur une autre branche. Reprise suspendue.');
     // Chantier d'un lot du Pilote (07/12, lot 12) : PAS de remise à jour sur next. Fusionner next à la reprise embarquait des
     // commits pas encore en service (groupe en test) : le lot semblait « toucher le noyau », la relecture lisait le mauvais
     // périmètre, et sa livraison aurait emporté ces commits. Le Pilote le vérifie sur sa base et le recale lui-même.
-    let fige = false; try { fige = !!sansResynchro(threadId); } catch {}
+    try { fige ||= !!sansResynchro(threadId); } catch {}
     if (!fige) resynchroniser(threadId, dir);
     const admin = adminDe(dir), c = commun();
-    // Le journal des refs de la branche doit exister avant le lancement (le bac à sable n'ouvre que des chemins existants).
-    for (const d of [join(c, 'refs', 'heads', 'chantier'), join(c, 'logs', 'refs', 'heads', 'chantier')]) { try { mkdirSync(d, { recursive: true }); } catch {} }
-    return { dir, branche: br, admin, ecritureGit: [admin, join(c, 'objects'), join(c, 'refs', 'heads', 'chantier'), join(c, 'logs', 'refs', 'heads', 'chantier')].filter(Boolean) };
+    // Un ancien nom plat reste livrable, mais ne justifie jamais l'ouverture du répertoire des voisins.
+    const chemins = br === brancheDe(threadId) ? [join(c,'refs','heads','chantier',idCourt(threadId)),
+      join(c,'logs','refs','heads','chantier',idCourt(threadId))] : [];
+    for (const chemin of chemins) mkdirSync(chemin, {recursive:true});
+    return { dir, branche: br, admin, ...(fige ? { base: git(['rev-parse', br]) } : {}),
+      ecritureGit: [admin, join(c, 'objects'), ...chemins].filter(Boolean) };
   }
 
   // Fiche du 30/11 : à la reprise d'un ancien fil, son chantier restait sur une vieille base de next (le fil travaillait
@@ -67,7 +94,7 @@ export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-n
   // Fichiers non commités ou fusion déjà ouverte : on ne touche à rien, on le dit.
   const synchros = new Map(); // fil → dernier résultat à annoncer (pris une fois)
   function resynchroniser(threadId, dir = dirDe(threadId)) {
-    const br = brancheDe(threadId), nom = idCourt(threadId);
+    const br = branchePour(threadId), nom = idCourt(threadId);
     if (!existsSync(join(dir, '.git'))) return null;
     const retard = Number(tryGit(['rev-list', '--count', `${br}..${BRANCHE_BASE}`]) || 0);
     if (!retard) return null;
@@ -124,7 +151,9 @@ export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-n
   // enquête pour rien. Le serveur, lui, lit le vrai dépôt : c'est cet état qui fait foi.
   function statutReel(dir, max = 40) {
     // Les artefacts du bac (*credentials*, .env*, .claude/…) ne comptent pas : même règle que les preuves (souci 13, 03/12).
-    const { gardees: l, masquees } = statutSansBac((tryGit(['status', '--porcelain=v1', '--untracked-files=all'], dir) || '').split('\n'), dir);
+    const etat = tryGit(['status', '--porcelain=v1', '--untracked-files=all'], dir);
+    if (etat === null) return { propre:false, fichiers:[], erreur:'État Git illisible.' };
+    const { gardees: l, masquees } = statutSansBac(etat.split('\n'), dir);
     return { propre: l.length === 0, fichiers: l.slice(0, max), ...(l.length > max ? { autres: l.length - max } : {}), ...(masquees.length ? { ignores_bac: masquees.slice(0, 5).map(cheminStatut) } : {}) };
   }
   function tonChantier(threadId) {
@@ -158,32 +187,64 @@ export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-n
   // Une livraison à la fois (verrou en mémoire : un seul serveur écrit dans next).
   let file = Promise.resolve();
   const enFile = fn => { const p = file.then(fn, fn); file = p.catch(() => {}); return p; };
+  const integration = createIntegrationNext({ root, lireNext: () => null });
+  const charge = createChargeNas({ root });
+  const lourd = join(root, 'scripts', 'lourd.sh');
+  const stdio = ['ignore', 'pipe', 'pipe'];
+  const reportVerrou = erreur => ({ ok: false, reporte: true, verrouille: true, erreur });
+  const raisonVerrou = () => {
+    const e = integration.etat();
+    if (e.en_cours) return e.raison;
+    const c = charge.etat({ frais: true });
+    return c.lourd ? c.raison : null;
+  };
 
-  function livrerMaintenant(threadId, { note = '', commit = null } = {}) {
-    const dir = dirDe(threadId), br = brancheDe(threadId);
+  function sousVerrouLourd(ecrire) {
+    if (process.platform === 'win32' || !existsSync(lourd)) return ecrire();
+    let fd;
+    try {
+      const chemin = execFileSync('sh', [lourd, 'chemin-verrou'], { stdio, encoding: 'utf8', timeout: 5000 }).trim();
+      const outil = spawnSync('flock', ['--version'], { stdio: 'ignore', timeout: 5000 });
+      if (outil.error?.code === 'ENOENT') return ecrire(); // comme lourd.sh sur un poste sans flock
+      fd = openSync(chemin, 'a', 0o666);
+      // flock verrouille la description ouverte, conservée par ce processus jusqu'au closeSync.
+      const r = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'pipe', 'pipe', fd], timeout: 5000 });
+      if (r.status === 75) return reportVerrou('une charge lourde détient le verrou');
+      if (r.status !== 0 || r.error) return { ok: false, erreur: 'impossible de prendre le verrou des charges lourdes' };
+      return ecrire();
+    } finally { if (fd !== undefined) closeSync(fd); }
+  }
+
+  async function livrerMaintenant(threadId, { note = '', commit = null, base = null, attendreIntegration = () => null, verifierRecalage = null } = {}) {
+    const verrou = raisonVerrou();
+    if (verrou) return reportVerrou(verrou);
+    const attente = attendreIntegration();
+    if (attente) return { ok: false, reporte: true, erreur: attente };
+    const dir = dirDe(threadId), br = branchePour(threadId);
     if (!existsSync(join(dir, '.git'))) return { ok: false, erreur: 'ce fil n\'a pas de chantier (aucun commit à livrer)' };
+    if (tryGit(['symbolic-ref', '--quiet', 'HEAD'], dir) !== 'refs/heads/' + br ||
+        tryGit(['symbolic-ref', '--quiet', 'HEAD'], nextDir) !== 'refs/heads/next')
+      return { ok:false, erreur:'Branche du chantier ou de next inattendue. Livraison suspendue.' };
     // Commit figé (carte « noyau », 03/12) : l'accord porte sur ce commit ; si la pointe de la branche a bougé, rien n'est
     // livré, et c'est ce commit précis (pas la pointe) qui est fusionné.
     if (commit && tryGit(['rev-parse', br]) !== commit) return { ok: false, bouge: true, erreur: `la branche ${br} a changé depuis le commit accepté (${String(commit).slice(0, 8)}) : rien n'est livré` };
-    const sales = (tryGit(['status', '--porcelain', '--untracked-files=no'], dir) || '').split('\n').filter(Boolean);
+    const statut = tryGit(['status', '--porcelain', '--untracked-files=no'], dir);
+    if (statut === null) return {ok:false, erreur:'Index Git illisible. Livraison suspendue.'};
+    const sales = statut.split('\n').filter(Boolean);
     if (sales.length) return { ok: false, erreur: `ton chantier a ${sales.length} fichier(s) modifié(s) non commité(s) : git add puis git commit, puis relivre`, fichiers: sales.slice(0, 20) };
-    const n = Number(tryGit(['rev-list', '--count', `${BRANCHE_BASE}..${br}`]) || 0);
+    const pointe = commit || git(['rev-parse', br]);
+    if (base && tryGit(['merge-base', '--is-ancestor', base, pointe]) === null)
+      return { ok: false, erreur: 'la branche ne descend pas de sa base figée' };
+    const plage = base ? `${base}..${pointe}` : `${BRANCHE_BASE}..${pointe}`;
+    const compte = tryGit(['rev-list', '--count', plage]);
+    if (compte === null || !/^\d+$/.test(compte)) return {ok:false, erreur:'Historique Git illisible. Livraison suspendue.'};
+    const n = Number(compte);
     if (!n) return { ok: true, rien: true, message: 'rien à livrer : ton chantier ne contient aucun commit absent de next' };
-    const nextSales = (tryGit(['status', '--porcelain', '--untracked-files=no'], nextDir) || '').split('\n').filter(Boolean);
-    // Modifications non commitées dans la copie next (faites hors chantier, par ex. à la main ou par Claude Code ; 30/11 : une
-    // copie traînante a bloqué la livraison du correctif .claude et l'agent a renvoyé un « git checkout » au PC de l’utilisateur).
-    // Le serveur les MET DE CÔTÉ lui-même (git stash, rien n'est perdu : « git stash list » dans next) et livre.
-    let misDeCote = null;
-    if (nextSales.length) {
-      const msg = `mis de côté avant livraison de ${br} (${new Date().toISOString()})`;
-      const st = spawnSync('git', ['stash', 'push', '-m', msg], { cwd: nextDir, env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
-      const encore = (tryGit(['status', '--porcelain', '--untracked-files=no'], nextDir) || '').split('\n').filter(Boolean);
-      if (st.status !== 0 || encore.length) return { ok: false, erreur: `la copie next a des modifications non commitées (${nextSales.slice(0, 5).join(', ')}) que le serveur n'a pas pu mettre de côté : livraison suspendue. Signale-le à Jacquard Évolution (signaler_a_evolution), ne demande pas de commande à l’utilisateur.` };
-      misDeCote = { fichiers: nextSales.slice(0, 20), stash: msg };
-    }
     if (existsSync(join(adminDe(nextDir) || '', 'MERGE_HEAD'))) return { ok: false, erreur: 'une fusion est restée ouverte dans next : livraison suspendue, préviens l’utilisateur' };
     // Contrôle de syntaxe des fichiers JavaScript changés (node --check lit sans exécuter).
-    const changes = (tryGit(['diff', '--name-only', '--diff-filter=AM', `${BRANCHE_BASE}...${br}`]) || '').split('\n').filter(f => /\.(mjs|cjs|js)$/.test(f));
+    const diff = tryGit(['diff', '--name-only', '--diff-filter=AM', BRANCHE_BASE + '...' + pointe]);
+    if (diff === null) return { ok:false, erreur:'Diff Git illisible. Livraison suspendue.' };
+    const changes = diff.split('\n').filter(f => /\.(mjs|cjs|js)$/.test(f));
     const syntaxe = [];
     for (const f of changes) {
       const p = join(dir, f); if (!existsSync(p)) continue;
@@ -192,33 +253,124 @@ export function createChantiers({ root, nextDir = join(root, 'data', 'jacquard-n
     }
     if (syntaxe.length) return { ok: false, erreur: 'erreur de syntaxe, rien n\'est livré', details: syntaxe.slice(0, 10) };
     // Périmètre strict (#16) : un élément de liste ou un fichier retiré que la demande du fil ne vise pas bloque la livraison.
-    const hp = perimetre(threadId, { note });
+    const hp = perimetre(threadId, { note, base });
     if (hp?.hors.length) return { ok: false, hors_perimetre: hp.hors, erreur: `hors périmètre, rien n'est livré : ${hp.resume}. La demande du fil n'en parle pas : remets ces éléments dans ton chantier (git commit), puis relivre. Si la demande les visait vraiment, relivre avec une note qui les nomme.` };
     const avant = git(['rev-parse', 'HEAD'], nextDir);
-    const r = spawnSync('git', ['merge', '--no-ff', '--no-edit', '-m', `Livraison du chantier ${br}${note ? ' : ' + String(note).slice(0, 200) : ''}`, commit || br], { cwd: nextDir, env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
-    if (r.status !== 0) {
-      const conflits = (tryGit(['diff', '--name-only', '--diff-filter=U'], nextDir) || '').split('\n').filter(Boolean);
-      tryGit(['merge', '--abort'], nextDir);
-      const propre = git(['rev-parse', 'HEAD'], nextDir) === avant;
-      return { ok: false, conflits, next_intact: propre, erreur: `conflit avec next${conflits.length ? ` (${conflits.join(', ')})` : ''} : rien n'est livré. Dans ton chantier : git merge next, résous, git commit, puis relivre.` };
+    let cible = pointe, recalage = null, brancheLivree = br;
+    if (base && base !== avant) {
+      if (tryGit(['status', '--porcelain', '--untracked-files=no'], nextDir))
+        return { ok: false, reporte: true, erreur: 'copie next en cours de modification' };
+      const temporaire = mkdtempSync(join(tmpdir(), 'jacquard-integration-'));
+      const copie = join(temporaire, 'worktree');
+      try {
+        git(['worktree', 'add', '--detach', copie, pointe]);
+        const rejeu = spawnSync('git', ['rebase', '--no-update-refs', '--no-autostash', '--onto', avant, base], { cwd: copie, env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+        if (rejeu.status !== 0) {
+          const conflits = (tryGit(['diff', '--name-only', '--diff-filter=U'], copie) || '').split('\n').filter(Boolean);
+          return { ok: false, conflits, recalage: { de: base, a: avant, pointe }, erreur: conflits.length ? `conflit au recalage : ${conflits.join(', ')}` : `rejeu impossible : ${String(rejeu.stderr || rejeu.error || '').trim().slice(0, 400)}` };
+        }
+        cible = git(['rev-parse', 'HEAD'], copie);
+        recalage = { de: base, a: avant, pointe, commit: cible };
+        if (cible !== avant && verifierRecalage) {
+          const tests = await verifierRecalage({ dir: copie, base: avant, branche: cible });
+          if (tests?.occupe) return { ok: false, reporte: true, erreur: 'tests du recalage reportés (NAS occupé)' };
+          if (!tests?.ok) return { ok: false, recalage, tests, erreur: 'tests rouges après recalage' };
+        }
+        const attente = attendreIntegration();
+        if (attente || git(['rev-parse', 'HEAD'], nextDir) !== avant || git(['rev-parse', br]) !== pointe
+          || git(['status', '--porcelain', '--untracked-files=no'], nextDir) || existsSync(join(adminDe(nextDir) || '', 'MERGE_HEAD')))
+          return { ok: false, reporte: true, erreur: attente || 'next ou le chantier a bougé pendant le recalage' };
+        brancheLivree = `${br}-recalage-${cible.slice(0, 12)}`;
+        git(['update-ref', `refs/heads/${brancheLivree}`, cible]);
+      } finally {
+        // Liens défaits d'abord (server/retrait-chantier.mjs) : git pour Windows viderait la cible d'une jonction.
+        if (!existsSync(join(copie, '.git')) || (!defaireLiens(copie).length && tryGit(['worktree', 'remove', '--force', copie]) !== null))
+          rmSync(temporaire, { recursive: true, force: true });
+      }
     }
-    const apres = git(['rev-parse', 'HEAD'], nextDir);
-    // Le chantier repart de next à jour (avance rapide : il était propre).
-    tryGit(['merge', '--ff-only', BRANCHE_BASE], dir);
-    const commits = (tryGit(['log', '--no-merges', '--format=%h %s', `${avant}..${apres}`]) || '').split('\n').filter(Boolean);
-    return { ok: true, livre: n, next_avant: avant.slice(0, 8), next_apres: apres.slice(0, 8), commits, ...(misDeCote ? { mis_de_cote: misDeCote } : {}), retour: `git -C ${nextDir} reset --hard ${avant.slice(0, 8)} (par l’utilisateur seulement)` };
+    return sousVerrouLourd(() => {
+      const e = integration.etat();
+      if (e.en_cours) return reportVerrou(e.raison);
+      const attente = attendreIntegration();
+      if (attente) return { ok: false, reporte: true, erreur: attente };
+      if (git(['rev-parse', 'HEAD'], nextDir) !== avant)
+        return { ok: false, reporte: true, erreur: 'next a bougé avant la fusion' };
+      if (tryGit(['rev-parse', br]) !== pointe || tryGit(['symbolic-ref','--quiet','HEAD'], nextDir) !== 'refs/heads/next')
+        return {ok:false, reporte:true, erreur:'Branche modifiée avant livraison.'};
+      const etatNext = tryGit(['status', '--porcelain', '--untracked-files=no'], nextDir);
+      if (etatNext === null) return {ok:false, erreur:'Index de next illisible. Livraison suspendue.'};
+      const nextSales = etatNext.split('\n').filter(Boolean);
+      // Modifications non commitées dans la copie next (faites hors chantier, par ex. à la main ou par Claude Code ; 30/11 : une
+      // copie traînante a bloqué la livraison du correctif .claude et l'agent a renvoyé un « git checkout » au PC de l’utilisateur).
+      // Le serveur les MET DE CÔTÉ lui-même (git stash, rien n'est perdu : « git stash list » dans next) et livre.
+      let misDeCote = null;
+      if (base && nextSales.length) return { ok: false, reporte: true, erreur: 'copie next en cours de modification' };
+      if (nextSales.length) {
+        const msg = `mis de côté avant livraison de ${br} (${new Date().toISOString()})`;
+        const st = spawnSync('git', ['stash', 'push', '-m', msg], { cwd: nextDir, env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+        const encore = (tryGit(['status', '--porcelain', '--untracked-files=no'], nextDir) || '').split('\n').filter(Boolean);
+        if (st.status !== 0 || encore.length) return { ok: false, erreur: `la copie next a des modifications non commitées (${nextSales.slice(0, 5).join(', ')}) que le serveur n'a pas pu mettre de côté : livraison suspendue. Signale-le à Jacquard Évolution (signaler_a_evolution), ne demande pas de commande à l’utilisateur.` };
+        misDeCote = { fichiers: nextSales.slice(0, 20), stash: msg };
+      }
+      const r = spawnSync('git', ['merge', '--no-ff', '--no-edit', '-m', `Livraison du chantier ${br}${note ? ' : ' + String(note).slice(0, 200) : ''}`, cible], { cwd: nextDir, env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+      if (r.status !== 0) {
+        const conflits = (tryGit(['diff', '--name-only', '--diff-filter=U'], nextDir) || '').split('\n').filter(Boolean);
+        tryGit(['merge', '--abort'], nextDir);
+        const propre = git(['rev-parse', 'HEAD'], nextDir) === avant;
+        return { ok: false, conflits, next_intact: propre, erreur: `conflit avec next${conflits.length ? ` (${conflits.join(', ')})` : ''} : rien n'est livré. Dans ton chantier : git merge next, résous, git commit, puis relivre.` };
+      }
+      const apres = git(['rev-parse', 'HEAD'], nextDir);
+      // Seuls les chantiers ordinaires repartent de next à jour.
+      if (!base) tryGit(['merge', '--ff-only', BRANCHE_BASE], dir);
+      const commits = (tryGit(['log', '--no-merges', '--format=%h %s', `${avant}..${apres}`]) || '').split('\n').filter(Boolean);
+      return { ok: true, livre: n, ...(recalage ? { recalage, branche: brancheLivree } : {}), next_avant: avant.slice(0, 8), next_apres: apres.slice(0, 8), commits, ...(misDeCote ? { mis_de_cote: misDeCote } : {}), retour: `git -C ${nextDir} reset --hard ${avant.slice(0, 8)} (par l’utilisateur seulement)` };
+    });
   }
 
   /** Périmètre du chantier d'un fil (diff next...chantier, fichiers de données + fichiers supprimés) contre sa demande (+ note). */
-  function perimetre(threadId, { note = '', demande = null } = {}) {
+  function perimetre(threadId, { note = '', demande = null, base = null } = {}) {
     const texte = [demande ?? (demandeDe ? demandeDe(threadId) : null), note].filter(Boolean).join('\n');
     if (!texte.trim()) return null;
-    const br = brancheDe(threadId);
-    const donnees = changementsDeDiff(tryGit(['diff', '--no-color', '--no-ext-diff', '-M', `${BRANCHE_BASE}...${br}`, '--', '*.yaml', '*.yml', '*.json', '*.txt', '*.csv', '*.tsv', '*.md', '*.toml', '*.ini']) || '');
-    const supprimes = (tryGit(['diff', '--name-only', '--diff-filter=D', `${BRANCHE_BASE}...${br}`]) || '').split('\n').filter(f => f && !FICHIER_DONNEES.test(f)).map(fichier => ({ fichier, supprime: true, retraits: [], ajouts: [] }));
+    const br = branchePour(threadId);
+    const plage = base ? `${base}..${br}` : `${BRANCHE_BASE}...${br}`;
+    const donnees = changementsDeDiff(tryGit(['diff', '--no-color', '--no-ext-diff', '-M', plage, '--', '*.yaml', '*.yml', '*.json', '*.txt', '*.csv', '*.tsv', '*.md', '*.toml', '*.ini']) || '');
+    const supprimes = (tryGit(['diff', '--name-only', '--diff-filter=D', plage]) || '').split('\n').filter(f => f && !FICHIER_DONNEES.test(f)).map(fichier => ({ fichier, supprime: true, retraits: [], ajouts: [] }));
     return analyserPerimetre({ demande: texte, changements: [...donnees, ...supprimes] });
   }
 
-  const livrer = (threadId, o) => enFile(() => livrerMaintenant(threadId, o));
-  return { actif, assurer, dirDe, etat, tonChantier, livrer, adminDe, resynchroniser, prendreSynchro, phraseSynchro, perimetre };
+  // Le Pilote garde ses lots verts et les représente à son prochain passage.
+  // La route manuelle a déjà rendu sa réponse quand le verrou se libère.
+  const livraisonsReportees = new Map();
+  let minuteur;
+  function programmerReprise() {
+    if (minuteur || !livraisonsReportees.size) return;
+    minuteur = setTimeout(() => {
+      enFile(async () => {
+        for (const [threadId, options] of livraisonsReportees) {
+          let r;
+          try { r = await livrerMaintenant(threadId, options); }
+          catch (e) { r = { ok: false, erreur: e.message }; }
+          if (r.verrouille) break;
+          livraisonsReportees.delete(threadId);
+          try { options.apresReport(r); }
+          catch (e) { console.error('notification de livraison différée', e.message); }
+        }
+      }).finally(() => { minuteur = null; programmerReprise(); });
+    }, repriseLivraisonMs);
+    minuteur.unref();
+  }
+
+  const livrer = (threadId, options = {}) => enFile(async () => {
+    const enFileDeja = livraisonsReportees.get(threadId);
+    if (enFileDeja && options.apresReport) return enFileDeja.report;
+    const r = await livrerMaintenant(threadId, options);
+    if (!r.verrouille || !options.apresReport) return r;
+    const commit = options.commit || tryGit(['rev-parse', '--verify', branchePour(threadId)]);
+    if (!commit) return { ok: false, erreur: "ce fil n'a pas de chantier (aucun commit à livrer)" };
+    const report = { ...r, en_file: true, message: 'livraison en file, reprise automatique à la libération du verrou' };
+    livraisonsReportees.set(threadId, { ...options, commit, report });
+    programmerReprise();
+    return report;
+  });
+  return { actif, assurer, branchePour, dirDe, etat, tonChantier, livrer, adminDe, resynchroniser, prendreSynchro, phraseSynchro, perimetre };
 }

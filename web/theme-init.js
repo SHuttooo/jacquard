@@ -19,6 +19,8 @@
   if (lire('detailsTech', false)) r.classList.add('tech-visible');
   // Taille du texte (07/12) : compacte / normale (défaut) / grande, posée avant le premier affichage.
   var taille = lire('taille', 'normale'); r.setAttribute('data-taille', { compacte: 1, normale: 1, grande: 1 }[taille] ? taille : 'normale');
+  var terminal = lire('terminalPalette', 'auto');
+  r.dataset.terminalPalette = ['graphite', 'clair'].includes(terminal) ? terminal : 'auto';
   var metas = document.getElementsByTagName('meta');
   for (var i = 0; i < metas.length; i++) {
     if (metas[i].name === 'theme-color' && e.fond) metas[i].content = e.fond;

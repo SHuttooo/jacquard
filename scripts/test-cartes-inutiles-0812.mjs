@@ -46,7 +46,9 @@ for (const [i, c] of PC_EDITION.entries()) {
   vrai(cartePC({ cmd: c, projet: ASTROLAB, permissions: 'auto', niveau: 'lecture' }).carte, `Q${[265, 266, 267, 269][i]} en Lecture : carte (inchangé)`);
 }
 const Q271 = 'git push origin lot/75 2>&1 | Out-String; git ls-remote --heads origin "lot/*" 2>&1 | Out-String';
-vrai(cartePC({ cmd: Q271, projet: ASTROLAB, permissions: 'turbo', niveau: 'execution' }).carte, 'Q271 git push vers la forge : carte gardée (envoi), même en Turbo');
+// 08/12-c : push d'une branche de travail = plus de carte d'office ; le garde du PC vérifie la forge (avis préalable). main garde sa carte.
+vrai(!cartePC({ cmd: Q271, projet: ASTROLAB, permissions: 'turbo', niveau: 'execution' }).carte, 'Q271 git push lot/75 vers la forge : plus de carte d’office (garde du PC juge)');
+vrai(cartePC({ cmd: 'git push origin main', projet: ASTROLAB, permissions: 'turbo', niveau: 'execution' }).carte, 'push main : carte gardée, même en Turbo');
 vrai(cartePC({ cmd: 'Remove-Item -Recurse x', projet: ASTROLAB, permissions: 'auto', niveau: 'execution' }).carte, 'suppression : carte gardée');
 vrai(cartePC({ cmd: 'git log', projet: { ...ASTROLAB, sensible: 1 }, permissions: 'auto', niveau: 'execution' }).carte, 'projet sensible : carte gardée');
 

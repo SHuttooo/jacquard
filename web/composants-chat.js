@@ -630,7 +630,7 @@ const STYLE = `
 .cc-bt-badges { position: absolute; top: 7px; left: 7px; right: 34px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
 .cc-pastille { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: #222; color: #fff; }
 .cc-p-choix { background: var(--o-accent, var(--accent, #58f)); color: var(--o-on-accent, #fff); } .cc-p-ok { background: #2e9e5b; } .cc-p-promo { background: #d6334a; } .cc-p-att { background: #c98a12; }
-.cc-bt-x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(0,0,0,.45); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .15s; }
+.cc-bt-x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(0,0,0,.45); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity var(--o-t-base, 150ms) var(--o-ease, ease-out); }
 .cc-bt:hover .cc-bt-x, .cc-bt-x:focus-visible { opacity: 1; }
 @media (hover: none) { .cc-bt-x { opacity: .8; } }
 .cc-bt-c { padding: 8px 11px 11px; display: flex; flex-direction: column; gap: 3px; flex: 1; font-size: 12.5px; }

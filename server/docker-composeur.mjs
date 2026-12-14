@@ -23,16 +23,16 @@
 //   - une seule opération à la fois ; chaque commande docker compose prend le verrou des charges lourdes (etat/lourd.lock,
 //     celui de scripts/lourd.sh) et tourne en basse priorité.
 import http from 'node:http';
-import { readFileSync, writeFileSync, copyFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync, copyFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
 import { posix } from 'node:path';
 import { spawn } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import YAML from 'yaml';
-import { classer, cheminImage } from './docker-gardien.mjs';
+import { classer, classeConteneur, cheminImage } from './docker-gardien.mjs';
 
 export const RACINES = ['/volume1/docker/apps/', '/volume1/docker/media-stack/'];
 // Dossiers jamais touchés (arbre de Jacquard et de ses services, coffre, forge, sauvegardes, réseau privé).
-export const DOSSIERS_EXCLUS = /^\/volume1\/docker\/apps\/(jacquard[^/]*|vaultwarden[^/]*|forgejo[^/]*|backup[^/]*|tailscale[^/]*)\//i;
+export const DOSSIERS_EXCLUS = /^\/volume1\/docker\/apps\/(jacquard[^/]*|vaultwarden[^/]*|forgejo[^/]*|backup[^/]*|tailscale[^/]*|[^/]*(?:restic|instantane|root-scripts|docker-proxy|socket-proxy|gardien|composeur)[^/]*)\//i;
 // 'service-seul' : un fichier partagé avec un service INTERDIT (ex. media-stack + tailscale) est permis pour le service visé,
 // les services INTERDIT devant rester identiques ; 'jamais' : un tel fichier est refusé en entier.
 export const PARTAGE_INTERDIT = process.env.COMPOSEUR_PARTAGE_INTERDIT === 'jamais' ? 'jamais' : 'service-seul';
@@ -42,9 +42,25 @@ export const PLAFOND_MEMOIRE = 8 * GO;       // jamais plus, quel que soit l'ava
 export const PLAFOND_MEMOIRE_NEUF = 4 * GO;  // service qui n'avait pas de plafond
 export const PLAFOND_CPUS = 4;
 const CAPS_INTERDITES = /^(ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE|SYS_RAWIO|DAC_READ_SEARCH|SYS_BOOT|MAC_ADMIN|MAC_OVERRIDE|BPF|PERFMON)$/i;
-const SOURCES_INTERDITES = /docker\.sock|(^|\/)\.ssh(\/|$)|(^|\/)secrets?(-services)?(\/|$)|^\/(etc|root|proc|sys|dev|boot|usr|lib|bin|sbin|var\/run|run)?(\/|$)|^\/volume1\/docker\/apps\/(jacquard|vaultwarden|forgejo|backup|tailscale)/i;
+const SOURCES_INTERDITES = /^\/(?:mnt(?:\/@usb[^/]*)?|volume1(?:\/@home|\/docker(?:\/apps)?)?)\/?$|^\/(?:mnt\/@usb|volume1\/(?:@root-scripts|@instantanes|@ugvault|docker\/scripts))(?:\/|$)|(?:^|\/)(?:[^/]*(?:restic|backup|vaultwarden|forgejo|tailscale|docker-proxy|socket-proxy|gardien|composeur)|jacquard[^/]*)(?:[^/]*)(?:\/|$)|docker\.sock|(^|\/)\.ssh(\/|$)|(^|\/)secrets?(-services)?(\/|$)|^\/(etc|root|proc|sys|dev|boot|usr|lib|bin|sbin|var\/run|run)?(\/|$)|^\/volume1\/docker\/apps\/(jacquard|vaultwarden|forgejo|backup|tailscale)/i;
 
 const erreur = (message, code = 400, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+/** Environnement compose (liste « A=b » ou objet) → Map nom → valeur (texte). Pur. */
+export function envEnMap(e) {
+  const m = new Map();
+  if (Array.isArray(e)) for (const x of e) { const t = String(x); const i = t.indexOf('='); m.set(i < 0 ? t : t.slice(0, i), i < 0 ? null : t.slice(i + 1)); }
+  else if (e && typeof e === 'object') for (const [k, v] of Object.entries(e)) m.set(k, v == null ? null : String(v));
+  return m;
+}
+/** Différences d'environnement : [{ nom, avant, apres }] (undefined = absente). Pur. */
+export function diffEnvironnement(avant, apres) {
+  const a = envEnMap(avant), b = envEnMap(apres), out = [];
+  for (const k of new Set([...a.keys(), ...b.keys()])) if (a.get(k) !== b.get(k)) out.push({ nom: k, avant: a.has(k) ? a.get(k) : undefined, apres: b.has(k) ? b.get(k) : undefined });
+  return out;
+}
+const SECRET_ENV = /PASS|SECRET|TOKEN|KEY|PWD/i;
+const valEnv = (n, v) => v === undefined ? '(absente)' : SECRET_ENV.test(n) ? '•••' : JSON.stringify(v);
+export const texteDiffEnv = d => d.map(x => `${x.nom} : ${valEnv(x.nom, x.avant)} → ${valEnv(x.nom, x.apres)}`).join(' ; ');
 
 // ---------------------------------------------------------------- Création d'un service (07/12, creer_service)
 export const RACINE_SERVICES = '/volume1/docker/apps';
@@ -81,7 +97,7 @@ export function composeService(d = {}) {
     const src = posix.normalize(posix.join(dossier, String(v?.source || '').replace(/^\/+/, '')));
     if (src !== dossier && !src.startsWith(dossier + '/')) throw erreur(`montage hors de ${dossier}/ refusé : ${v?.source}`, 403);
     const cible = posix.normalize(String(v?.cible || ''));
-    if (!cible.startsWith('/') || cible === '/' || CIBLES_INTERDITES.test(cible) || SOURCES_INTERDITES.test(src)) throw erreur(`montage refusé : ${cible || '(cible vide)'}`, 403);
+    if (/[:$]/.test(src + cible) || !cible.startsWith('/') || cible === '/' || CIBLES_INTERDITES.test(cible) || SOURCES_INTERDITES.test(src)) throw erreur(`montage refusé : ${cible || '(cible vide)'}`, 403);
     return `./${posix.relative(dossier, src) || '.'}:${cible}${v?.lecture_seule ? ':ro' : ''}`;
   });
   const commande = d.commande == null ? null : (Array.isArray(d.commande) ? d.commande.map(String) : String(d.commande).split(/\s+/).filter(Boolean));
@@ -111,7 +127,28 @@ export function octets(v) {
 const memoireDe = s => octets(s?.mem_limit ?? s?.deploy?.resources?.limits?.memory);
 const cpusDe = s => { const v = s?.cpus ?? s?.deploy?.resources?.limits?.cpus; return v == null || v === '' ? null : Number(v); };
 const egal = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-const sourcesMontees = s => (s?.volumes || []).map(v => typeof v === 'string' ? (v.includes(':') ? v.split(':')[0] : null) : (v?.type === 'bind' || v?.source?.startsWith?.('/') || v?.source?.startsWith?.('.') ? v.source : null)).filter(Boolean);
+function verifierOrdinaire(s, dossier, verifierChemin, imageModifiee) {
+  if (s.privileged || s.network_mode === 'host' || s.volumes_from || s.extends || s.devices?.length || s.cap_add?.length || s.pid === 'host' || s.ipc === 'host') throw erreur('isolation insuffisante du service ordinaire', 403);
+  if (imageModifiee && (!IMAGE_VERSIONNEE.test(s.image) || !/(@sha256:[a-f0-9]{64}|:v?[0-9][\w.-]*)$/i.test(s.image))) throw erreur('image figée par version ou empreinte obligatoire', 403);
+  if (!(memoireDe(s) > 0 && memoireDe(s) <= PLAFOND_MEMOIRE)) throw erreur('mem_limit obligatoire ou excessif', 403);
+  verifierMontages(s, dossier, verifierChemin);
+}
+
+function verifierMontages(s, dossier, verifierChemin) {
+  for (const v of s.volumes || []) {
+    if (typeof v === 'string' && !v.includes(':')) continue;
+    if (v?.type === 'tmpfs' && !v.source) continue;
+    if (typeof v !== 'string' && (v?.type !== 'bind' || v.bind?.propagation || v.volume)) throw erreur('montage indirect interdit', 403);
+    const src = typeof v === 'string' ? v.split(':')[0] : v?.source;
+    if (typeof src !== 'string' || !src || /[$~\\\x00-\x1f]/.test(src)) throw erreur('montage interdit : variable ou source ambiguë', 403);
+    if (src.split('/').includes('..')) throw erreur('montage interdit : remontée de dossier', 403);
+    if (!src.startsWith('.') && !src.startsWith('/')) throw erreur('montage nommé non vérifiable interdit', 403);
+    const abs = posix.resolve(dossier || '/', src);
+    if (abs === '/volume1/docker/media-stack' || !abs.startsWith('/volume1/') || abs.includes('/.')) throw erreur('montage interdit hors des données NAS', 403);
+    verifierChemin?.(abs);
+    if ((!dossier && src.startsWith('.')) || SOURCES_INTERDITES.test(abs) || DOSSIERS_EXCLUS.test(abs + '/')) throw erreur('montage interdit (chemin protégé)', 403);
+  }
+}
 
 /** Valeurs de secrets d'un compose remplacées par MASQUE (clés …PASS…, …SECRET…, …TOKEN…, …KEY…). Pur. */
 export function masquer(texte) {
@@ -182,13 +219,10 @@ export function validerCompose(avantTexte, apresTexte, service, { partage = PART
   if (change('devices') && (sB.devices || []).length) throw erreur('ajout de périphérique (devices) : à faire par l’utilisateur', 403);
   for (const o of sB.security_opt || []) if (!(sA.security_opt || []).includes(o) && /unconfined|label[:=]disable|no-new-privileges[:=]false/i.test(String(o))) throw erreur(`security_opt « ${o} » interdit`, 403);
   if (change('container_name') && classer(sB.container_name) === 'interdit') throw erreur(`nom de conteneur « ${sB.container_name} » interdit`, 403);
-  const avantSources = new Set(sourcesMontees(sA));
-  for (const src of sourcesMontees(sB)) {
-    if (avantSources.has(src)) continue;
-    if (src.includes('$') || src.startsWith('~')) throw erreur(`nouveau montage « ${src} » : variable ou ~ dans le chemin, à faire par l’utilisateur`, 403);
-    const abs = src.startsWith('.') ? (dossier ? posix.normalize(posix.join(dossier, src)) : null) : posix.normalize(src);
-    if (/docker\.sock/i.test(src) || (abs && SOURCES_INTERDITES.test(abs)) || (!abs && src.includes('..'))) throw erreur(`montage de « ${src} » interdit`, 403);
+  for (const k of ['volumes_from', 'extends', 'env_file', 'configs', 'secrets', 'build', 'post_start', 'pre_stop', 'develop', 'provider', 'label_file', 'device_cgroup_rules', 'runtime']) {
+    if (change(k) && sB[k] != null) throw erreur(k + ' interdit', 403);
   }
+  verifierMontages(sB, dossier);
   // Plafonds : le service garde un mem_limit (ou deploy…limits.memory), sans le dépasser fortement. Référence : celui du
   // compose, sinon celui du conteneur en marche (posé par « docker update », que la recréation perdrait).
   const mA = memoireDe(sA) ?? (actuel.memoire > 0 ? actuel.memoire : null), mB = memoireDe(sB);
@@ -253,6 +287,85 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
   const J = async (m, p, c) => { const r = await docker(m, p, c); if (r.status >= 400) { let e = ''; try { e = JSON.parse(r.buf.toString()).message; } catch { e = r.buf.toString().slice(0, 200); } throw erreur(`Docker : ${e || `HTTP ${r.status}`}`, r.status); } try { return r.buf.length ? JSON.parse(r.buf.toString()) : null; } catch { return r.buf.toString(); } };
   let occupe = null;
 
+  // Champs qui décident de CE QUE fait le conteneur (13/12) : pour un service de données, jamais (même sur carte) ; pour un
+  // ordinaire, sur carte seulement. Le dépôt de l'image compte aussi (un nouveau tag ou une empreinte du même dépôt reste permis).
+  // healthcheck.test est une commande lancée dans le conteneur : même règle que command (relecture du fil NAS, 13/12).
+  const CHAMPS_EXECUTION = ['command', 'entrypoint', 'user'];
+  const testSante = x => (x?.healthcheck && typeof x.healthcheck === 'object') ? x.healthcheck.test ?? null : null;
+  // Variables qui déplacent les données, lancent un script ou changent l'identité : jamais sur un service de données.
+  const VARIABLE_SENSIBLE = /(_ROOT|_DIR|_PATH|_LOCATION)$|SCRIPT|HOOK|^DOCKER_MODS$|^PUID$|^PGID$|^USERMAP_/i;
+  // Variables qui injectent du code dans l'interpréteur du conteneur : refusées pour toutes les classes, même sur carte.
+  const VARIABLE_INJECTION = /^(LD_PRELOAD|LD_LIBRARY_PATH|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|PERL5OPT|PERL5LIB|RUBYOPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|BASH_ENV|ENV)$/;
+  // Service de données : LISTE BLANCHE (2e relecture du fil NAS, 13/12). Sur carte, seulement : nouveau tag ou empreinte du
+  // même dépôt, plafonds, restart, ports, et healthcheck interval / timeout / retries. Tout le reste (environnement,
+  // montages, test de santé, command…) est refusé même avec la carte : c'est l’utilisateur qui le fait à la main.
+  const PERMIS_DONNEES = new Set(['image', 'mem_limit', 'memswap_limit', 'mem_reservation', 'cpus', 'restart', 'ports', 'healthcheck']);
+  const SANTE_PERMIS = new Set(['interval', 'timeout', 'retries']);
+  function listeBlancheDonnees(c, s, precedent, accord) {
+    const refuses = [];
+    for (const k of new Set([...Object.keys(s), ...Object.keys(precedent)])) {
+      if (egal(s[k], precedent[k])) continue;
+      if (!PERMIS_DONNEES.has(k)) { refuses.push(k); continue; }
+      if (k === 'healthcheck') {
+        const a = precedent.healthcheck && typeof precedent.healthcheck === 'object' ? precedent.healthcheck : {}, b = s.healthcheck && typeof s.healthcheck === 'object' ? s.healthcheck : {};
+        if (!s.healthcheck || !precedent.healthcheck) { refuses.push('healthcheck'); continue; }
+        for (const h of new Set([...Object.keys(a), ...Object.keys(b)])) if (!egal(a[h], b[h]) && !SANTE_PERMIS.has(h)) refuses.push('healthcheck.' + h);
+      }
+      if (k === 'image' && decouperImage(String(s.image || ''))[0] !== decouperImage(String(precedent.image || ''))[0]) refuses.push('dépôt de l’image');
+    }
+    if (refuses.length) throw erreur(`« ${c.nom} » garde des données : ${[...new Set(refuses)].join(', ')} ne peut pas être changé par Jacquard, même avec accord (à faire par l’utilisateur)`, 403);
+    if (!accord) throw erreur(`modifier le compose de « ${c.nom} » (service de données) demande l'accord de l’utilisateur (carte)`, 403, { carte: true });
+  }
+  function verifierExecution(c, s, precedent, accord) {
+    if (!precedent) return;
+    const injections = diffEnvironnement(precedent.environment, s.environment).filter(d => VARIABLE_INJECTION.test(d.nom)).map(d => d.nom);
+    if (injections.length) throw erreur(`variables ${injections.join(', ')} : jamais changées par Jacquard, même avec accord`, 403);
+    if (!egal(testSante(s), testSante(precedent))) throw erreur(`healthcheck.test de « ${c.nom} » : c'est une commande lancée dans le conteneur, jamais changée par Jacquard, même avec accord`, 403);
+    if (c.classe === 'donnees') return listeBlancheDonnees(c, s, precedent, accord);
+    const changes = CHAMPS_EXECUTION.filter(k => !egal(s[k], precedent[k]));
+    const dEnv = diffEnvironnement(precedent.environment, s.environment);
+    const sensibles = dEnv.filter(d => VARIABLE_SENSIBLE.test(d.nom)).map(d => d.nom);
+    if (sensibles.length && c.classe === 'donnees') changes.push(`variables ${sensibles.join(', ')}`);
+    const depot = i => decouperImage(String(i || ''))[0];
+    if (s.image !== precedent.image && depot(s.image) !== depot(precedent.image)) changes.push('dépôt de l’image');
+    if (!changes.length) return verifierEnvironnement(c, s, precedent, accord);
+    const quoi = changes.join(', ');
+    if (c.classe === 'donnees') throw erreur(`« ${c.nom} » garde des données : ${quoi} ne peut pas être changé par Jacquard, même avec accord (à faire par l’utilisateur)`, 403);
+    if (!accord) throw erreur(`changer ${quoi} de « ${c.nom} » demande l'accord de l’utilisateur (carte)`, 403, { carte: true });
+  }
+  // Tout changement d'environnement passe par la carte (ordinaire compris) ; la carte montre le diff exact.
+  function verifierEnvironnement(c, s, precedent, accord) {
+    if (!precedent) return;
+    const d = diffEnvironnement(precedent.environment, s.environment);
+    if (d.length && !accord) throw erreur(`changer l'environnement de « ${c.nom} » demande l'accord de l’utilisateur (carte) : ${texteDiffEnv(d)}`, 403, { carte: true });
+  }
+  function verifierCible(c, texte, avant, accord = false) {
+    const classe = c.classe || classer(c.nom);
+    if (classe !== 'ordinaire' && classe !== 'donnees') return;
+    const doc = YAML.parse(texte, { merge: true });
+    const s = doc.services?.[c.service];
+    if (!s || doc.include || (s.container_name && s.container_name !== c.nom)) throw erreur('cible compose ambiguë', 403);
+    const precedent = avant && YAML.parse(avant, { merge: true }).services[c.service];
+    const imageAvant = precedent?.image;
+    verifierExecution({ ...c, classe }, s, precedent, accord);
+    if (precedent) {
+      // Ne pas introduire de substitution par les variables privées du composeur.
+      const variables = texte => texte.match(/\$\{[^}]*\}|\$\w+/g) || [];
+      if (!egal(variables(texte), variables(avant))) throw erreur('interpolation compose interdite', 403);
+      const autorises = new Set(['image', 'mem_limit', 'mem_reservation', 'cpus', 'volumes', 'environment', 'restart', 'healthcheck', 'ports', 'logging', 'pids_limit', 'memswap_limit', ...(classe === 'ordinaire' && accord ? ['command', 'entrypoint'] : [])]);
+      for (const k of new Set([...Object.keys(s), ...Object.keys(precedent)])) {
+        if (!autorises.has(k) && !egal(s[k], precedent[k])) throw erreur('champ non autorisé en autonomie : ' + k, 403);
+      }
+      for (const v of s.volumes || []) {
+        if ((precedent.volumes || []).some(x => egal(x, v)) || v?.type === 'tmpfs') continue;
+        const src = typeof v === 'string' ? v.split(':')[0] : v.source;
+        const racine = c.dossier.endsWith('/media-stack') ? posix.join(c.dossier, c.service) : c.dossier;
+        if (!posix.resolve(c.dossier, src).startsWith(racine + '/')) throw erreur('nouveau montage hors du dossier du service interdit', 403);
+      }
+    }
+    verifierOrdinaire(s, c.dossier, fs.verifierChemin, !avant || s.image !== imageAvant || s.image !== c.imageRef);
+    if (!avant && s.image !== c.imageRef) throw erreur('image différente du conteneur : utiliser modifier_compose', 403);
+  }
   async function viser(nom) {
     const n = String(nom || '').replace(/^\//, '');
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(n)) throw erreur('nom de conteneur invalide');
@@ -260,12 +373,14 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
     const vrai = String(c.Name || '').replace(/^\//, '');
     if (classer(vrai) === 'interdit') throw erreur(`« ${vrai} » est de classe interdit`, 403);
     const cible = cibleCompose(c.Config?.Labels || {});
+    if (cible.dossier !== posix.dirname(cible.fichier) || classer(cible.service) === 'interdit' || SOURCES_INTERDITES.test(cible.fichier)) throw erreur('chemin compose interdit', 403);
+    fs.verifierChemin?.(cible.fichier);
     // Fichier partagé avec un conteneur INTERDIT (vu par les étiquettes de TOUS les conteneurs).
     const voisins = (await J('GET', '/containers/json?all=1')).filter(x => String(x.Labels?.['com.docker.compose.project.config_files'] || '').split(',').map(s => posix.normalize(s.trim())).includes(cible.fichier));
     const interdits = voisins.map(x => String(x.Names?.[0] || '').replace(/^\//, '')).filter(x => classer(x) === 'interdit');
     if (interdits.length && PARTAGE_INTERDIT === 'jamais') throw erreur(`fichier partagé avec un conteneur interdit (${interdits.join(', ')}) : refusé`, 403);
     if (!fs.existe(cible.fichier)) throw erreur(`fichier compose introuvable : ${cible.fichier}`, 404);
-    return { ...cible, nom: vrai, imageId: c.Image, imageRef: c.Config?.Image, interdits, actuel: { memoire: c.HostConfig?.Memory || 0, cpus: (c.HostConfig?.NanoCpus || 0) / 1e9 } };
+    return { ...cible, nom: vrai, classe: classeConteneur({ nom: vrai, brut: c }), imageId: c.Image, imageRef: c.Config?.Image, interdits, actuel: { memoire: c.HostConfig?.Memory || 0, cpus: (c.HostConfig?.NanoCpus || 0) / 1e9 } };
   }
   const base = c => ['-p', c.projet, '--project-directory', c.dossier, '-f', c.fichier];
   async function lancerCompose(args, quoi) {
@@ -297,6 +412,8 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
   }
   /** Le service n'existe pas encore : ni fichier compose dans son dossier, ni conteneur de ce nom. */
   async function creationLibre(s) {
+    fs.verifierChemin?.(s.fichier);
+    verifierMontages(YAML.parse(s.texte).services[s.nom], s.dossier, fs.verifierChemin);
     if (fs.existe(s.fichier)) throw erreur(`${s.fichier} existe déjà : service déjà créé ? Pour le changer : modifier_compose`, 409);
     if (await etat(s.nom)) throw erreur(`un conteneur « ${s.nom} » existe déjà : choisis un autre nom`, 409);
   }
@@ -312,18 +429,22 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
       const m = masquer(fs.lire(c.fichier));
       return { nom: c.nom, fichier: c.fichier, service: c.service, projet: c.projet, texte: m.texte, valeurs_masquees: m.masques, image: c.imageRef, ...(c.interdits.length ? { note: `fichier partagé avec ${c.interdits.join(', ')} (interdit) : seul le service ${c.service} peut être modifié` } : {}) };
     },
-    async verifier_compose({ nom, remplacements, texte }) {
+    async verifier_compose({ nom, remplacements, texte, accord = false }) {
       const c = await viser(nom);
       const brut = fs.lire(c.fichier);
-      const v = validerCompose(brut, nouveauTexte(brut, { remplacements, texte }), c.service, { dossier: c.dossier, actuel: c.actuel });
-      return { ok: true, nom: c.nom, fichier: c.fichier, service: c.service, resume: v.resume };
+      const neuf = nouveauTexte(brut, { remplacements, texte });
+      const v = validerCompose(brut, neuf, c.service, { dossier: c.dossier, actuel: c.actuel });
+      verifierCible(c, neuf, brut, accord === true);
+      let dEnv = []; try { dEnv = diffEnvironnement(YAML.parse(brut, { merge: true }).services?.[c.service]?.environment, YAML.parse(neuf, { merge: true }).services?.[c.service]?.environment); } catch {}
+      return { ok: true, nom: c.nom, fichier: c.fichier, service: c.service, resume: v.resume + (dEnv.length ? ` ; environnement : ${texteDiffEnv(dEnv)}` : '') };
     },
-    modifier_compose({ nom, remplacements, texte }) {
+    modifier_compose({ nom, remplacements, texte, accord = false }) {
       return seul(`modifier ${nom}`, async () => {
         const c = await viser(nom);
         const brut = fs.lire(c.fichier);
         const neuf = nouveauTexte(brut, { remplacements, texte });
         const v = validerCompose(brut, neuf, c.service, { dossier: c.dossier, actuel: c.actuel });
+        verifierCible(c, neuf, brut, accord === true);
         // Validation par Compose lui-même, sur un candidat posé à côté (mêmes chemins relatifs et même .env).
         const candidat = posix.join(posix.dirname(c.fichier), `.${posix.basename(c.fichier)}.jacquard-candidat`);
         fs.ecrire(candidat, neuf);
@@ -351,8 +472,10 @@ export function createComposeur({ docker, compose, fs, pause = ms => new Promise
     mettre_a_jour({ nom }) {
       return seul(`mettre à jour ${nom}`, async () => {
         const c = await viser(nom);
-        const perdus = plafondsPerdus(fs.lire(c.fichier), c.service, c.actuel);
+        const brut = fs.lire(c.fichier);
+        const perdus = plafondsPerdus(brut, c.service, c.actuel);
         if (perdus.length) throw erreur(`${c.nom} : ses plafonds actuels (${perdus.join(', ')}) ne sont pas dans le compose (posés par docker update) : la recréation les perdrait. Ajoute-les d'abord avec modifier_compose, puis relance la mise à jour.`, 409);
+        verifierCible(c, brut);
         const copie = nomCopie(c.fichier, maintenant());
         fs.copier(c.fichier, copie);
         const rapport = { fichier: c.fichier, copie, service: c.service, image: c.imageRef, image_avant: c.imageId };
@@ -440,6 +563,12 @@ export function composeParLourd({ verrou = process.env.LOURD_VERROU || '/lourd/l
 }
 
 export const fsReel = {
+  verifierChemin(f) {
+    for (let p = f; p !== '/'; p = posix.dirname(p)) {
+      try { if (lstatSync(p).isSymbolicLink()) throw erreur('lien symbolique interdit', 403); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+  },
   lire: f => readFileSync(f, 'utf8'),
   // Écriture EN PLACE (même inode : propriétaire et droits gardés).
   ecrire: (f, t) => writeFileSync(f, t, 'utf8'),
@@ -468,7 +597,7 @@ if (estProgramme) {
     req.on('end', async () => {
       let b; try { b = JSON.parse(d || '{}'); } catch { return fin(400, { error: 'JSON illisible' }); }
       try { const r = await k[action](b); console.log(new Date().toISOString(), action, b.nom || '', 'ok', JSON.stringify(r.rapport || {})); fin(200, r); }
-      catch (e) { console.log(new Date().toISOString(), action, b.nom || '', 'refus/erreur :', e.message); fin(e.code >= 400 && e.code < 600 ? e.code : 500, { error: e.message, ...(e.rapport ? { rapport: e.rapport } : {}) }); }
+      catch (e) { console.log(new Date().toISOString(), action, b.nom || '', 'refus/erreur :', e.message); fin(e.code >= 400 && e.code < 600 ? e.code : 500, { error: e.message, ...(e.rapport ? { rapport: e.rapport } : {}), ...(e.carte ? { carte: true } : {}) }); }
     });
   }).listen(Number(process.env.COMPOSEUR_PORT) || 7793, () => console.log(`composeur Docker de Jacquard prêt (fichiers partagés avec un interdit : ${PARTAGE_INTERDIT})`));
 }

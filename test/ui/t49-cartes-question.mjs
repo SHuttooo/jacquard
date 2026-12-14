@@ -58,17 +58,20 @@ try {
   const { DatabaseSync } = await import('node:sqlite');
   const base = new DatabaseSync(join(run, 'data', 'jacquard.db'));
   base.prepare(`CREATE TABLE IF NOT EXISTS roles_fils (thread_id TEXT PRIMARY KEY, role TEXT NOT NULL, cree_le TEXT NOT NULL)`).run();
-  base.prepare(`INSERT INTO roles_fils(thread_id, role, cree_le) VALUES (?, 'directeur', ?)`).run(R, new Date().toISOString());
+  base.prepare(`INSERT INTO roles_fils(thread_id, role, cree_le) VALUES (?, 'directeur-jeu', ?)`).run(R, new Date().toISOString());
   const vieux = new Date(Date.now() - 3 * 3600e3).toISOString();
   base.prepare(`UPDATE threads SET updated_at = ? WHERE id IN (?, ?)`).run(vieux, R, V);
   base.close();
   const proj = (await api(`/api/projects/${P}`)).j;
   const fr = proj.fils.find(t => t.id === R);
-  check('Serveur : le fil à rôle porte son rôle', fr?.role === 'directeur' && !!fr.role_nom, JSON.stringify(fr && { role: fr.role, nom: fr.role_nom }));
+  check('Serveur : le fil à rôle porte son rôle', fr?.role === 'directeur-jeu' && !!fr.role_nom, JSON.stringify(fr && { role: fr.role, nom: fr.role_nom }));
   await page.goto(`${B}/#/p/${P}`); await page.waitForSelector('#input'); await sleep(2000);
+  // Filtre de la liste des fils (08/12) : « Actifs » par défaut ; ces fils sont inactifs, on montre « Tous ».
+  await page.click('[data-fils-filtre="tous"]').catch(() => {}); await sleep(300);
   const ordre = await page.$$eval('#threads .item[data-thread]', l => l.map(x => ({ t: x.querySelector('.lbl')?.textContent.trim(), role: x.classList.contains('fil-a-role'), ic: x.querySelector('i[data-i]')?.dataset.i, titre: x.title })));
   const iR = ordre.findIndex(x => x.t === 'Directeur de jeu'), iV = ordre.findIndex(x => x.t === 'Fil simple ancien'), iN = ordre.findIndex(x => x.t === 'Fil simple récent');
-  check('Barre de gauche : fil à rôle marqué (icône de rôle, info-bulle)', ordre[iR]?.role && ordre[iR]?.ic === 'skill' && /rôle/.test(ordre[iR]?.titre), JSON.stringify(ordre));
+  // « directeur-jeu » a son icône propre (objectifs) ; l'étoile par défaut serait le signe d'un rôle non reconnu (fiche 962da9b1db09).
+  check('Barre de gauche : fil à rôle marqué de l’icône de SON rôle (pas l’étoile par défaut), info-bulle', ordre[iR]?.role && ordre[iR]?.ic === 'objectifs' && /rôle/.test(ordre[iR]?.titre), JSON.stringify(ordre));
   check('Barre de gauche : fil à rôle AVANT un fil simple ancien', iR >= 0 && iV > iR, JSON.stringify(ordre.map(x => x.t)));
   check('Barre de gauche : un fil simple tout récent peut passer devant', iN >= 0 && iN < iR, JSON.stringify(ordre.map(x => x.t)));
   const side = await page.$('#side'); if (side) await side.screenshot({ path: join(OUT, 'fils-roles.png') });

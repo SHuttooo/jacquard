@@ -149,7 +149,7 @@ try {
   check('Plafond : l’heure suivante, les fiches en attente sont créées', sansFiche() === 0, String(sansFiche()));
   regl.fiches_par_heure = 50;
 
-  // Régression d32b0a6854c7 : un groupe mis en file d'attente (plafond/jour) ne gonfle pas son compteur à chaque tick de 5 s
+  // Régression d32b0a6854c7 (le compteur ne gonfle pas à chaque tick de 5 s), et plus de plafond du jour (09/12)
   {
     const sigAvant = db.raw.prepare(`SELECT COUNT(*) n FROM auto_signaux`).get().n;
     runner.emit({ type: 'tool', thread_id: fil.id, tool: { id: 'o-deny', name: 'read_file' } });
@@ -162,16 +162,13 @@ try {
     const atCap = new Date(t).toISOString();
     for (let i = 0; i < 30; i++) db.raw.prepare(`INSERT INTO auto_ameliorations(type, action, titre, detail, cle, statut, origine, cree_le, maj_le) VALUES ('evolution', 'cree', ?, '{}', ?, 'fait', 'serveur', ?, ?)`).run(`Remplissage plafond ${i}`, `cap_${i}`, atCap, atCap);
     const rFile = F.noter({ type: 'erreur', categorie: 'outil_jacquard', motif: 'outil_file_unique|introuvable_xyz', titre: 'Panne isolée en file attente sans équivalent omega', outil: 'outil_file_unique', projet: proj.id, fil: fil.id, message: 'erreur unique' });
-    const enFileAvant = A.fileAttente().find(x => x.signal === `feedback:${rFile.cle}`);
-    const nbLogAvant = db.raw.prepare(`SELECT COUNT(*) n FROM auto_ameliorations WHERE action = 'en_file'`).get().n;
-    for (let i = 0; i < 20; i++) { t += 5000; F.tick(); }
-    const enFileApres = A.fileAttente().find(x => x.signal === `feedback:${rFile.cle}`);
-    const nbLogApres = db.raw.prepare(`SELECT COUNT(*) n FROM auto_ameliorations WHERE action = 'en_file'`).get().n;
-    check('File d’attente (plafond/jour) : 20 ticks de 5 s ne gonflent ni occurrences ni le journal', enFileAvant && enFileApres && enFileApres.occurrences === 1 && nbLogApres === nbLogAvant, JSON.stringify({ avant: enFileAvant?.occurrences, apres: enFileApres?.occurrences, nbLogAvant, nbLogApres }));
-    t += 25 * 3600e3; F.tick();
+    // Sans plafond (09/12, fiche 22936569627c) : 30 fiches déjà créées dans la journée n'empêchent rien, aucune file.
     const gFile = F.groupe(rFile.cle);
-    const fFile = fiches().find(x => x.id === gFile?.fiche);
-    check('File d’attente vidée après 24 h : fiche créée, rattachée au groupe, occurrences = 1 (pas 21)', !!gFile?.fiche && !!fFile && fFile.occurrences === 1 && !A.fileAttente().some(x => x.signal === `feedback:${rFile.cle}`), JSON.stringify({ fiche: gFile?.fiche, occ: fFile?.occurrences, reste: A.fileAttente().length }));
+    const fAvant = fiches().find(x => x.id === gFile?.fiche);
+    check('Sans plafond : malgré 30 fiches du jour, la remontée devient tout de suite une fiche (aucune file d’attente)', !!fAvant && fAvant.occurrences === 1 && A.fileAttente().length === 0 && db.raw.prepare(`SELECT COUNT(*) n FROM auto_ameliorations WHERE action = 'en_file'`).get().n === 0, JSON.stringify({ fiche: gFile?.fiche, file: A.fileAttente().length }));
+    for (let i = 0; i < 20; i++) { t += 5000; F.tick(); }
+    const fApres = fiches().find(x => x.id === gFile?.fiche);
+    check('…20 ticks de 5 s ne gonflent pas ses occurrences (régression d32b0a6854c7)', !!fApres && fApres.occurrences === 1 && F.groupe(rFile.cle)?.fiche === gFile.fiche, JSON.stringify({ occ: fApres?.occurrences }));
   }
 
   // Tendance de la semaine

@@ -74,7 +74,7 @@ const pct = (v, d) => { const n = Number(v); return n > 0 ? (n > 1 ? n / 100 : n
  * Modèles locaux (fenêtre réelle inconnue, souvent réglée plus bas dans LM Studio / Ollama) : compaction_tokens et
  * passation_tokens de regles.yaml restent des plafonds. Coordinateur : plafond optionnel compaction_tokens_coordinateur.
  * Le socle (consignes + outils, mesuré au premier tour d'une session neuve) n'est pas de la conversation : le seuil laisse
- * toujours `compaction_marge` au-dessus.
+ * `compaction_marge` au-dessus, dans la limite du plafond du coordinateur.
  */
 export function ciblesCompaction({ provider, model = '', regles = {}, socle = 0, fenetre = null, coordinateur = false, cibleCoordinateur = null } = {}) {
   const famille = familleFournisseur(provider);
@@ -87,11 +87,12 @@ export function ciblesCompaction({ provider, model = '', regles = {}, socle = 0,
     if (regles.compaction_tokens) seuil = Math.min(seuil, regles.compaction_tokens);
     if (regles.passation_tokens) passation = Math.min(passation, regles.passation_tokens);
   }
-  if (coordinateur && regles.compaction_tokens_coordinateur) seuil = Math.min(seuil, regles.compaction_tokens_coordinateur);
   // Petite fenêtre (modèle local à 32 k, lot 3) : une marge fixe de 20 k repoussait la passation à 100 % de la fenêtre,
   // c'est-à-dire après le débordement. Sous 100 k, la marge est de 10 % de la fenêtre.
   const marge = regles.compaction_marge ?? (F < 100000 ? Math.round(F * 0.1) : Math.max(20000, Math.round(F * 0.05)));
   seuil = Math.min(Math.max(seuil, (socle || 0) + marge), Math.round(F * 0.9));
+  // Le plafond explicite du pilote prime sur la marge dynamique, absente de la jauge entre deux tours.
+  if (coordinateur && regles.compaction_tokens_coordinateur) seuil = Math.min(seuil, regles.compaction_tokens_coordinateur);
   passation = Math.max(passation, Math.min(seuil + marge, F));
   // #23 (30/11) : conversation principale et pilotes (coordinateurs) repartent plus léger après un résumé (40 k au lieu de
   // 80 k sur 1 M) : mesuré le 30/11, la principale repartait à ~160 k (dont ~65 k d'historique rejoué) et chaque session
@@ -190,7 +191,7 @@ export function reglagesCompaction(r = {}) {
   };
 }
 
-export function createFilContexte({ db, getRegles, resolveChain, contexte, emit, logActivity, contexteProjet = () => '', apresCompaction = () => {}, reglages = () => ({}), fichiersRecents = () => [], racineClaude = () => process.env.HOME || homedir(), dossierTmp = thread => join(tmpdir(), 'jacquard', String(thread.project_id).replace(/[^w-]/g, '_')) }) {
+export function createFilContexte({ db, getRegles, resolveChain, contexte, emit, logActivity, socleFil = () => 0, contexteProjet = () => '', apresCompaction = () => {}, reglages = () => ({}), fichiersRecents = () => [], racineClaude = () => process.env.HOME || homedir(), dossierTmp = thread => join(tmpdir(), 'jacquard', String(thread.project_id).replace(/[^w-]/g, '_')) }) {
   const RC = () => reglagesCompaction(reglages() || {});
   // Coupe-circuit et élagage (29/11) : compteur gardé en base, par fil.
   try {
@@ -227,7 +228,7 @@ export function createFilContexte({ db, getRegles, resolveChain, contexte, emit,
     return f;
   }
   /** Seuils et cibles d'un fil (modèle du fil, ou celui du tour en cours). */
-  function ciblesFil(thread, { provider = null, model = null, socle = 0 } = {}) {
+  function ciblesFil(thread, { provider = null, model = null, socle = socleFil(thread?.id) } = {}) {
     const p = provider || thread?.provider || '';
     const m = model ?? (thread?.model || '');
     // Fenêtre : annoncée par le fournisseur (mémoire ou dernier tour), sinon réglée pour lui (fournisseurs.yaml : fenetre).

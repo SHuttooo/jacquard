@@ -49,6 +49,7 @@ export async function renderHistoriqueProjet(v, { api, esc, toast, confirmer = a
       <div class="hx-haut"><h2>Historique de ${esc(nom)}</h2><span class="grow"></span><button class="btn sm" id="hx-sauver">Sauvegarder maintenant</button></div>
       <p class="muted hx-intro">Une version est enregistrée après chaque tour d’agent dans ce projet. ${D.actif ? '' : '<b>Historique coupé dans les réglages.</b> '}${etatPoussee()}</p>
       ${D.versions.length ? parJour() : `<div class="card"><div class="card-s">Pas encore de version : la première sera enregistrée après le prochain tour d’agent (ou avec « Sauvegarder maintenant »).</div></div>`}
+      ${D.alertes?.length ? `<details class="hx-exclus hx-alertes"><summary>À vérifier (${D.alertes.length})</summary><p class="muted">Le motif « mot de passe en clair » apparaît sur du code. Ces fichiers restent dans l’historique : vérifie qu’aucun vrai secret n’y est écrit.</p><ul>${D.alertes.map(x => `<li><code>${esc(x.chemin)}</code> <span class="muted">${esc(x.raison)}</span></li>`).join('')}</ul></details>` : ''}
       ${D.exclus?.length ? `<details class="hx-exclus"><summary>Hors de l’historique Git (${D.exclus.length})</summary><p class="muted">Gros fichiers et dossiers qui ont déjà leur propre historique. Les gros fichiers restent protégés par les instantanés du NAS.</p><ul>${D.exclus.map(x => `<li><code>${esc(x.chemin)}</code> <span class="muted">${esc(x.raison)}</span></li>`).join('')}</ul></details>` : ''}
     </div>`;
   }

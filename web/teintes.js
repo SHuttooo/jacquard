@@ -54,8 +54,8 @@ export function variablesCommunes(ton, encours) {
 
 // ---------- Thème dérivé ----------
 const DEFAUTS = {
-  sombre: { attn: '#ffc46b', ok: '#79e0b5', bad: '#ff7b8a', encours: '#93b6ff' },
-  clair: { attn: '#8a5200', ok: '#1c7246', bad: '#b8283a', encours: '#2b55c9' },
+  sombre: { attn: '#f2d15c', ok: '#79e0b5', bad: '#ff7b8a', encours: '#93b6ff' },
+  clair: { attn: '#766000', ok: '#1c7246', bad: '#b8283a', encours: '#2b55c9' },
 };
 // spec : { fond, texte, accent, surface?, attn?, ok?, bad?, encours? } (couleurs #rrggbb).
 export function deriverTheme(spec) {
@@ -93,12 +93,12 @@ export function deriverTheme(spec) {
 
 // ---------- Galerie : thèmes dérivés (en plus des 12 thèmes écrits à la main dans style.css et themes.css) ----------
 export const GALERIE_DERIVES = {
-  pastel: { nom: 'Pastel', idee: 'Lavande tendre, accent mauve', groupe: 'clairs', spec: { fond: '#f7f2fc', surface: '#fdfbff', texte: '#2a2236', accent: '#7a4fb5', ok: '#256645', attn: '#8a5a00', bad: '#b03256' } },
+  pastel: { nom: 'Pastel', idee: 'Lavande tendre, accent mauve', groupe: 'clairs', spec: { fond: '#f7f2fc', surface: '#fdfbff', texte: '#2a2236', accent: '#7a4fb5', ok: '#256645', attn: '#766000', bad: '#b03256' } },
   rose: { nom: 'Pétale', idee: 'Rose poudré, accent framboise', groupe: 'clairs', spec: { fond: '#fdf1f4', surface: '#fffafb', texte: '#2e1b21', accent: '#b2365a' } },
-  'solarise-clair': { nom: 'Solarisé clair', idee: 'Crème et bleu, l’éditeur bien connu', groupe: 'clairs', spec: { fond: '#fdf6e3', surface: '#fffbef', texte: '#073642', accent: '#1f6fb2', ok: '#5c6b00', attn: '#8a5d00', bad: '#c0302b' } },
-  ocean: { nom: 'Océan', idee: 'Bleu profond, accent turquoise', groupe: 'sombres', spec: { fond: '#0d2230', texte: '#e3f1f7', accent: '#4fd1c5', attn: '#ffcf7a', ok: '#8fe3a8', bad: '#ff9b9b', encours: '#8cc4ff' } },
-  foret: { nom: 'Forêt', idee: 'Vert sous-bois, accent mousse', groupe: 'sombres', spec: { fond: '#132019', texte: '#e3eee5', accent: '#93d68e', attn: '#f3c770', ok: '#9be3b0', bad: '#ff9a92' } },
-  'solarise-sombre': { nom: 'Solarisé sombre', idee: 'Bleu pétrole, accents doux', groupe: 'sombres', spec: { fond: '#002b36', texte: '#eee8d5', accent: '#3bb3a9', attn: '#e0b341', ok: '#a5c25c', bad: '#f78c87', encours: '#79b8f0' } },
-  contraste: { nom: 'Contraste élevé', idee: 'Noir et blanc francs, accent jaune', groupe: 'caractere', spec: { fond: '#000000', surface: '#111111', texte: '#ffffff', accent: '#ffd400', attn: '#ffb020', ok: '#4dff9a', bad: '#ff6b6b', encours: '#7cc4ff' } },
-  retro: { nom: 'Rétro', idee: 'Terminal à phosphore vert', groupe: 'caractere', spec: { fond: '#0b140c', texte: '#c9f5c4', accent: '#7cff79', attn: '#ffd166', ok: '#7cff79', bad: '#ff8c7a', encours: '#8fd3ff' } },
+  'solarise-clair': { nom: 'Solarisé clair', idee: 'Crème et bleu, l’éditeur bien connu', groupe: 'clairs', spec: { fond: '#fdf6e3', surface: '#fffbef', texte: '#073642', accent: '#1f6fb2', ok: '#5c6b00', attn: '#766000', bad: '#c0302b' } },
+  ocean: { nom: 'Océan', idee: 'Bleu profond, accent turquoise', groupe: 'sombres', spec: { fond: '#0d2230', texte: '#e3f1f7', accent: '#4fd1c5', attn: '#f5d564', ok: '#8fe3a8', bad: '#ff9b9b', encours: '#8cc4ff' } },
+  foret: { nom: 'Forêt', idee: 'Vert sous-bois, accent mousse', groupe: 'sombres', spec: { fond: '#132019', texte: '#e3eee5', accent: '#93d68e', attn: '#eed060', ok: '#9be3b0', bad: '#ff9a92' } },
+  'solarise-sombre': { nom: 'Solarisé sombre', idee: 'Bleu pétrole, accents doux', groupe: 'sombres', spec: { fond: '#002b36', texte: '#eee8d5', accent: '#3bb3a9', attn: '#e5c445', ok: '#a5c25c', bad: '#f78c87', encours: '#79b8f0' } },
+  contraste: { nom: 'Contraste élevé', idee: 'Noir et blanc francs, accent jaune', groupe: 'caractere', spec: { fond: '#000000', surface: '#111111', texte: '#ffffff', accent: '#ffd400', attn: '#ffe14d', ok: '#4dff9a', bad: '#ff6b6b', encours: '#7cc4ff' } },
+  retro: { nom: 'Rétro', idee: 'Terminal à phosphore vert', groupe: 'caractere', spec: { fond: '#0b140c', texte: '#c9f5c4', accent: '#7cff79', attn: '#ffe066', ok: '#7cff79', bad: '#ff8c7a', encours: '#8fd3ff' } },
 };

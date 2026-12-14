@@ -110,9 +110,10 @@ try {
   const ordre = () => page.$$eval('#threads [data-thread]', l => l.map(e => ({ id: e.dataset.thread, niv: Number(e.dataset.niv || 0), x: Math.round(e.querySelector('.lbl').getBoundingClientRect().left) })));
   let o = await ordre();
   const pos = id => o.findIndex(x => x.id === id), de = id => o[pos(id)];
-  check('Sous-fil rangé juste sous son parent, un cran en retrait', pos(ids.sf1) === pos(ids.racineFil) + 1 && de(ids.sf1).niv === 1 && de(ids.sf1).x > de(ids.racineFil).x, JSON.stringify(o));
-  check('Sous-sous-fil sous le sous-fil, deux crans en retrait', pos(ids.sf2) === pos(ids.sf1) + 1 && de(ids.sf2).niv === 2 && de(ids.sf2).x > de(ids.sf1).x, JSON.stringify(o));
-  check('Fil lancé par le Pilote : premier niveau', de(ids.sfp)?.niv === 0, JSON.stringify(de(ids.sfp)));
+  check('Sous-fil rangé juste sous son parent, un cran en retrait', pos(ids.sf1) === pos(ids.racineFil) + 1 && de(ids.sf1).niv === de(ids.racineFil).niv + 1 && de(ids.sf1).x > de(ids.racineFil).x, JSON.stringify(o));
+  check('Sous-sous-fil sous le sous-fil, deux crans en retrait', pos(ids.sf2) === pos(ids.sf1) + 1 && de(ids.sf2).niv === de(ids.sf1).niv + 1 && de(ids.sf2).x > de(ids.sf1).x, JSON.stringify(o));
+  // Liste des fils en arbre sous le Pilote (fiche 962da9b1db09) : le Pilote en tête, ses fils un cran dessous.
+  check('Fil lancé par le Pilote : premier niveau sous le Pilote', de(ids.pil)?.niv === 0 && de(ids.sfp)?.niv === 1 && de(ids.racineFil)?.niv === 1, JSON.stringify([de(ids.pil), de(ids.sfp), de(ids.racineFil)]));
   await page.$eval('#threads', e => e.scrollIntoView()); await (await page.$('#threads')).screenshot({ path: join(OUT, PREFIXE + '-5-sous-fils.png') });
   await page.click(`#threads [data-fil-plier="${ids.racineFil}"]`); await sleep(300);
   o = await ordre();

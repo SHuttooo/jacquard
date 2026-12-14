@@ -17,6 +17,22 @@ export function slug(s) {
 export function openDb(path, { migrations } = {}) {
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  const titreRecherche = s => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  db.function('titre_recherche', { deterministic: true }, titreRecherche);
+  // Les anciens sous-projets et sous-fils peuvent conserver leurs drapeaux individuels après un changement de leur parent.
+  const porteeRecherche = inclureSensible => `
+    t.id NOT IN (
+      WITH RECURSIVE prives(id) AS (
+        SELECT id FROM threads WHERE incognito <> 0
+        UNION SELECT f.id FROM threads f JOIN prives p ON f.parent_thread_id = p.id
+      ) SELECT id FROM prives
+    )
+    ${inclureSensible ? '' : `AND t.project_id NOT IN (
+      WITH RECURSIVE sensibles(id) AS (
+        SELECT id FROM projects WHERE sensible <> 0
+        UNION SELECT p.id FROM projects p JOIN sensibles s ON p.parent_id = s.id
+      ) SELECT id FROM sensibles
+    )`}`;
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
@@ -136,6 +152,7 @@ export function openDb(path, { migrations } = {}) {
   addCol('projects', 'modele_fils', 'TEXT');                      // compte propriétaire
   addCol('projects', 'couleur', 'TEXT');                          // teinte choisie (web/teintes.js), vide = automatique
   addCol('projects', 'connecteurs', "TEXT NOT NULL DEFAULT '[]'");   // connecteurs claude.ai activés (JSON)
+  addCol('projects', 'connecteurs_off', "TEXT NOT NULL DEFAULT '[]'"); // connecteurs Google désactivés sur ce projet (JSON, 08/12 : server/google-partout.mjs)
   addCol('projects', 'dossiers', "TEXT NOT NULL DEFAULT '[]'");     // dossiers donnés au projet (JSON : chemin, ecriture, base)
   addCol('projects', 'architecture', "TEXT NOT NULL DEFAULT 'pilote'");
   addCol('projects', 'epingle', 'INTEGER NOT NULL DEFAULT 0');      // 0 = non épinglé, sinon rang (config/projets-epingles.yaml)
@@ -188,12 +205,15 @@ export function openDb(path, { migrations } = {}) {
     CREATE TABLE IF NOT EXISTS retours (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, apres_message INTEGER NOT NULL, nb_masques INTEGER NOT NULL,
       fichiers TEXT, actif INTEGER NOT NULL DEFAULT 1, message_id INTEGER, cree_le TEXT NOT NULL);`);
   addCol('threads', 'archive', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('threads', 'titre_manuel', 'INTEGER'); // NULL : provenance inconnue pour un titre historique
   addCol('threads', 'parent_thread_id', 'TEXT');
+  addCol('threads', 'hors_pilote', 'INTEGER NOT NULL DEFAULT 0');
   addCol('threads', 'resume', 'TEXT');                        // résumé glissant (compaction)
   addCol('threads', 'resume_jusqua', 'INTEGER');
   // Modèle choisi pour le fil (« auto » ou « fournisseur:modèle ») et effort : mémorisés côté serveur, valables sur tous
   // les appareils ; changés par l’utilisateur (sélecteur) ou par l'agent sur sa demande (outil changer_modele).
   addCol('threads', 'choix_modele', 'TEXT');
+  addCol('threads', 'moteur_retenu', 'TEXT'); // constance du moteur en Auto (08/12, server/constance-moteur.mjs)
   addCol('threads', 'choix_effort', 'TEXT');
   // Bibliothèque d'images générées (Gemini / Nano Banana via Antigravity, ChatGPT via Codex) : le fichier vit sur le NAS
   // (dossier images), la base garde le prompt, le fournisseur et l'origine. Rien n'est supprimé : « retirer » masque.
@@ -229,7 +249,7 @@ export function openDb(path, { migrations } = {}) {
       return api.getProject(id);
     },
     updateProject(id, f) {
-      for (const k of ['name', 'but', 'description', 'niveau', 'sensible', 'archive', 'parent_id', 'kind', 'dossier', 'architecture', 'connecteurs', 'dossiers', 'modele_pilote', 'modele_fils', 'couleur'])
+      for (const k of ['name', 'but', 'description', 'niveau', 'sensible', 'archive', 'parent_id', 'kind', 'dossier', 'architecture', 'connecteurs', 'connecteurs_off', 'dossiers', 'modele_pilote', 'modele_fils', 'couleur'])
         if (k in f) run(`UPDATE projects SET ${k} = ? WHERE id = ?`, typeof f[k] === 'boolean' ? (f[k] ? 1 : 0) : Array.isArray(f[k]) ? JSON.stringify(f[k]) : f[k], id);
       return api.getProject(id);
     },
@@ -251,24 +271,44 @@ export function openDb(path, { migrations } = {}) {
       if (id == null || id === '') throw new Error('getThread : identifiant de fil requis (paramètre fil manquant)');
       return one(`SELECT * FROM threads WHERE id = ?`, id);
     },
+    // La supervision suit le projet courant, y compris pour les fils créés avant son Pilote.
+    // Le parent de délégation reste la source des droits, budgets et commandes d'arrêt.
+    filDeLigneePrivee(t) {
+      if (!t) return false;
+      if (t.incognito) return true;
+      return !!t.parent_thread_id && !!one(`WITH RECURSIVE ascendants(id, parent, prive) AS (
+        SELECT id, parent_thread_id, incognito FROM threads WHERE id = ?
+        UNION SELECT f.id, f.parent_thread_id, f.incognito FROM threads f JOIN ascendants a ON f.id = a.parent
+      ) SELECT 1 FROM ascendants WHERE prive = 1 LIMIT 1`, t.parent_thread_id);
+    },
+    piloteDuFil(t) {
+      if (!t || !['fil', 'tache'].includes(t.kind) || t.archive || t.hors_pilote || api.filDeLigneePrivee(t)) return null;
+      return one(`SELECT c.id FROM threads c JOIN projects p ON p.id = c.project_id
+        WHERE c.project_id = ? AND c.kind = 'coordinateur' AND c.archive = 0 AND c.incognito = 0
+          AND p.parent_id IS NOT NULL AND p.archive = 0 AND p.architecture != 'solo'
+        ORDER BY c.created_at, c.id LIMIT 1`, t.project_id)?.id || null;
+    },
     coordinatorThread(project_id) {
-      let t = one(`SELECT * FROM threads WHERE project_id = ? AND kind = 'coordinateur'`, project_id);
+      // Même Pilote canonique que piloteDuFil : un ancien fil archivé ou privé reste
+      // conservé, mais ne peut pas redevenir la conversation publique du projet.
+      let t = one(`SELECT * FROM threads WHERE project_id = ? AND kind = 'coordinateur'
+        AND archive = 0 AND incognito = 0 ORDER BY created_at, id LIMIT 1`, project_id);
       if (!t) {
         const p = api.getProject(project_id);
         t = api.createThread({ project_id, title: !p?.parent_id ? 'Jacquard' : `Pilote · ${p?.name}`, kind: 'coordinateur' });
       }
       return t;
     },
-    createThread({ project_id = 'jacquard', title = 'Nouveau fil', provider = null, model = null, kind = 'fil', niveau = null, incognito = 0 }) {
+    createThread({ project_id = 'jacquard', title = 'Nouveau fil', provider = null, model = null, kind = 'fil', niveau = null, incognito = 0, hors_pilote = false }) {
       const id = randomUUID();
       const t = now();
-      run(`INSERT INTO threads(id, project_id, title, provider, model, kind, niveau, incognito, created_at, updated_at, permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto')`,
-        id, project_id, title, provider, model, kind, niveau, incognito ? 1 : 0, t, t);
+      run(`INSERT INTO threads(id, project_id, title, provider, model, kind, niveau, incognito, created_at, updated_at, permissions, hors_pilote, titre_manuel) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto', ?, 0)`,
+        id, project_id, title, provider, model, kind, niveau, incognito ? 1 : 0, t, t, hors_pilote ? 1 : 0);
       return api.getThread(id);
     },
     updateThread(id, f) {
       // Un seul UPDATE (un seul commit) : avant, un UPDATE par champ + un pour updated_at = 2 commits ou plus par clic.
-      const cles = ['title', 'provider', 'model', 'project_id', 'niveau', 'incognito', 'archive', 'permissions', 'choix_modele', 'choix_effort'].filter(k => k in f);
+      const cles = ['title', 'titre_manuel', 'provider', 'model', 'project_id', 'niveau', 'incognito', 'archive', 'permissions', 'choix_modele', 'choix_effort', 'moteur_retenu', 'hors_pilote'].filter(k => k in f);
       run(`UPDATE threads SET ${[...cles.map(k => `${k} = ?`), 'updated_at = ?'].join(', ')} WHERE id = ?`,
         ...cles.map(k => (typeof f[k] === 'boolean' ? (f[k] ? 1 : 0) : f[k])), now(), id);
       return api.getThread(id);
@@ -279,7 +319,7 @@ export function openDb(path, { migrations } = {}) {
     // ailleurs (clé étrangère), simplement archivé.
     filVide(id) {
       const t = id ? one(`SELECT * FROM threads WHERE id = ?`, id) : null;
-      return t && t.kind === 'fil' && t.title === 'Nouveau fil' && !one(`SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1`, id) ? t : null;
+      return t && t.kind === 'fil' && t.title === 'Nouveau fil' && !t.titre_manuel && !one(`SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1`, id) ? t : null;
     },
     effacerFilVide(id) {
       if (!api.filVide(id)) return false;
@@ -304,10 +344,30 @@ export function openDb(path, { migrations } = {}) {
         SELECT m.id, m.uid, m.thread_id, m.role, m.author, m.created_at, t.title, t.project_id,
                snippet(messages_fts, 0, '[', ']', '…', 14) AS extrait
         FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid JOIN threads t ON t.id = m.thread_id
-        WHERE messages_fts MATCH ? ${project_id ? 'AND t.project_id = ?' : ''} AND t.incognito = 0
-        ${inclureSensible ? '' : 'AND t.project_id NOT IN (SELECT id FROM projects WHERE sensible = 1)'}
-        ${owner ? `AND t.project_id IN (SELECT id FROM projects WHERE owner_id = '${String(owner).replace(/[^\w-]/g, '')}')` : ''}
-        ORDER BY rank LIMIT ?`, ...(project_id ? [query, project_id, limit] : [query, limit]));
+        JOIN projects p ON p.id = t.project_id
+        WHERE messages_fts MATCH ? AND (? IS NULL OR t.project_id = ?) AND (? IS NULL OR p.owner_id = ?)
+          AND ${porteeRecherche(inclureSensible)}
+        ORDER BY rank LIMIT ?`, query, project_id, project_id, owner, owner, limit);
+    },
+
+    searchArchive(texte, { project_id = null, limit = 30, inclureSensible = true, owner = null } = {}) {
+      const brut = typeof texte === 'string' ? texte.trim().slice(0, 300) : '';
+      const normalise = titreRecherche(brut);
+      if (!normalise) return [];
+      const mots = normalise.split(' ').slice(0, 16);
+      const titres = all(`
+        SELECT NULL AS id, NULL AS uid, t.id AS thread_id, NULL AS role, NULL AS author,
+               t.updated_at AS created_at, t.title, t.project_id, t.title AS extrait, t.archive, 'titre' AS correspondance
+        FROM threads t JOIN projects p ON p.id = t.project_id
+        WHERE (? IS NULL OR t.project_id = ?) AND (? IS NULL OR p.owner_id = ?)
+          AND ${porteeRecherche(inclureSensible)}
+          AND ${mots.map(() => 'instr(titre_recherche(t.title), ?) > 0').join(' AND ')}
+        ORDER BY titre_recherche(t.title) = ? DESC, t.updated_at DESC, t.id LIMIT ?`,
+      project_id, project_id, owner, owner, ...mots, normalise, limit);
+      const vus = new Set(titres.map(t => t.thread_id));
+      const requete = brut.split(/\s+/).map(w => `"${w.replace(/"/g, '')}"`).join(' ');
+      const messages = api.search(requete, { project_id, limit, inclureSensible, owner }).filter(m => !vus.has(m.thread_id));
+      return [...titres, ...messages].slice(0, limit);
     },
 
     clearProviderSession(thread_id, provider) { db.prepare(`DELETE FROM provider_sessions WHERE thread_id = ? AND provider = ?`).run(thread_id, provider); },

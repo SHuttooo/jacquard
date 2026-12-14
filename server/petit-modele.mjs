@@ -8,10 +8,11 @@ export async function appelerModele({ modeles = [], exclure = null, getProviders
   for (const sel of modeles) {
     let [id, model = ''] = String(sel).split(':');
     if (exclure && id === exclure) continue;
-    const p = getProviders().byId?.[id]; if (!p) continue;
-    if (p.type === 'agy-cli' && /^(flash|lite)$/i.test(model)) { const st = await disponible(p).catch(() => ({})); const fam = Object.keys(st?.familles || {}).find(k => new RegExp(model, 'i').test(k)); if (!fam) continue; model = fam; }
+    const fournisseurs = getProviders();
+    const p = fournisseurs.byId?.[id]; if (!p && !fournisseurs.pauses?.[id]) continue;
+    if (p?.type === 'agy-cli' && /^(flash|lite)$/i.test(model)) { const st = await disponible(p).catch(() => ({})); const fam = Object.keys(st?.familles || {}).find(k => new RegExp(model, 'i').test(k)); if (!fam) continue; model = fam; }
     let chain = []; try { chain = resolveChain(`${id}:${model}`, { role: 'verification', project: null }); } catch {}
-    for (const { provider, model: mod } of chain.slice(0, 1)) {
+    for (const { provider, model: mod } of chain) {
       if (exclure && provider.id === exclure) continue;
       if (!(await disponible(provider).catch(() => ({ ok: false }))).ok) continue;
       const t0 = Date.now(); let text = '', usage = null;

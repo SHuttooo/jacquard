@@ -14,6 +14,7 @@
 // projets et fils archivés exclus. Fil d'un projet sensible ou incognito : listé pour son propriétaire, mais sans aucun
 // extrait (ni texte de question ni dernière ligne), seulement l'état.
 import { statutFinTour } from './statut-tour.mjs';
+import { estQuotaTache } from '../web/attente-tri.js';
 
 export const ETATS_RECENTS = ['attend', 'en_cours', 'echec', 'fini'];
 export const NOMS_ETATS = { attend: 'Attend ta réponse', en_cours: 'En cours', echec: 'En échec', fini: 'Fini' };
@@ -120,7 +121,7 @@ export function createRecents({ db, runner, orchestration = null }) {
     const sousSensible = pid => { let p = pid, n = 0; while (p && n++ < 30) { if (sensibles.has(p)) return true; p = parents.get(p); } return false; };
     const msg = R.prepare(`SELECT id, role, author, content, meta, created_at FROM messages WHERE id = ?`);
     const derAgent = R.prepare(`SELECT id, content, meta, created_at FROM messages WHERE thread_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1`);
-    const tacheDe = R.prepare(`SELECT id, etat FROM tasks WHERE thread_id = ? ORDER BY id DESC LIMIT 1`);
+    const tacheDe = R.prepare(`SELECT id, etat, verdict FROM tasks WHERE thread_id = ? ORDER BY id DESC LIMIT 1`);
     const titres = new Map();
     const titreDe = id => { if (!titres.has(id)) titres.set(id, un(`SELECT title, kind, project_id FROM threads WHERE id = ?`, id)); return titres.get(id); };
     const nomFil = t => t.kind === 'coordinateur' ? (t.project_id === 'jacquard' ? 'Conversation principale' : `Pilote · ${t.projet}`) : t.title;
@@ -143,14 +144,26 @@ export function createRecents({ db, runner, orchestration = null }) {
     const calculer = ({ t, dernier, activite, cache }) => {
       const agent = dernier?.role === 'assistant' ? dernier : derAgent.get(t.id);
       const tache = t.kind === 'tache' ? tacheDe.get(t.id) : null;
-      const e = etatDuFil({ travaille: travaillent.has(t.id), enFile: file.has(t.id) || !!runner?.attenteDe?.(t.id)?.length, demandes: demandes.get(t.id) || [],
+      const travaille = travaillent.has(t.id), enFile = file.has(t.id) || !!runner?.attenteDe?.(t.id)?.length;
+      const e = etatDuFil({ travaille, enFile, demandes: demandes.get(t.id) || [],
         tache, etatFil: t.etat, dernier, dernierAgent: agent, auteur, maintenant });
-      const sens = sousSensible(t.project_id), prive = !!t.incognito || sens;
+      let statut = e.etat;
+      if (!travaille) {
+        if (enFile) statut = 'file';
+        else if (t.etat === 'budget_atteint') statut = 'budget';
+        else if (['pause_filet', 'pause'].includes(t.etat)) statut = 'pause';
+        else if (tache?.etat === 'bloque' && e.detail === 'Tâche bloquée : ton avis') statut = estQuotaTache(tache) ? 'quota' : 'bloque';
+        else if (e.etat === 'en_cours' && tache?.etat === 'verification') statut = 'verification';
+        else if (e.etat === 'en_cours' && tache?.etat !== 'en_cours') statut = 'file';
+        else if (e.etat === 'fini' && e.detail === 'Arrêté par toi') statut = 'arrete';
+        else if (e.etat === 'fini' && (e.detail === 'Pas fini : à reprendre' || (agent && (!t.vu_at || t.vu_at < agent.created_at)))) statut = 'a_relire';
+      }
+      const sens = sousSensible(t.project_id), prive = !!t.incognito || sens || !!db.filDeLigneePrivee?.(t);
       const parent = t.parent_thread_id ? titreDe(t.parent_thread_id) : null;
       return {
         id: t.id, project_id: t.project_id, projet: t.projet, titre: nomFil(t), kind: t.kind, de_proprio: !!t.ecrit,
         sous_fil: !!t.parent_thread_id, parent: parent ? { id: t.parent_thread_id, project_id: parent.project_id, titre: parent.kind === 'coordinateur' ? (parent.project_id === 'jacquard' ? 'Conversation principale' : 'Pilote') : parent.title } : null,
-        etat: e.etat, detail: e.detail, ...(e.question && !prive ? { question: String(e.question).slice(0, 200) } : {}),
+        etat: e.etat, statut, detail: e.detail, ...(e.question && !prive ? { question: String(e.question).slice(0, 200) } : {}),
         ...(e.relancer ? { relancer: e.relancer, ...(e.relancer === 'tache' && tache ? { tache: tache.id } : {}) } : {}),
         activite, non_lu: !!agent && e.etat !== 'en_cours' && (!t.vu_at || t.vu_at < agent.created_at),
         ...(prive ? { prive: true } : {}), ...(sens ? { sensible: true } : {}), ...(cache ? { masque: true } : {}),

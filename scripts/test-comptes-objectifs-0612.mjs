@@ -12,5 +12,6 @@ ok(/name: 'lister_objectifs'/.test(mcp) && /gardeConnait\('lister_objectifs'\)/.
 ok(/OUTILS_PAR_ROLE\[k\]\?\.push\('lister_objectifs'\)/.test(mcp), 'rôles qui le reçoivent');
 const ra = lire('server/routes-agents.mjs');
 ok(/case 'lister_objectifs'/.test(ra) && /voirPrive: false/.test(ra) && /niveau !== 'N3'/.test(ra), 'route en lecture seule, sans objectifs privés');
-ok(/deuxiemeAvis, objectifs \}/.test(lire('server/index.mjs')), 'le store des objectifs est passé aux routes des agents');
+const dependances = lire('server/index.mjs').match(/routesAgents\(\{([^{}]*)\},\s*req,\s*res/);
+ok(dependances?.[1].split(',').some(nom => nom.trim() === 'objectifs'), 'le store des objectifs est passé aux routes des agents');
 process.exit(ko ? 1 : 0);

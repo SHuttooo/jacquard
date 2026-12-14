@@ -13,10 +13,10 @@
 //      route : routes-agents.mjs, à l'entrée de /api/agent/<action> (avant d'exécuter) puis à la réponse ; outils Jacquard.
 //  - À la relance, resumeReprise() donne au moteur « déjà fait : … ; coupé pendant : … ; reste à faire : … ».
 //  - dejaFait() : un outil Jacquard à effet déjà réussi dans un tour coupé de la même chaîne de reprises n'est PAS refait
-//    (refus clair, avec le résultat d'alors) ; commencé sans résultat connu : refusé une fois (l'agent vérifie), puis permis.
+//    (refus clair, avec le résultat d'alors) ; commencé sans résultat connu : suspendu pour toute la chaîne de reprise.
 // Les outils natifs des moteurs (Bash, Write, Edit…) sont résumés au moteur mais pas bloqués : le blocage passerait par le
 // garde (noyau), voir docs/reprise-exacte.md, « Proposition pour le noyau ».
-import { openSync, writeSync, fdatasyncSync, closeSync, readFileSync, renameSync, statSync, mkdirSync, existsSync } from 'node:fs';
+import { openSync, writeFileSync, writeSync, fdatasyncSync, closeSync, readFileSync, renameSync, statSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { sansEffet } from './fiabilite.mjs';
@@ -74,14 +74,18 @@ export function createEtapes({ dir, maxOctets = 4 * 1024 * 1024, fsync = true, h
     if (taille) { let fin = 0; try { const t = readFileSync(fichier); fin = t[t.length - 1]; } catch {} if (fin && fin !== 0x0a) { writeSync(fd, '\n'); taille++; } }
   };
   function ecrire(l, durable) {
-    ajouterMem(l);
     try {
       ouvrir();
       const s = `${JSON.stringify(l)}\n`;
-      writeSync(fd, s); taille += Buffer.byteLength(s);
+      writeFileSync(fd, s); taille += Buffer.byteLength(s);
       if (durable && fsync) fdatasyncSync(fd);
       if (taille > maxOctets) { closeSync(fd); fd = null; renameSync(fichier, ancien); }
-    } catch (e) { console.error('journal d’étapes', e.message); } // ne bloque jamais un tour
+    } catch (e) {
+      // La route contrôle encore le départ de l'action. Un événement de flux peut déjà être passé.
+      if (durable && l.source === 'route' && l.t === 'avant') throw e;
+      console.error('journal d’étapes', e.message);
+    }
+    ajouterMem(l);
   }
   const le = () => new Date(horloge()).toISOString();
 
@@ -99,7 +103,7 @@ export function createEtapes({ dir, maxOctets = 4 * 1024 * 1024, fsync = true, h
   /** APRÈS l'appel : ok = sans erreur ; resultat déjà masqué par l'appelant. */
   function apres({ tour, id, ok, resultat = '' }) {
     if (tour == null || id == null) return;
-    const av = (parTour.get(String(tour)) || []).find(l => l.t === 'avant' && l.id === id);
+    const av = (parTour.get(String(tour)) || []).findLast(l => l.t === 'avant' && l.id === id);
     ecrire({ t: 'apres', tour, id, ok: !!ok, resultat: court(resultat, MAX_RESULTAT), le: le() }, !!av?.effet);
   }
 
@@ -108,15 +112,37 @@ export function createEtapes({ dir, maxOctets = 4 * 1024 * 1024, fsync = true, h
     const out = [];
     for (const t of tours) {
       const ls = parTour.get(String(t)) || [];
-      const fin = new Map(ls.filter(l => l.t === 'apres').map(l => [l.id, l]));
-      for (const l of ls) if (l.t === 'avant') { const f = fin.get(l.id); out.push({ tour: l.tour, source: l.source, id: l.id, outil: l.outil, cle: l.cle, effet: !!l.effet, resume: l.resume, etat: f ? (f.ok ? 'ok' : 'erreur') : 'inconnu', resultat: f?.resultat || '' }); }
+      // Un résultat ne clôt que l'appel déjà ouvert. Un id peut être réutilisé après sa clôture.
+      const ouverts = new Map();
+      for (const l of ls) {
+        if (l.t === 'avant') {
+          const e = {tour:l.tour, source:l.source, id:l.id, outil:l.outil, cle:l.cle, effet:!!l.effet,
+            resume:l.resume, etat:'inconnu', resultat:''};
+          ouverts.set(l.id, ouverts.has(l.id) ? null : e);
+          out.push(e);
+        } else if (l.t === 'apres') {
+          const e = ouverts.get(l.id);
+          if (!e) continue;
+          e.etat = l.ok ? 'ok' : 'erreur';
+          e.resultat = l.resultat || '';
+          ouverts.delete(l.id);
+        }
+      }
     }
-    // Un outil Jacquard vu dans le flux sans résultat (coupé) mais réussi côté route : il est fait.
-    const routes = out.filter(e => e.source === 'route');
-    for (const e of out) if (e.source === 'flux' && e.etat === 'inconnu') {
-      const nom = nomJacquard(e.outil);
-      const r = nom && routes.find(x => x.tour === e.tour && x.outil === nom && x.etat !== 'inconnu' && !x.lie);
-      if (r) { r.lie = true; e.etat = r.etat; e.resultat = r.resultat; }
+    // Associer uniquement une paire non ambiguë du même tour, outil ET arguments.
+    const groupes = new Map();
+    for (const e of out) {
+      if (e.source === 'flux' && !nomJacquard(e.outil)) continue;
+      const cle = e.tour + ':' + e.cle.replace(/^mcp__jacquard__/, '');
+      if (!groupes.has(cle)) groupes.set(cle, {flux:[],route:[]});
+      groupes.get(cle)[e.source]?.push(e);
+    }
+    for (const {flux,route} of groupes.values()) {
+      if (flux.length !== 1 || route.length !== 1) continue;
+      const [e] = flux, [r] = route;
+      if (r.etat === 'inconnu') continue;
+      if (e.etat === 'inconnu') { e.etat = r.etat; e.resultat = r.resultat; }
+      if (e.etat === r.etat) r.lie = true;
     }
     return out;
   }
@@ -138,8 +164,7 @@ export function createEtapes({ dir, maxOctets = 4 * 1024 * 1024, fsync = true, h
   /** Texte de relance pour le moteur, d'après les tours coupés de la chaîne. plan = items du plan du fil (facultatif). */
   // Le flux voit tous les outils (et ceux de Jacquard, rattachés à leur ligne de route) ; sans flux, les lignes de route.
   function resumeReprise(tours, { plan = null } = {}) {
-    const e = etapesDe(tours), flux = e.filter(x => x.source === 'flux');
-    return texteReprise(flux.length ? flux : e, { plan });
+    return texteReprise(etapesDe(tours).filter(x => !x.lie), { plan });
   }
 
   return { avant, apres, etapesDe, dejaFait, resumeReprise, fichier, fermer: () => { if (fd != null) { closeSync(fd); fd = null; } } };
@@ -163,7 +188,7 @@ export function texteReprise(etapes, { plan = null } = {}) {
     p.push(...faits.slice(-MAX_LIGNES_FAIT).map(ligne));
     if (faits.length > MAX_LIGNES_FAIT) p.push(`- … et ${faits.length - MAX_LIGNES_FAIT} plus anciens.`);
   } else p.push('Déjà fait : aucune action à effet terminée.');
-  if (coupes.length) { p.push('Coupé pendant ces actions (résultat inconnu) : vérifie d’abord par une lecture si elles ont eu lieu, ne les refais que si ce n’est pas le cas :'); p.push(...coupes.map(ligne)); }
+  if (coupes.length) { p.push('Coupé pendant ces actions (résultat inconnu) : vérifie d’abord par une lecture si elles ont eu lieu, ne les relance pas automatiquement, signale toute incertitude :'); p.push(...coupes.map(ligne)); }
   if (erreurs.length) { p.push('Tentées mais en erreur :'); p.push(...erreurs.slice(-8).map(ligne)); }
   if (lectures.length) p.push(`Lectures déjà faites : ${lectures.length} (tu peux les refaire si besoin).`);
   const reste = (plan || []).filter(i => i.etat !== 'fait');

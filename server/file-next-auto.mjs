@@ -33,6 +33,7 @@ export function dernierVerdictTests(messages) {
 export function createFileNextAuto({ db, fileNext, root, chantiers = null, estLotPilote = () => false, journal = () => {}, emit = () => {},
   git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }) {
   const tryGit = a => { try { return git(a); } catch { return null; } };
+  const branchePour = id => chantiers?.branchePour?.(id) || brancheDe(id);
   const fil = id => { try { return db.getThread(id); } catch { return null; } };
   const premierMessage = th => { try { return db.raw.prepare(`SELECT content FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY id LIMIT 1`).get(th)?.content || ''; } catch { return ''; } };
 
@@ -40,7 +41,7 @@ export function createFileNextAuto({ db, fileNext, root, chantiers = null, estLo
     const t = fil(thread_id);
     if (!t || t.project_id !== PROJET_CHANTIERS) return { ok: false, rien: true, raison: 'pas un chantier de jacquard-next' };
     if (estLotPilote(thread_id)) return { ok: false, rien: true, raison: 'lot du Pilote (proposé par le Pilote)' };
-    const branche = brancheDe(thread_id);
+    const branche = branchePour(thread_id);
     const commit = tryGit(['rev-parse', '--verify', '--quiet', branche]);
     if (!commit) return { ok: false, rien: true, raison: `branche ${branche} introuvable` };
     if (exigerAvance && !Number(tryGit(['rev-list', '--count', `next..${branche}`]) || 0)) return { ok: false, rien: true, raison: 'aucun commit absent de next' };
@@ -68,7 +69,7 @@ export function createFileNextAuto({ db, fileNext, root, chantiers = null, estLo
       if (!t || estLotPilote(t.id)) continue;
       const msgs = db.raw.prepare(`SELECT meta, created_at FROM messages WHERE thread_id = ? AND meta IS NOT NULL ORDER BY id DESC LIMIT 40`).all(t.id);
       const v = dernierVerdictTests(msgs);
-      const dateCommit = tryGit(['log', '-1', '--format=%cI', brancheDe(t.id)]);
+      const dateCommit = tryGit(['log', '-1', '--format=%cI', branchePour(t.id)]);
       if (v?.verdict !== 'vert' || !dateCommit || Date.parse(v.le) < Date.parse(dateCommit)) continue;
       const r = proposer(t.id, { origine: 'rattrapage' });
       if (r?.ok && !r.deja && !r.deja_passe) out.push({ fil: t.id, lot: r.lot?.id });

@@ -1,6 +1,8 @@
 // Google via Antigravity CLI (agy -p), connecté à l'abonnement Google AI. Aucune clé API.
 import { which, runLines, tryJson, modeleReel, effortReel, envSansCles } from './proc.mjs';
+import { envAvecPlanBac } from '../env-plan-bac.mjs'; // plan du bac en fichier du tour au-delà de la borne d'environnement (10/12)
 import { execFile } from 'node:child_process';
+import { verifierAcpAgy } from './agy-acp.mjs';
 // État au niveau du module (les fournisseurs sont recréés à chaque demande) et appels asynchrones (plus de blocage du serveur).
 const cacheEtat = new Map();
 const execAsync = (b, args, timeout) => new Promise((res, rej) => execFile(b, args, { encoding: 'utf8', timeout, windowsHide: true, env: envSansCles() }, (err, out) => err ? rej(err) : res(out)));
@@ -119,14 +121,16 @@ export function createAgyCli(cfg) {
     ...cfg,
     supportsHistory: false,
 
-    async status() {
+    async status({ rafraichir = false } = {}) {
       // Pause de protection du compte Google (#82) : indisponible, avec la raison (le sélecteur et l'Auto la voient).
       const pz = protectionAgy().enPause();
       if (pz) return { ok: false, detail: protectionAgy().texteRefusPause(pz), pause_protection: true, models: cfg.modeles || [] };
       const k = cfg.commande || 'agy', c = cacheEtat.get(k);
-      if (c && Date.now() - c.at < (Object.keys(c.val?.noms || {}).length ? 3600e3 : 60e3)) return c.val;
+      if (!rafraichir && c && Date.now() - c.at < (Object.keys(c.val?.noms || {}).length ? 3600e3 : 60e3)) return c.val;
+      const generation = { ...c };
+      cacheEtat.set(k, generation);
       const val = await this._status();
-      cacheEtat.set(k, { at: Date.now(), val });
+      if (cacheEtat.get(k) === generation) cacheEtat.set(k, { at: Date.now(), val });
       return val;
     },
     async _status() {
@@ -134,6 +138,7 @@ export function createAgyCli(cfg) {
       if (!b) return { ok: false, detail: 'CLI « agy » non installé', models: cfg.modeles || [] };
       try {
         const v = (await execAsync(b, ['--version'], 15000)).trim();
+        const acp = await verifierAcpAgy(b);
         // Modèles Gemini de l'abonnement (liste tenue à jour par Google) : « agy models » → « id<TAB>nom ».
         let models = cfg.modeles || [], noms = {};
         try {
@@ -148,7 +153,7 @@ export function createAgyCli(cfg) {
           const fam = m ? m[1] : id;
           (familles[fam] ||= { nom: nom.replace(/\s*\((Low|Medium|High|XHigh)\)\s*$/i, ''), niveaux: [] }).niveaux.push(m ? m[2] : null);
         }
-        return { ok: true, detail: `agy ${v}`, models, noms, familles };
+        return { ok: true, detail: `agy ${v}`, models, noms, familles, transport: 'stream-json', acp };
       } catch (e) {
         return { ok: false, detail: String(e.message).slice(0, 200), models: cfg.modeles || [] };
       }
@@ -176,10 +181,12 @@ export function createAgyCli(cfg) {
       // la consigne de son début (avant le 03/12 : lire_fichier cité à tort → « outil inconnu »).
       const rappel = sessionId && outilsJacquard && sansFichiersAgy(agent.tools) ? `<rappel>${NOTE_SANS_FICHIERS.slice(2)}</rappel>\n\n` : '';
       const text = sessionId ? rappel + prompt : `<instructions>\n${systemPrompt}${outilsJacquard ? `\n\n${consigneOutilsAgy(agent.tools)}` : ''}\n</instructions>\n\n${prompt}`;
-      let env;
+      let env, planBac = null;
       if (outilsJacquard) {
         assurerConfigMcp(agent.mcpConfig.mcpServers.jacquard);
         env = { ...agent.env, ...agent.mcpConfig.mcpServers.jacquard.env, JACQUARD_OUTILS: (agent.tools || []).join(','), JACQUARD_SORTIE_MAX_OCTETS: String(SORTIE_AGY_OCTETS), JACQUARD_CLIENT: 'agy', ...(agent.hooksSettings?.sandbox ? { JACQUARD_BAC_BASH: JSON.stringify(agent.hooksSettings.sandbox) } : {}) };
+        // 10/12 : plan du bac > 96 Kio → fichier 0400 du tour (sinon E2BIG au lancement, plus d'outils), effacé en fin de tour.
+        planBac = envAvecPlanBac(env); env = planBac.env;
       }
       // Message écrit pendant le tour (R15, server/file-messages.mjs et server/injection-fichier.mjs) :
       // 1) Gemini utilise les outils MCP jacquard / jacquard-fichiers : le message est confié à inject-<fil>.json et livré à la
@@ -309,8 +316,9 @@ export function createAgyCli(cfg) {
           if (diffuse && j && norm(j.response) && !norm(deltas).includes(norm(j.response))) console.error(`agy : réponse finale différente du texte diffusé (${norm(j.response).length} / ${norm(deltas).length} car.)`);
           if (!relancer) {
             if (suite.length) inj.rendre(suite.map(x => x.id)); // partent dans le tour suivant
+            if (!j) throw new Error('Antigravity interrompu avant la confirmation du résultat.');
             if (!diffuse) yield { type: 'text', text: repTexte };
-            yield j ? { type: 'done', structured: j.structured_output ?? null, usage: usageAgy() } : { type: 'done' };
+            yield { type: 'done', structured: j.structured_output ?? null, usage: usageAgy() };
             return;
           }
           if (diffuse) yield { type: 'text', text: '\n\n' };
@@ -319,6 +327,7 @@ export function createAgyCli(cfg) {
           texteCourant = formaterInjection(jeton, suite, 'relance') + annonce;
         }
       } finally {
+        planBac?.fermer();
         // Arrêt (Échap), panne : rien n'est laissé dans le fichier ; ce qui n'est pas parti revient chez Jacquard.
         if (boite) { const r = boite.vider(); if (r.livres.length) inj.livre(r.livres); if (r.restants.length) inj.rendre(r.restants.map(x => x.id)); boite.nettoyer(); }
       }

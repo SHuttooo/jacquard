@@ -15,6 +15,7 @@ import { actionExigeAccordEcrit } from './absence.mjs';
 import { messageDejaRepondu, libelleOptionChoisie } from './decision.mjs';
 import { estQuotaTache, titreQuotidien, remplacantQuotidien, bilanVerdictTache } from '../web/attente-tri.js';
 import { raisonSansObjet } from './attente-remplacee.mjs';
+import { echeancePlusTard, libelleJusqua } from './attente-plus-tard.mjs';
 
 export const TYPES_ATTENTE = ['geste', 'question', 'relecture', 'accord'];
 export const OU_EXECUTION = ['pc', 'nas', 'bac', 'manuel']; // manuel : affichée, à taper soi-même (pas de bouton Exécuter)
@@ -35,7 +36,7 @@ export function verifierCondition(v) {
     const o = typeof v.commit === 'string' ? { hash: v.commit } : v.commit || {};
     const hash = String(o.hash || '').toLowerCase(), branche = String(o.branche || 'service');
     if (!/^[0-9a-f]{7,40}$/.test(hash)) return { error: 'verification.commit : { hash: "<7 à 40 caractères hexadécimaux>", branche: "next" | "service" | "chantier/…" }' };
-    if (!/^(next|service|chantier\/[\w-]{1,40})$/.test(branche)) return { error: 'verification.commit.branche : next, service ou chantier/<fil>' };
+    if (!/^(next|service|chantier\/[\w-]{1,40}(?:\/travail)?)$/.test(branche)) return { error: 'verification.commit.branche : next, service ou chantier/<fil>' };
     return { verification: { commit: { hash, branche } } };
   }
   return { error: `verification : condition inconnue « ${k} »` };
@@ -78,7 +79,11 @@ export function phraseCitee(texte = '') {
 /** « ok next » : un lot vert passe par l'intégration groupée, jamais par une demande à l’utilisateur (07/12). */
 export const RE_OK_NEXT = /^\s*ok\s+next\b/i;
 
-export function validerDemande({ type = 'geste', titre = '', detail = '', commande = null, lien = null, verification = null, phrase = null } = {}) {
+// Demande d'accès à un connecteur Google (titre) : autoriser / activer / (re)connecter / donner le droit … Google, Gmail, Drive…
+const RE_DROIT_GOOGLE = /(?:^|[^\p{L}])(autoris\p{L}*|r?[ée]?activ\p{L}*|(?:re)?connect\p{L}*|donn\p{L}*\s+(?:le |les |l['’])?(?:droits?|acc[eè]s)|acc[eè]s|coch\p{L}*)(?![\p{L}])[^.?!]{0,60}?(?:^|[^\p{L}])(google|gmail|g?drive|agenda|t[aâ]ches google|contacts google|youtube|sheets|docs google)(?![\p{L}])|(?:^|[^\p{L}])(google|gmail|drive)[^.?!]{0,40}?(pour (?:jacquard|jacquard|ce projet|le projet)|dans (?:ce|le) projet)(?![\p{L}])/iu;
+// … sauf une vraie action sur un fichier ou un message (partage, envoi, suppression, publication) : elle a sa propre carte.
+const RE_ACTION_GOOGLE = /(?:^|[^\p{L}])(partag\p{L}*|envo\p{L}*|supprim\p{L}*|corbeille|publi\p{L}*)/iu;
+export function validerDemande({ type = 'geste', titre = '', detail = '', commande = null, lien = null, verification = null, phrase = null, carteServeur = false } = {}) {
   const t = String(titre || '').replace(/\s+/g, ' ').trim(), d = String(detail || '');
   // Panneau fluide (07/12) : une demande se règle d'un geste. « ok next » n'est jamais demandé à l’utilisateur ; une phrase à
   // écrire va dans le champ « phrase » (bouton « Copier » : l’utilisateur l'envoie lui-même), pas dans le texte.
@@ -91,6 +96,10 @@ export function validerDemande({ type = 'geste', titre = '', detail = '', comman
   // le titre. L'agent doit d'abord trouver la vraie valeur ; jamais à l’utilisateur de deviner.
   const gab = `${t} ${commande || ''}`.match(/<[a-zà-ÿ_-]{1,30}>|\{\{\s*[a-z_]+\s*\}\}|\bX{3,}\b|\b(?:A_REMPLIR|TODO|REMPLACER)\b/);
   if (gab) return `gabarit non rempli (« ${gab[0]} ») : trouve d'abord la vraie valeur (Read, lire_fil…) et dépose la demande complète, prête à lancer ; l’utilisateur n'a rien à deviner.`;
+  // Google sans interrupteur par projet (08/12) : plus de carte d'agent « Autoriser Google Drive pour Jacquard » (Q235).
+  // Les connecteurs Google sont disponibles dans tous les projets ; un droit manquant est refusé par l'outil Google, et
+  // Jacquard dépose lui-même LA carte « Reconnecter le compte Google … » (cochée toute seule à la reconnexion).
+  if (!carteServeur && RE_DROIT_GOOGLE.test(t) && !RE_ACTION_GOOGLE.test(t)) return "pas de carte pour un accès Google : les connecteurs Google (Gmail, Agenda, Drive, Docs, Sheets, Tâches, Contacts, YouTube) sont disponibles dans tous les projets. Appelle directement l'outil Google ; s'il manque un droit au compte, l'outil le refuse et Jacquard dépose lui-même la carte « Reconnecter le compte Google » (une seule, cochée toute seule à la reconnexion). Une ligne dans ta réponse suffit.";
   const AIDE = "« En attente de toi » ne reçoit que ce que l’utilisateur peut faire ou trancher. Une conclusion, un constat ou un compte rendu va dans ta réponse (ou dans un fichier du projet), pas ici.";
   if (t.split(' ').length < 2) return `titre trop court : une phrase lisible qui dit ce que l’utilisateur doit faire ou décider. ${AIDE}`;
   if (RE_CONSTAT.test(reste) || RE_CONSTAT.test(t)) return `titre de constat (« ${t.slice(0, 80)} ») : ce n'est pas une demande. ${AIDE} Si tu as besoin de lui, reformule : une action (« Relancer… », « Installer… ») ou une question terminée par « ? ».`;
@@ -142,11 +151,11 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
   }
   // Information pour l'agent d'origine : glissée dans son tour s'il travaille ; sinon notée dans le fil (relance seulement
   // pour une réponse à une question, qu'il attend pour continuer).
-  function prevenir(d, texte, { relance = false } = {}) {
+  function prevenir(d, texte, { relance = false, resume = null } = {}) {
     const t = d.thread_id && db.getThread(d.thread_id); if (!t) return;
     if (runner.running.has(t.id)) { runner.enqueue(t, texte, 'auto', 'jacquard'); return; } // auteur : Jacquard, pas l’utilisateur (essai TP4)
     if (relance && relancer()) { runner.runTurn({ thread: t, sel: 'auto', author: 'jacquard', text: texte }).catch(e => runner.emit({ type: 'error', thread_id: t.id, error: e.message })); return; }
-    const m = db.addMessage({ thread_id: t.id, role: 'user', author: 'jacquard', content: texte });
+    const m = db.addMessage({ thread_id: t.id, role: 'user', author: 'jacquard', content: texte, meta: resume ? { pour_agent: { resume } } : null });
     runner.emit({ type: 'message', thread_id: t.id, project_id: t.project_id, message: m });
   }
   const fermer = (d, statut, reponse, appareil = null) => {
@@ -174,7 +183,7 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     // ont des titres construits par le code : non contrôlés ici.
     const phrase = spec.phrase ? String(spec.phrase).replace(/\s+/g, ' ').trim().slice(0, 200) : null;
     if (phrase && !th) return { error: "phrase : il faut un fil (la phrase est envoyée dans le fil qui la demande)" };
-    if (!spec.interne) { const e = validerDemande({ type, titre, detail: spec.detail, commande: spec.commande, lien: spec.lien, verification: spec.verification, phrase }); if (e) return { error: e, mal_formee: true }; }
+    if (!spec.interne) { const e = validerDemande({ type, titre, detail: spec.detail, commande: spec.commande, lien: spec.lien, verification: spec.verification, phrase, carteServeur: !!spec.carte_serveur }); if (e) return { error: e, mal_formee: true }; }
     const commande = spec.commande ? String(spec.commande).trim().slice(0, 4000) : null;
     const ou = commande ? String(spec.ou || '') : null;
     if (commande && !OU_EXECUTION.includes(ou)) return { error: `ou : où la commande s'exécute (${OU_EXECUTION.join(', ')})` };
@@ -411,8 +420,13 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     if ((!force && !auto()) || enAuto || !lancer) return bilan;
     enAuto = true;
     try {
-      const l = R.prepare(`SELECT * FROM demandes WHERE statut = 'ouverte' AND type = 'geste' AND detail LIKE '%"attente":1%' ORDER BY id LIMIT 50`).all();
+      // Un élément remis à plus tard n'est JAMAIS exécuté pendant son report (ni compté dans la limite) : la commande
+      // attend son retour dans la liste principale.
+      reveillerPlusTard();
+      const l = R.prepare(`SELECT * FROM demandes WHERE statut = 'ouverte' AND type = 'geste' AND detail LIKE '%"attente":1%'
+        AND id NOT IN (SELECT demande_id FROM attente_plus_tard) ORDER BY id LIMIT 50`).all();
       for (const d of l) {
+        if (lirePlusTard(d.id)) continue; // reporté entre-temps
         d.detailJ = JSON.parse(d.detail || '{}');
         const det = d.detailJ, ou = ouEffectif(det);
         if (!det.commande || !['nas', 'bac'].includes(ou) || enCours.has(d.id)) continue;
@@ -609,9 +623,87 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     if (!r.changes) return { code: 409, error: 'déjà traité' };
     runner.emit({ type: 'demande', cle: d.cle, statut: 'ecartee', id: d.id, thread_id: d.thread_id, project_id: d.project_id });
     ligne(d.thread_id, `Effacé par l’utilisateur : ${d.titre} (Q${d.id})`, { id: d.id, statut: 'ecartee' });
-    const t = d.thread_id && db.getThread(d.thread_id);
-    if (t && runner.running?.has?.(t.id)) runner.enqueue(t, `[Q${d.id} effacée par l’utilisateur] « ${d.titre} » : il n’en veut pas (rien n’a été fait). Ne la redemande pas ; continue sans.`, 'auto', 'jacquard');
+    // Fiche 9db84380d7ad : l'agent l'apprend toujours (glissé dans son tour s'il travaille, sinon noté dans son fil pour son
+    // prochain tour), sans être relancé.
+    prevenir(d, `[Q${d.id} effacée] L’utilisateur a écarté cette demande : « ${d.titre} » (rien n’a été fait). Ne la redemande pas ; adapte ton plan et continue sans.`);
     return { code: 200, ok: true, statut: 'ecartee' };
+  }
+
+  // ---------- « Plus tard » et liste « À plus tard » (fiche 9db84380d7ad) ----------
+  // L'élément reste ouvert en base (aucun circuit d'accord ne change) ; une ligne dans attente_plus_tard le sort de la liste
+  // principale. Daté : il revient seul à l'heure dite ; sans date : il reste jusqu'à ce que l'utilisateur le reprenne.
+  R.exec(`CREATE TABLE IF NOT EXISTS attente_plus_tard (demande_id INTEGER PRIMARY KEY, jusqua TEXT, le TEXT, par_appareil TEXT)`);
+  const lirePlusTard = id => R.prepare(`SELECT * FROM attente_plus_tard WHERE demande_id = ?`).get(Number(id)) || null;
+  function plusTard(id, { choix = 'sans', date = null, appareil = null } = {}) {
+    const d = lire(id); if (!d) return { code: 404, error: 'élément introuvable' };
+    if (d.statut !== 'ouverte') return dejaTraite(d);
+    const e = echeancePlusTard(choix, { date }); if (e.error) return { code: 400, error: e.error };
+    R.prepare(`INSERT INTO attente_plus_tard(demande_id, jusqua, le, par_appareil) VALUES (?, ?, ?, ?) ON CONFLICT(demande_id) DO UPDATE SET jusqua = excluded.jusqua, le = excluded.le, par_appareil = excluded.par_appareil`).run(d.id, e.jusqua, maintenant(), appareil);
+    const quand = e.jusqua ? `, jusqu’au ${libelleJusqua(e.jusqua)}` : ' (sans date)';
+    ligne(d.thread_id, `Remis à plus tard : ${d.titre} (Q${d.id})${quand}`, { id: d.id, statut: 'ouverte', plus_tard: e.jusqua || 'sans' });
+    prevenir(d, `[Q${d.id} remise à plus tard] L’utilisateur a remis cette demande à plus tard${quand} : « ${d.titre} ». Elle reste ouverte (rien n’est accepté ni refusé). Ne l’attends pas : continue ce qui n’en dépend pas, et ne la redemande pas ; tu seras prévenu quand il y répondra.`, { resume: `Q${d.id} remise à plus tard${quand}` });
+    runner.emit({ type: 'demande', cle: d.cle, statut: 'ouverte', id: d.id, thread_id: d.thread_id, project_id: d.project_id, plus_tard: e.jusqua || 'sans' });
+    return { code: 200, ok: true, statut: 'ouverte', plus_tard: { jusqua: e.jusqua, libelle: e.libelle } };
+  }
+  /** Retour dans la liste principale : repris à la main ou échéance passée (auto). */
+  function reprendre(id, { auto = false } = {}) {
+    const d = lire(id); if (!d) return { code: 404, error: 'élément introuvable' };
+    const r = R.prepare(`DELETE FROM attente_plus_tard WHERE demande_id = ?`).run(d.id);
+    if (!r.changes) return { code: 409, error: 'pas dans « À plus tard »' };
+    if (d.statut !== 'ouverte') return { code: 200, ok: true, statut: d.statut };
+    ligne(d.thread_id, `${auto ? 'Revenue seule (heure dite)' : 'Reprise à la main'} dans « En attente de toi » : ${d.titre} (Q${d.id})`, { id: d.id, statut: 'ouverte' });
+    runner.emit({ type: 'demande', cle: d.cle, statut: 'ouverte', id: d.id, thread_id: d.thread_id, project_id: d.project_id, plus_tard: null, revenue: true });
+    return { code: 200, ok: true, statut: 'ouverte' };
+  }
+  /** Échéances passées → retour dans la liste principale ; lignes d'éléments déjà fermés → rangées. */
+  function reveillerPlusTard(t = Date.now()) {
+    let n = 0;
+    try {
+      R.prepare(`DELETE FROM attente_plus_tard WHERE demande_id IN (SELECT id FROM demandes WHERE statut != 'ouverte')`).run();
+      for (const x of R.prepare(`SELECT demande_id FROM attente_plus_tard WHERE jusqua IS NOT NULL AND jusqua <= ?`).all(new Date(t).toISOString()))
+        if (reprendre(x.demande_id, { auto: true }).ok) n++;
+    } catch (e) { console.error('attente (plus tard)', e.message); }
+    return n;
+  }
+  const minuteriePlusTard = setInterval(() => { reveillerPlusTard(); reveillerTachesPlusTard(); }, Number(process.env.JACQUARD_ATTENTE_PLUS_TARD_MS) || 30e3); minuteriePlusTard.unref?.();
+  /** Éléments ouverts remis à plus tard : Map id → { jusqua, le }. */
+  function plusTardOuverts() {
+    const m = new Map();
+    for (const x of R.prepare(`SELECT p.* FROM attente_plus_tard p JOIN demandes d ON d.id = p.demande_id WHERE d.statut = 'ouverte'`).all()) m.set(x.demande_id, { jusqua: x.jusqua || null, le: x.le });
+    return m;
+  }
+
+  // ---------- « Répondre en texte » sur n'importe quel élément (fiche 9db84380d7ad) ----------
+  // Geste, question, relecture déposés par un agent : la réponse part au fil d'origine et compte comme SA réponse (la carte se
+  // ferme, le fil reprend). Tout le reste (accord demandé par un agent, phrase exigée comme « ok noyau … », accord du garde,
+  // suppression, message proposé vers l'extérieur, choix…) garde son circuit : le texte est seulement transmis comme message,
+  // la carte reste ouverte et ce texte ne vaut JAMAIS accord.
+  const garderCircuit = d => !estAttente(d) || d.type === 'accord' || !!d.detailJ?.phrase;
+  function repondreTexte(id, texte, { appareil = null } = {}) {
+    const d = lire(id); if (!d) return { code: 404, error: 'élément introuvable' };
+    if (d.statut !== 'ouverte') return dejaTraite(d);
+    const t = String(texte || '').trim(); if (!t) return { code: 400, error: 'réponse vide' };
+    if (!garderCircuit(d)) {
+      // Sans fil d'origine vivant, repondre() ne prévient personne : la réponse est relayée au Pilote du projet.
+      const orphelin = !(d.thread_id && db.getThread(d.thread_id)), dest = orphelin ? filDestinataire(d) : null;
+      const r = repondre(d.id, t, { appareil });
+      if (r.ok) R.prepare(`DELETE FROM attente_plus_tard WHERE demande_id = ?`).run(d.id);
+      if (r.ok && dest) { ligne(dest.id, `Réponse sur Q${d.id} (sans fil d’origine) : ${t.slice(0, 200)}`, { id: d.id, statut: 'faite' }); prevenir({ ...d, thread_id: dest.id }, `[Réponse de l’utilisateur à Q${d.id} « ${d.titre} » (élément sans fil d’origine)]
+${t}`, { relance: true }); }
+      return { ...r, ferme: !!r.ok, ...(dest ? { fil: dest.id, pilote: true } : {}) };
+    }
+    // Sans fil d'origine (ou fil supprimé) : le texte va au Pilote du projet de l'élément (conversation principale à défaut).
+    const dest = filDestinataire(d);
+    if (!dest) return { code: 400, error: 'pas de fil à qui transmettre ce texte' };
+    ligne(dest.id, `Message sur Q${d.id} (la demande reste ouverte) : ${t.slice(0, 200)}`, { id: d.id, statut: 'ouverte' });
+    prevenir({ ...d, thread_id: dest.id }, `[Message de l’utilisateur sur Q${d.id} « ${d.titre} »] Ce texte n’est PAS un accord ni une réponse à la carte : la demande reste ouverte et suit son circuit (seul son bouton ou sa phrase exacte vaut décision).\n${t}`, { relance: true });
+    return { code: 200, ok: true, statut: 'ouverte', ferme: false, transmis: true, fil: dest.id, pilote: dest.id !== d.thread_id };
+  }
+  // Fil qui reçoit un texte de l'utilisateur sur un élément : son fil d'origine, sinon le Pilote de son projet.
+  function filDestinataire(x) {
+    const th = x.thread_id && db.getThread(x.thread_id);
+    if (th) return th;
+    try { return db.coordinatorThread(x.project_id && db.getProject?.(x.project_id) ? x.project_id : 'jacquard'); } catch { return null; }
   }
 
   // Tâches bloquées ou arrêtées montrées dans « En attente de toi » : seulement les récentes (48 h) et pas effacées. Une
@@ -624,15 +716,34 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
   function tachesEnAttente(visible = () => true) {
     try { rangerQuotidiennes(); } catch (e) { console.error('attente (tâches quotidiennes)', e.message); }
     const depuis = new Date(Date.now() - tachesH() * 3600e3).toISOString();
-    const echecs = R.prepare(`SELECT t.id, t.project_id, t.thread_id, t.titre, t.etat, t.essais, t.max_essais, t.verdict, t.updated_at FROM tasks t
-      LEFT JOIN attente_taches_effacees e ON e.task_id = t.id AND e.updated_at = t.updated_at
-      WHERE t.etat IN ('bloque', 'alerte') AND t.updated_at >= ? AND e.task_id IS NULL ORDER BY t.updated_at DESC LIMIT 50`).all(depuis)
+    const pt = tachesPlusTard(); // réveille d'abord les reports échus (ils deviennent des tâches « revenues »)
+    // Trois sources lues À PART, pour qu'aucune n'évince l'autre par la limite : blocages récents ; tâches remises à plus
+    // tard (toutes, quel que soit leur âge) ; tâches revenues d'un report (Reprendre, échéance, réponse) depuis moins de
+    // taches_h, jugées sur la date de RETOUR et non sur updated_at (un blocage ancien revenu d'un report reste visible).
+    const COLS = `t.id, t.project_id, t.thread_id, t.titre, t.etat, t.essais, t.max_essais, t.verdict, t.updated_at`;
+    const NON_EFF = `LEFT JOIN attente_taches_effacees e ON e.task_id = t.id AND e.updated_at = t.updated_at`;
+    const vus = new Set(), lignes = [];
+    const ajouter = l => { for (const t of l) if (!vus.has(t.id)) { vus.add(t.id); lignes.push(t); } };
+    // Reports et retours : SANS limite (chaque ligne vient d'un geste de l'utilisateur ; un report sans date ne doit jamais
+    // disparaître). Blocages récents : limite 50, sur les seules tâches ni reportées ni revenues (lues au-dessus).
+    ajouter(R.prepare(`SELECT ${COLS} FROM tasks t JOIN attente_taches_plus_tard p ON p.task_id = t.id ${NON_EFF}
+      WHERE t.etat IN ('bloque', 'alerte') AND e.task_id IS NULL ORDER BY t.updated_at DESC`).all());
+    ajouter(R.prepare(`SELECT ${COLS} FROM tasks t JOIN attente_taches_revenues r ON r.task_id = t.id AND r.updated_at = t.updated_at ${NON_EFF}
+      WHERE t.etat IN ('bloque', 'alerte') AND r.revenue_le >= ? AND e.task_id IS NULL ORDER BY r.revenue_le DESC`).all(depuis));
+    ajouter(R.prepare(`SELECT ${COLS} FROM tasks t ${NON_EFF}
+      WHERE t.etat IN ('bloque', 'alerte') AND t.updated_at >= ? AND e.task_id IS NULL
+        AND t.id NOT IN (SELECT task_id FROM attente_taches_plus_tard)
+        AND t.id NOT IN (SELECT r.task_id FROM attente_taches_revenues r WHERE r.updated_at = t.updated_at AND r.revenue_le >= ?)
+      ORDER BY t.updated_at DESC LIMIT 50`).all(depuis, depuis));
+    lignes.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))); // même ordre qu'avant : le plus récent d'abord
+    const echecs = lignes
       .filter(t => visible(t.project_id)).map(t => ({
         ...t,
         ...(t.etat === 'alerte' ? { motif: bilanVerdictTache(t.verdict) } : {}),
         verdict: t.verdict ? String(t.verdict).slice(0, 300) : null,
       }))
       .map(t => ({ ...t, quota: estQuotaTache(t) }));
+    for (const t of echecs) t.plus_tard = pt.get(t.id) || null;
     return [...echecs, ...reprisesProgrammees(visible)];
   }
   // Reprise programmée par le serveur : dernière ligne d'activité « … reprise vers HH:MM » de la tâche, écrite au moment où
@@ -686,11 +797,76 @@ export function createAttente({ db, runner, notifier = () => {}, titreFil = () =
     }
     return n;
   }
+  // « Plus tard » et « Répondre en texte » sur une tâche bloquée (fiche 9db84380d7ad) : mêmes gestes que sur une demande.
+  // La tâche reste bloquée dans Tâches ; seule sa ligne sort de la liste principale jusqu'à l'heure dite (ou sa reprise).
+  // Le report vise UNE occurrence du blocage (updated_at de la tâche, comme « Effacer ») : un nouvel échec de la même tâche
+  // réapparaît aussitôt dans la liste principale au lieu de rester caché derrière l'ancien report.
+  R.exec(`CREATE TABLE IF NOT EXISTS attente_taches_plus_tard (task_id INTEGER PRIMARY KEY, jusqua TEXT, le TEXT, updated_at TEXT)`);
+  try { R.exec(`ALTER TABLE attente_taches_plus_tard ADD COLUMN updated_at TEXT`); } catch {}
+  // Tâche revenue d'un report (Reprendre, échéance passée, réponse) : la date de retour la garde visible taches_h heures,
+  // même si son blocage (updated_at) est plus ancien. Visée sur la même occurrence (updated_at), comme le report.
+  R.exec(`CREATE TABLE IF NOT EXISTS attente_taches_revenues (task_id INTEGER PRIMARY KEY, updated_at TEXT, revenue_le TEXT)`);
+  const sortirDuReport = (taskId, quand = maintenant()) => {
+    const k = R.prepare(`SELECT p.task_id, k.updated_at, k.etat FROM attente_taches_plus_tard p JOIN tasks k ON k.id = p.task_id WHERE p.task_id = ?`).get(Number(taskId));
+    const r = R.prepare(`DELETE FROM attente_taches_plus_tard WHERE task_id = ?`).run(Number(taskId));
+    if (r.changes && k && ETATS_BLOQUES.includes(k.etat)) R.prepare(`INSERT INTO attente_taches_revenues(task_id, updated_at, revenue_le) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET updated_at = excluded.updated_at, revenue_le = excluded.revenue_le`).run(Number(taskId), k.updated_at, quand);
+    return r.changes;
+  };
+  const ETATS_BLOQUES = ['bloque', 'alerte'];
+  const tacheBloquee = id => { const t = R.prepare(`SELECT id, project_id, thread_id, titre, etat, updated_at FROM tasks WHERE id = ?`).get(Number(id)); if (!t) return { r: { code: 404, error: 'tâche introuvable' } };
+    return ETATS_BLOQUES.includes(t.etat) ? { t } : { r: { code: 409, error: `la tâche #${t.id} n’est plus bloquée (état : ${t.etat}) : rien à remettre ni à lui répondre ici` } }; };
+  function plusTardTache(id, { choix = 'sans', date = null } = {}) {
+    const { t, r } = tacheBloquee(id); if (r) return r;
+    const e = echeancePlusTard(choix, { date }); if (e.error) return { code: 400, error: e.error };
+    R.prepare(`INSERT INTO attente_taches_plus_tard(task_id, jusqua, le, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET jusqua = excluded.jusqua, le = excluded.le, updated_at = excluded.updated_at`).run(t.id, e.jusqua, maintenant(), t.updated_at);
+    runner.emit({ type: 'demande', tache: t.id, project_id: t.project_id, plus_tard: e.jusqua || 'sans' });
+    ligne(t.thread_id, `Tâche #${t.id} remise à plus tard${e.jusqua ? `, jusqu’au ${libelleJusqua(e.jusqua)}` : ' (sans date)'} : ${t.titre}`, { tache: t.id, plus_tard: e.jusqua || 'sans' });
+    return { code: 200, ok: true, plus_tard: { jusqua: e.jusqua, libelle: e.libelle, ...(e.decale ? { decale: e.decale } : {}) } };
+  }
+  function reprendreTache(id) {
+    const t = R.prepare(`SELECT project_id FROM tasks WHERE id = ?`).get(Number(id));
+    const n = sortirDuReport(id);
+    if (n) runner.emit({ type: 'demande', tache: Number(id), project_id: t?.project_id || null, plus_tard: null, revenue: true });
+    return n ? { code: 200, ok: true } : { code: 409, error: 'pas dans « À plus tard »' };
+  }
+  /** Échéances passées, tâches débloquées ou nouvel échec (autre occurrence) : le report tombe ; le panneau ouvert est prévenu. */
+  function reveillerTachesPlusTard(t = Date.now()) {
+    let l = [];
+    try {
+      // Retours trop vieux pour compter (au-delà de taches_h) : oubliés, la table ne grossit pas.
+      R.prepare(`DELETE FROM attente_taches_revenues WHERE revenue_le < ?`).run(new Date(t - tachesH() * 3600e3).toISOString());
+      l = R.prepare(`SELECT p.task_id, k.project_id FROM attente_taches_plus_tard p LEFT JOIN tasks k ON k.id = p.task_id
+        WHERE k.id IS NULL OR k.etat NOT IN ('bloque', 'alerte') OR COALESCE(k.updated_at, '') != COALESCE(p.updated_at, '') OR (p.jusqua IS NOT NULL AND p.jusqua <= ?)`).all(new Date(t).toISOString());
+      for (const x of l) {
+        sortirDuReport(x.task_id, new Date(t).toISOString()); // échéance : revenue ; débloquée ou autre occurrence : sans effet
+        runner.emit({ type: 'demande', tache: x.task_id, project_id: x.project_id || null, plus_tard: null, revenue: true });
+      }
+    } catch (e) { console.error('attente (tâches plus tard)', e.message); }
+    return l.length;
+  }
+  /** Map task_id → { jusqua, le } des tâches encore remises à plus tard. */
+  function tachesPlusTard(t = Date.now()) {
+    reveillerTachesPlusTard(t);
+    return new Map(R.prepare(`SELECT * FROM attente_taches_plus_tard`).all().map(x => [x.task_id, { jusqua: x.jusqua || null, le: x.le }]));
+  }
+  /** Texte de l'utilisateur sur une tâche bloquée : posté dans le fil de la tâche, qui reprend avec. */
+  function repondreTache(id, texte) {
+    const { t: tk, r } = tacheBloquee(id); if (r) return r;
+    const txt = String(texte || '').trim(); if (!txt) return { code: 400, error: 'réponse vide' };
+    const th = filDestinataire(tk); // fil de la tâche, sinon le Pilote de son projet
+    if (!th) return { code: 400, error: 'cette tâche n’a pas de fil où poster la réponse' };
+    const corps = `[Réponse de l’utilisateur sur la tâche #${tk.id} « ${tk.titre} »]
+${txt}`;
+    ligne(th.id, `Réponse sur la tâche #${tk.id} : ${txt.slice(0, 200)}`, { tache: tk.id });
+    prevenir({ thread_id: th.id }, corps, { relance: true });
+    sortirDuReport(tk.id);
+    return { code: 200, ok: true, ferme: false, transmis: true, fil: th.id, pilote: th.id !== tk.thread_id };
+  }
   function effacerTache(id) {
     const t = R.prepare(`SELECT id, updated_at FROM tasks WHERE id = ?`).get(Number(id)); if (!t) return false;
     R.prepare(`INSERT INTO attente_taches_effacees(task_id, updated_at, efface_le) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET updated_at = excluded.updated_at, efface_le = excluded.efface_le`).run(t.id, t.updated_at, maintenant());
     return true;
   }
 
-  return { perimer, raisonPerime, effacer, tachesEnAttente, rangerQuotidiennes, reprisesProgrammees, effacerTache, lister, fermerCodeLivre, deposer, cocher, ecarter, repondre, trancher, phraseEnvoyee, phraseRecue, faitParAgent, fermerParAgent, corrigerParAgent, executer, apresAccord, executionEnCours, modeExecution, traiterAuto, verifier, importer, lire, estAttente };
+  return { plusTardTache, reprendreTache, tachesPlusTard, repondreTache, plusTard, reprendre, reveillerPlusTard, plusTardOuverts, lirePlusTard, repondreTexte, perimer, raisonPerime, effacer, tachesEnAttente, rangerQuotidiennes, reprisesProgrammees, effacerTache, lister, fermerCodeLivre, deposer, cocher, ecarter, repondre, trancher, phraseEnvoyee, phraseRecue, faitParAgent, fermerParAgent, corrigerParAgent, executer, apresAccord, executionEnCours, modeExecution, traiterAuto, verifier, importer, lire, estAttente };
 }

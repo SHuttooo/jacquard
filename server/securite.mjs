@@ -54,12 +54,28 @@ export function createSecurite({ port, hotes = [], db, onNewUser, confianceBoucl
   // Colonnes ajoutées : confiance (10 min), création, dernière utilisation, nom de l'appareil, moyen de connexion, et
   // fenêtre d'inscription d'une clé d'accès juste après une connexion par la phrase (5 min, cette session seulement).
   const colsS = db.raw.prepare(`PRAGMA table_info(sessions)`).all().map(c => c.name);
-  for (const [c, t] of [['confiance_exp', 'INTEGER'], ['cree', 'INTEGER'], ['vu', 'INTEGER'], ['nom', 'TEXT'], ['via', 'TEXT'], ['enrol_exp', 'INTEGER']]) if (!colsS.includes(c)) db.raw.exec(`ALTER TABLE sessions ADD COLUMN ${c} ${t}`);
+  for (const [c, t] of [['confiance_exp', 'INTEGER'], ['cree', 'INTEGER'], ['vu', 'INTEGER'], ['nom', 'TEXT'], ['alias', 'TEXT'], ['via', 'TEXT'], ['enrol_exp', 'INTEGER']]) if (!colsS.includes(c)) db.raw.exec(`ALTER TABLE sessions ADD COLUMN ${c} ${t}`);
   db.raw.prepare(`UPDATE sessions SET cree = exp - ?, vu = exp - ? WHERE cree IS NULL`).run(DUREE, DUREE);
   // Clés d'accès (passkeys) : seulement la clé PUBLIQUE ; la clé privée reste dans l'appareil (Windows Hello, empreinte).
   db.raw.exec(`CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, rp_id TEXT NOT NULL, alg INTEGER NOT NULL,
     jwk TEXT NOT NULL, compteur INTEGER NOT NULL DEFAULT 0, nom TEXT, transports TEXT, cree INTEGER NOT NULL, vu INTEGER)`);
   const H = id => createHash('sha256').update(String(id)).digest('hex');
+  const fluxParSession = new Map();
+  function suivreFlux(req, res) {
+    const id = cookieOf(req).jacquard_session;
+    if (!id) return;
+    const h = H(id);
+    const flux = fluxParSession.get(h) || new Set();
+    fluxParSession.set(h, flux);
+    flux.add(res);
+    res.once('close', () => {
+      flux.delete(res);
+      if (!flux.size) fluxParSession.delete(h);
+    });
+  }
+  function fermerFlux(h) {
+    for (const res of fluxParSession.get(h) || []) res.end();
+  }
   const sessions = {
     get: id => { const r = db.raw.prepare(`SELECT * FROM sessions WHERE h = ?`).get(H(id)); return r ? { h: r.h, exp: r.exp, user_id: r.user_id, appareil: r.appareil, confiance_exp: r.confiance_exp || 0, cree: r.cree || 0, vu: r.vu || 0, nom: r.nom, via: r.via, enrol_exp: r.enrol_exp || 0 } : undefined; },
     confirmer: (id, exp) => db.raw.prepare(`UPDATE sessions SET confiance_exp = ? WHERE h = ?`).run(exp, H(id)),
@@ -225,7 +241,7 @@ export function createSecurite({ port, hotes = [], db, onNewUser, confianceBoucl
       return json(res, 200, { ok: true, jusqua: Date.now() + 10 * 60e3 }), true;
     }
     if (p === '/api/login/sortir' && req.method === 'POST') {
-      const id = cookieOf(req).jacquard_session; if (id) sessions.delete(id);
+      const id = cookieOf(req).jacquard_session; if (id) { sessions.delete(id); fermerFlux(H(id)); }
       res.setHeader('set-cookie', 'jacquard_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
       return json(res, 200, { ok: true }), true;
     }
@@ -350,12 +366,20 @@ export function createSecurite({ port, hotes = [], db, onNewUser, confianceBoucl
     }
     // Appareils connectés (sessions de ce compte) : nom, connexion, dernière utilisation ; on peut en déconnecter un.
     if (p === '/api/login/appareils' && req.method === 'GET') {
-      const l = db.raw.prepare(`SELECT h, nom, via, cree, vu, exp FROM sessions WHERE user_id = ? AND exp > ? ORDER BY vu DESC`).all(s.user.id, Date.now());
-      return json(res, 200, l.map(x => ({ id: x.h.slice(0, 16), nom: x.nom || 'appareil', via: x.via || 'phrase', cree: x.cree, vu: x.vu, exp: x.exp, actuel: x.h === s.h }))), true;
+      const l = db.raw.prepare(`SELECT h, nom, alias, via, cree, vu, exp FROM sessions WHERE user_id = ? AND exp > ? ORDER BY vu DESC`).all(s.user.id, Date.now());
+      return json(res, 200, l.map(x => ({ id: x.h.slice(0, 16), nom: x.nom || 'appareil', alias: x.alias || null, via: x.via || 'phrase', cree: x.cree, vu: x.vu, exp: x.exp, en_ligne: fluxParSession.has(x.h) || x.h === s.h, actuel: x.h === s.h }))), true;
+    }
+    if ((m = p.match(/^\/api\/login\/appareils\/([0-9a-f]{16})$/)) && req.method === 'PATCH') {
+      const body = await readBody(req);
+      const alias = typeof body?.alias === 'string' ? body.alias.trim() : null;
+      if (alias === null || alias.length > 64 || /[\x00-\x1f\x7f]/.test(alias)) return json(res, 400, { error: 'Nom invalide' }), true;
+      const r = db.raw.prepare('UPDATE sessions SET alias = ? WHERE user_id = ? AND substr(h,1,16) = ? AND exp > ?').run(alias || null, s.user.id, m[1], Date.now());
+      return json(res, r.changes ? 200 : 404, r.changes ? { ok: true } : { error: 'Session introuvable' }), true;
     }
     if ((m = p.match(/^\/api\/login\/appareils\/([0-9a-f]{16})$/)) && req.method === 'DELETE') {
-      const r = db.raw.prepare(`DELETE FROM sessions WHERE user_id = ? AND substr(h, 1, 16) = ? AND h != ?`).run(s.user.id, m[1], s.h);
-      if (!r.changes) return json(res, 404, { error: 'appareil introuvable (ou c\'est celui-ci : utilise « Se déconnecter »)' }), true;
+      const r = db.raw.prepare(`DELETE FROM sessions WHERE user_id = ? AND substr(h, 1, 16) = ? AND h != ? RETURNING h`).get(s.user.id, m[1], s.h);
+      if (!r) return json(res, 404, { error: 'appareil introuvable (ou c\'est celui-ci : utilise « Se déconnecter »)' }), true;
+      fermerFlux(r.h);
       audit(req, { action: 'appareil-deconnecte', compte: s.user.identifiant });
       return json(res, 200, { ok: true }), true;
     }
@@ -365,7 +389,9 @@ export function createSecurite({ port, hotes = [], db, onNewUser, confianceBoucl
   // Gestion des comptes (administrateur seulement, depuis le PC pour les changements sensibles).
   async function comptes(req, res, url, readBody, json) {
     const p = url.pathname;
-    if (!p.startsWith('/api/comptes')) return false;
+    // « /api/comptes-externes » (Réglages › Connecteurs, server/comptes-externes-routes.mjs) n'est PAS la gestion des comptes :
+    // le préfixe seul l'avalait et la demandait « retape ta phrase » (403 en lecture, banc du 08/12).
+    if (p !== '/api/comptes' && !p.startsWith('/api/comptes/')) return false;
     if (p === '/api/comptes/ma-phrase' && req.method === 'POST') {
       const b = await readBody(req);
       const row = db.raw.prepare(`SELECT hash FROM users WHERE id = ?`).get(req.user.id);
@@ -404,5 +430,5 @@ export function createSecurite({ port, hotes = [], db, onNewUser, confianceBoucl
   function verifierPhrase(userId, phrase) { const row = db.raw.prepare(`SELECT hash FROM users WHERE id = ?`).get(userId); return !!row && verify(phrase, row.hash); }
   // En-tête pour un appel interne du serveur à lui-même (même processus) : le jeton ne quitte jamais la mémoire.
   const enteteInterne = () => ({ 'x-jacquard-interne': JETON_INTERNE.toString() });
-  return { garde, routes, comptes, audit, isLocal, confiance, getUser, users, verifierPhrase, enteteInterne, modeLocal: confianceBoucle ? 'boucle' : 'jeton' };
+  return { garde, routes, comptes, suivreFlux, audit, isLocal, confiance, getUser, users, verifierPhrase, enteteInterne, modeLocal: confianceBoucle ? 'boucle' : 'jeton' };
 }

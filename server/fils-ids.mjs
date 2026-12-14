@@ -26,6 +26,7 @@ export function enrichirChantiers(db, etat) {
   if (!etat?.chantiers) return etat;
   return { ...etat, chantiers: etat.chantiers.map(c => {
     const r = resoudreFil(db, c.fil);
-    return { ...c, fil_id: r?.thread?.id || null, titre: r?.thread?.title || null, ...(r?.erreur ? { note: r.erreur } : {}) };
+    const pilote = db.piloteDuFil?.(r?.thread);
+    return { ...c, fil_id: r?.thread?.id || null, titre: r?.thread?.title || null, ...(pilote ? { pilote_id: pilote } : {}), ...(r?.erreur ? { note: r.erreur } : {}) };
   }) };
 }

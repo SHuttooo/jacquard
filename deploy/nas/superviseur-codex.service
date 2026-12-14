@@ -1,0 +1,16 @@
+[Unit]
+Description=Conteneurs de conversation Codex de Jacquard
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/volume1/docker/apps/jacquard/hote/codex-conversation/courant
+ExecStart=/usr/bin/node superviseur-codex-nas.mjs /volume1/docker/apps/jacquard/etat/superviseur-codex /volume1/docker/apps/jacquard/comptes/.codex/auth.json seccomp-jacquard.json worker-codex-nas.mjs
+UMask=0077
+Restart=always
+RestartSec=10
+TimeoutStopSec=45
+
+[Install]
+WantedBy=default.target

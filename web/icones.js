@@ -72,6 +72,9 @@ export const ICONS = {
   executer: '<path d="M7 5v14l11-7z"/>',
   ordre: '<path d="M4 6h10M4 12h7M4 18h4M17 4v16M14 17l3 3 3-3"/>',
   skill: '<path d="M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2 8 12.7 4 8.8 9.5 8z"/>',
+  // Rôles des fils (08/12, web/fils-roles.js) : débogueur et artiste technique, même famille de traits.
+  bug: '<rect x="8" y="7" width="8" height="13" rx="4"/><path d="M12 11v9M9 4l1.5 3M15 4l-1.5 3M4 10h4M16 10h4M4 16h4M16 16h4"/>',
+  pinceau: '<path d="M18.4 3.6a2 2 0 0 1 2.8 2.8L12 15.6 8.4 12Z"/><path d="M8.4 12C5 12 4 15 4 17c0 1.5-1 2.5-2 3 3 1 7 .5 8.6-1.4a3.5 3.5 0 0 0 1.4-3"/>',
 };
 // Anciens noms français → icône commune (un seul dessin par idée).
 export const ALIAS = {"copier": "copy", "renommer": "edit", "nouveau": "plus", "reglages": "settings", "retour": "back", "dossier": "folder", "image": "image"};

@@ -1,9 +1,11 @@
+import { candidatsDuRole } from './moteurs-par-role.mjs';
 // Serveur Jacquard : API + flux d'événements en direct + interface.
 import http from 'node:http';
 import { delaiTourMaxMin } from './delai-tour.mjs';
 import { validerSeuils, seuilUtilise, NIVEAUX, SEUILS_DEFAUT } from './seuils-quota.mjs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { watch, createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, readdirSync, statSync, realpathSync, renameSync, appendFileSync, rmSync } from 'node:fs';
+import { protegerAppel, stockagePauses } from './pause-fournisseur.mjs';
 import { join, resolve, extname, isAbsolute, basename, relative, dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
@@ -37,7 +39,8 @@ import { createCompetences } from './competences.mjs';
 import { createRolesFils, choisirModele, consigneAvecRole, allocationEffort, roleDuFil as roleEffectifDuFil } from './roles.mjs';
 import { createCatalogue } from './catalogue.mjs';
 import { createGmail, verifierDestinataires, ErreurGoogle, CHEMIN_RETOUR as RETOUR_GOOGLE } from './gmail.mjs';
-import { deposerEcheances } from './echeances-google.mjs';
+import { CONSEIL_GOOGLE, actualiserCartesGoogle, deposerEcheances } from './echeances-google.mjs';
+import { googleDisponible, compteAvecDroit, estCleGoogle, listeJson, connecteursEffectifs } from './google-partout.mjs'; // Google sans interrupteur par projet (08/12)
 import { preparerProposition, SERVICES as SERVICES_GOOGLE, ACTIONS_ECRITURE, SERVICE_LECTURE, OUTILS_ECRITURE_EXTERIEURS, TYPES_IMPORT, ECRITURES_DIRECTES, ECRITURES_CARTE } from './google-apis.mjs';
 import { reponseDeEnvoi, reponsePourAgent } from './messagerie.mjs';
 import { createRoutesMessagerie } from './messagerie-routes.mjs';
@@ -68,12 +71,14 @@ import { createFilsReglables } from './fils-reglables.mjs';
 import { createEnvironnements } from './environnements.mjs';
 import { routesAgents } from './routes-agents.mjs';
 import { trancherChoixEnAttente } from './choix-auto.mjs'; // filet des choix A/B (07/12)
-import { routeFileNextUI, fileNextDe, createAlerteFilePleine } from './routes-file-next.mjs'; // file de déploiement de next (03/12)
+import { routeFileNextUI, fileNextDe, createAlerteFilePleine, prevenirFil } from './routes-file-next.mjs';
+import { createRetourPorte } from './retour-porte.mjs'; // file de déploiement de next (03/12)
 import { createFileNextAuto } from './file-next-auto.mjs';
 import { createRecalageFile } from './recalage-file.mjs';
 import { suggerer as adressesProches } from './adresses-proches.mjs';
 import { createCouts } from './couts.mjs';
 import { createOrchestration, titresProches, estPassageDeMain } from './orchestration.mjs';
+import { createOrdonnanceur } from './ordonnanceur.mjs';
 import { createReveilsDifferes, TEXTE_REVEIL_DIFFERE } from './reveil-differe.mjs';
 import { filRemplacant } from './attente-remplacee.mjs';
 import { createChargeNas } from './charge-nas.mjs';
@@ -89,7 +94,7 @@ import { injecterPont, estPage, lireEtat, ecrireEtat, versions as versionsPage, 
 import { createArretArbre } from './arret-arbre.mjs';
 import { createArchivageAuto } from './archivage-auto.mjs';
 import { createRedemarrageAuto } from './redemarrage-auto.mjs';
-import { createReprisesRedemarrage, TEXTE_REPRISE, RE_REPRISE } from './reprise-redemarrage.mjs';
+import { demandesSansTour, createReprisesRedemarrage, TEXTE_REPRISE, RE_REPRISE } from './reprise-redemarrage.mjs';
 import { MAX_REPRISES_GRATUITES } from './fiabilite.mjs';
 import { createYamlVivant } from './config-vivante.mjs';
 import { createCarte } from './carte.mjs';
@@ -120,6 +125,10 @@ import { comptesExternesPartages } from './comptes-externes.mjs';
 import { createPasserelle, adaptateurTelegram } from './telegram.mjs'; // lot F : parler à Jacquard par Telegram (docs/telegram.md) // lot D : IMAP, CalDAV / .ics, clés d'API (docs/comptes-externes.md)
 import { createOubli, lireCommandeOubli, mdDe } from './memoire-oubli.mjs'; // lot E : « oublie X » (docs/memoire.md) // lot B : objectifs longs (docs/objectifs.md)
 import { appelerModele } from './petit-modele.mjs';
+import { createBot } from './bot.mjs';                              // bot Jacquard : assistant perso, traducteur dev → simple (docs/bot.md)
+import { apercuMessagerie, texteApercu } from './bot-messagerie.mjs'; // messagerie selon les réglages d'accès IA
+import { peutAttendre } from '../web/attente-tri.js';                 // point du bot : « peut attendre », même règle que le panneau
+import { raisonsImportante } from '../web/demandes-boite.js';
 import { createWorkflows } from './workflows.mjs';
 import { createJournalGarde } from './journal-garde.mjs';
 import { createCorbeille } from './corbeille.mjs';
@@ -132,7 +141,9 @@ import { createAttente, decrireCondition } from './attente.mjs';
 import { eleverFil } from './execution-fil.mjs'; // simulation du 01/12 : carte « Exécution pour ce fil »
 import { createOpenAILocal } from './providers/openai-local.mjs';
 import { createClaudeCli } from './providers/claude-cli.mjs';
-import { createCodexCli } from './providers/codex-cli.mjs';
+import { createCodexCli, homeCodex } from './providers/codex-cli.mjs';
+import { fournisseurBancCode } from './permis-parcours-code.mjs';
+import { creerProfilsCodex, reglerProfilCodex } from './profils-codex.mjs';
 import { createMistralVibe } from './providers/mistral-vibe.mjs';
 import { createAgyCli } from './providers/agy-cli.mjs';
 import { outilImporter as importerConversations } from './archives-conversations.mjs';
@@ -140,6 +151,7 @@ import { createInstance, VerrouPris } from './instance.mjs';
 import { createExecuteurs } from './executeurs.mjs';
 import { createCommandesPC } from './commandes-pc.mjs';
 import { createPcEnAttente, demandeAttente as demandeAttentePC, gardeParDefaut as gardePCParDefaut, appelInterneParDefaut as appelInternePCParDefaut, prevenirParDefaut as prevenirPCParDefaut } from './pc-en-attente.mjs'; // point C
+import { suivrePresencePC } from './presence-pc.mjs';
 import { receptionPC } from './recuperation-pc.mjs';
 import { createExplorateur } from './explorateur.mjs';
 import { lireProfil as lireProfilMachine } from './portabilite.mjs';
@@ -231,17 +243,35 @@ const getRegles = () => yamlVivant('regles.yaml');
 definirChoix(() => conf.moteur_principal || 'auto');
 
 const factories = { 'openai-local': createOpenAILocal, 'claude-cli': createClaudeCli, 'codex-cli': createCodexCli, 'agy-cli': createAgyCli, 'mistral-vibe': createMistralVibe };
+const pausesFournisseurs = stockagePauses(join(process.env.JACQUARD_TEST_DIR || abs('data'), 'pauses-fournisseurs.json'));
+const profilsCodex = creerProfilsCodex({ raw: db.raw, config: () => LOCAL.profils_codex,
+  dossier: join(process.env.JACQUARD_TEST_DIR || join(homedir(), '.jacquard'), 'profils-codex'), homeDefaut: homeCodex });
+const bancCodeIsole = process.env.JACQUARD_BANC_11 === '1';
+if (bancCodeIsole && (!process.env.JACQUARD_TEST_DIR || process.env.JACQUARD_TEST_REEL === '1' || !process.env.JACQUARD_TEST_CODEX)) {
+  throw new Error('Le parcours 11 exige une instance de test et un binaire Codex explicite.');
+}
+
 function getProviders() {
   const y = yamlVivant('fournisseurs.yaml');
   // local.yaml peut changer l'adresse d'un fournisseur (ex. LM Studio du PC vu depuis le NAS via Tailscale) ou le désactiver.
-  const loc = { ...(LOCAL.fournisseurs || {}) };
+  const local = existsSync(join(ROOT, 'config', 'local.yaml')) ? yamlVivant('local.yaml') : null;
+  const loc = { ...(local?.fournisseurs || {}) };
   // Tests seulement (instance isolée) : LM Studio remplacé par un faux modèle local.
   if (process.env.JACQUARD_TEST_DIR && process.env.JACQUARD_TEST_LMSTUDIO) loc.lmstudio = { ...(loc.lmstudio || {}), url: process.env.JACQUARD_TEST_LMSTUDIO, demarrage: '', modele_defaut: 'faux' };
   // Tests seulement : faux CLI Codex / Antigravity (scripts/test-images-modeles.mjs).
   if (process.env.JACQUARD_TEST_DIR && process.env.JACQUARD_TEST_CODEX) loc.codex = { ...(loc.codex || {}), actif: true, commande: process.env.JACQUARD_TEST_CODEX };
   if (process.env.JACQUARD_TEST_DIR && process.env.JACQUARD_TEST_AGY) loc.antigravity = { ...(loc.antigravity || {}), actif: true, commande: process.env.JACQUARD_TEST_AGY };
-  const list = (y.fournisseurs || []).map(f => ({ ...f, ...(loc[f.id] || {}) })).filter(f => factories[f.type] && f.actif !== false).map(f => factories[f.type](f));
-  return { list, byId: Object.fromEntries(list.map(p => [p.id, p])), defaut: y.defaut, abonnements: y.abonnements || {}, images: { ...(y.images || {}), ...(LOCAL.images || {}) } };
+  if (bancCodeIsole) {
+    const cfg = y.fournisseurs.find(f => f.id === 'codex' && f.type === 'codex-cli');
+    const codex = fournisseurBancCode(process.env.JACQUARD_TEST_DIR, createCodexCli({ ...cfg, ...loc.codex }, { profil: profilsCodex.actif() }));
+    return { list: [codex], byId: { codex }, configures: { codex: { id: codex.id, nom: codex.nom, type: codex.type, local: false } }, pauses: {}, defaut: 'codex', abonnements: {}, images: {} };
+  }
+  const pauses = pausesFournisseurs.lire();
+  const configs = (y.fournisseurs || []).map(f => ({ ...f, ...(loc[f.id] || {}) })).filter(f => factories[f.type] && f.actif !== false);
+  const configures = Object.fromEntries(configs.map(f => [f.id, { id: f.id, nom: f.nom, type: f.type, local: f.type === 'openai-local' }]));
+  const list = configs.filter(f => !pauses[f.id]).map(f => protegerAppel(f.type === 'codex-cli' ? createCodexCli(f, { profil: profilsCodex.actif() }) : factories[f.type](f), pausesFournisseurs.lire));
+  return { list, byId: Object.fromEntries(list.map(p => [p.id, p])), configures, pauses, defaut: y.defaut, abonnements: y.abonnements || {}, images: { ...(y.images || {}), ...(LOCAL.images || {}) } };
+
 }
 
 const contexte = createContexte({
@@ -279,7 +309,13 @@ const controle = createSessionsControle({ db, securite: { audit: (r, x) => secur
 // gardés dans data/quota-seuils.json (non noyau), au-dessus de jacquard.yaml / local.yaml › quota_seuils.
 const FICHIER_SEUILS_QUOTA = join(process.env.JACQUARD_TEST_DIR || abs('data'), 'quota-seuils.json');
 function lireSeuilsQuota() { try { return JSON.parse(readFileSync(FICHIER_SEUILS_QUOTA, 'utf8')); } catch { return null; } }
-const runner = createRunner({ controle, db, archive, contexte, getRegles, getProviders, root: ROOT, token: TOKEN, port: PORT, journaux: JOURNAUX, lectureInterdite: LECTURE_INTERDITE, journalGarde, environnements,
+const ordonnanceur = createOrdonnanceur({ raw: db.raw });
+function evolutionEnPause({ thread, tache }) {
+  if (tache && /^pilote-evolution/.test(String(tache.origine || ''))) return !pilote.actif();
+  return thread?.project_id === PROJET_EVOLUTION && (thread.kind === 'coordinateur' || !!pilote.lotDuFil(thread.id)) && !pilote.actif();
+}
+const runner = createRunner({ ordonnanceur, repriseSuspendue: (thread, tache) => !instance.actif('routines') || evolutionEnPause({ thread, tache }), controle, db, archive, contexte, getRegles, getProviders, root: ROOT, token: TOKEN, port: PORT, journaux: JOURNAUX, lectureInterdite: LECTURE_INTERDITE, journalGarde, environnements,
+  simultanesTaches: () => filsReglables.effectif(),
   // Réglages non noyau (29/11) : contrôle de preuve des fils et compaction ; jacquard.yaml (au démarrage), local.yaml (à chaud).
   reglages: () => ({ langue: conf.langue || (process.env.JACQUARD_TEST_DIR ? 'fr' : 'en'), quota_seuils: [conf.quota_seuils, LOCAL.quota_seuils, lireSeuilsQuota()], preuve: { ...(conf.preuve || {}), ...(LOCAL.preuve || {}) }, compaction: { ...(conf.compaction || {}), ...(LOCAL.compaction || {}) }, fin: { ...(conf.fin || {}), ...(LOCAL.fin || {}), code: { ...(conf.fin?.code || {}), ...(LOCAL.fin?.code || {}) } }, relances_auto: { ...(conf.relances_auto || {}), ...(LOCAL.relances_auto || {}) }, modele_fond: { ...(conf.modele_fond || {}), ...(LOCAL.modele_fond || {}) } }),
   demanderAccord: o => {
@@ -287,6 +323,11 @@ const runner = createRunner({ controle, db, archive, contexte, getRegles, getPro
   if (DIFFERE && o.outil === 'ecrire_fichier') { const r = accords.deposer({ ...o, raison: o.raison }); return Promise.resolve({ behavior: 'deny', en_attente: true, message: r.texte }); }
   return demanderAccord(o);
 } });
+// Choix de modèle vérifié avant d'être gardé ou envoyé (08/12) : un quota épuisé n'est PAS un refus, le tour bascule
+// sur Codex ou Gemini en l'annonçant (runner, bascule-explicite.mjs) ; les autres refus (projet sensible, inconnu) restent.
+function verifierChoixModele(sel, project) {
+  try { runner.resolveChain(sel, { role: 'chat', project }); } catch (e) { if (!e?.quotaEpuise) throw e; }
+}
 const carte = createCarte({ db, running: runner.running, tachesActives: () => runner.tachesActives?.() });
 import('./journal-externe.mjs').then(m => m.brancherJournalExterne({ runner, journaux: JOURNAUX, dataDir: join(ROOT, 'data') })).catch(e => console.error('journal externe :', e.message)); // journal infalsifiable (service jacquard-journal)
 const versions = createVersions({ root: ROOT, db, contexte, emit: runner.emit });
@@ -427,7 +468,7 @@ const cmdPC = createCommandesPC({ db, emit: ev => runner.emit(ev), pc: () => ({ 
 // serveur (jamais par l'agent). Règle de routage : cloud si gratuit et pratique, sinon NAS, PC en dernier (cloud-claude.mjs).
 const cloud = createCloudClaude({ root: ROOT, dossier: process.env.JACQUARD_TEST_DIR ? join(process.env.JACQUARD_TEST_DIR, 'cloud') : (conf.brut ? join(abs(conf.brut), 'cloud') : abs('data/cloud')), bin: process.env.JACQUARD_TEST_CLAUDE || 'claude' });
 // Part de la semaine de Claude déjà utilisée (null si inconnue) : au-delà du seuil de cloud.yaml, le cloud n'est plus « gratuit ».
-const cloudPret = cf => cf.creation !== 'declencheur' || (!!cf.declencheur?.url && existsSync(cf.declencheur.jeton_fichier || ''));
+const cloudPret = cf => !pausesFournisseurs.lire().claude && (cf.creation !== 'declencheur' || (!!cf.declencheur?.url && existsSync(cf.declencheur.jeton_fichier || '')));
 async function quotaSemaineClaude() {
   try { const q = quotaMod?.lireQuotas ? await quotaMod.lireQuotas({ db, fournisseurs: getProviders().list }) : []; return q.find(x => x.provider === 'claude')?.fenetres?.find(f => f.id === 'seven_day')?.usedPct ?? null; } catch { return null; }
 }
@@ -444,7 +485,15 @@ function avecRoles(fils, project_id) {
   try { for (const r of db.raw.prepare(`SELECT thread_id, role FROM roles_permanents WHERE thread_id IS NOT NULL`).all()) m.set(r.thread_id, r.role); } catch {}
   const noms = new Map();
   const nom = id => { if (!noms.has(id)) { let n = null; try { n = rolesBib.get(id, project_id, { toutes: true })?.nom || null; } catch {} noms.set(id, n || id.charAt(0).toUpperCase() + id.slice(1)); } return noms.get(id); };
-  return fils.map(t => m.has(t.id) ? { ...t, role: m.get(t.id), role_nom: nom(m.get(t.id)) } : t);
+  // Les fils hors pilote et les fils anciens ne figurent pas toujours dans l'instantané global.
+  // Lecture indexée, sans exposer de contenu ou de métadonnées supplémentaires au client.
+  const dernier = db.raw.prepare("SELECT content, meta FROM messages WHERE thread_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1");
+  const finDuFil = id => {
+    const message = dernier.get(id);
+    return message ? statutFinTour(message).statut : null;
+  };
+  return fils.map(t => ({ ...t, fin_tour: finDuFil(t.id), pilote_id: db.piloteDuFil(t), ...(botJacquard?.estBot(t.id) ? { bot: true } : {}),
+    ...(m.has(t.id) ? { role: m.get(t.id), role_nom: nom(m.get(t.id)) } : {}) }));
 }
 // Classement vivant (30/11, server/classement.mjs) : notes bayésiennes, compétition et exploration pour tout ce qui est
 // interchangeable (skills, modèles par tâche, rôles, outils, MCP) ; skills vivants + veille (server/skills-vivants.mjs).
@@ -540,7 +589,8 @@ runner.bus.on('ev', ev => {
 // se remplacent), et l'adresse exacte du fil (ou de la carte à ouvrir). Aucun bouton « Autoriser » dans la notification :
 // accepter demande d'ouvrir la carte complète ; « Refuser » est permis.
 const lienFil = (pid, tid) => `/#/p/${encodeURIComponent(pid || 'jacquard')}${tid ? `/t/${tid}` : ''}`;
-const cycleFil = createCycleFil({ db, runner, lienFil: (p, t) => lienFil(p, t).replace(/^\//, ''), archiver: (m, t) => archive.record(m, t) });
+let botJacquard = null; // server/bot.mjs, créé plus bas (après la messagerie et le veilleur)
+const cycleFil = createCycleFil({ db, runner, lienFil: (p, t) => lienFil(p, t).replace(/^\//, ''), archiver: (m, t) => archive.record(m, t), exclure: id => !!botJacquard?.estBot(id) });
 const titreFil = tid => { const t = tid && db.getThread(tid); if (!t) return 'Jacquard'; const p = db.getProject(t.project_id); return t.kind === 'coordinateur' ? (p?.parent_id ? `Pilote · ${p.name}` : 'Jacquard') : (t.title || 'Fil'); };
 const notifPrefs = () => ({ fin_apres_s: 20, ...(conf.notifications || {}), ...(LOCAL.notifications || {}) });
 // Mode absent (fiche 11) : aucune question ni notification push pendant l'absence ; les accords écrits sont mis de côté et présentés au retour.
@@ -721,23 +771,25 @@ function disponibiliteExecuteur(ou) {
   if (ou === 'bac') return BAC_DISPO.ok ? { ok: true } : { ok: false, raison: BAC_DISPO.raison };
   return { ok: true }; // nas : le serveur Jacquard lui-même
 }
-// État du PC qui change (associé, en ligne, hors ligne) : prévenu en direct, les boutons « Exécuter sur le PC » suivent
-// (rattaché au projet racine « jacquard » : le flux SSE ne transmet que les événements d'un projet du compte).
-let PC_ETAT = null;
-function verifierEtatPC() { const e = `${existsSync(PC.fichier) ? 1 : 0}|${Date.now() - PC.vu < 20000 ? 1 : 0}`; if (e === PC_ETAT) return; const premier = PC_ETAT === null; PC_ETAT = e; if (!premier) runner.emit({ type: 'executeurs', project_id: 'jacquard', pc: { associe: e[0] === '1', en_ligne: e[2] === '1' } }); }
-setInterval(verifierEtatPC, 3000).unref?.(); setTimeout(verifierEtatPC, 0);
 // Fils vides oubliés (07/12) : un « Nouveau fil » sans aucun message depuis 3 h est effacé (onglet fermé, appli quittée…).
 function purgerFilsVides() { try { const avant = new Date(Date.now() - 3 * 3600e3).toISOString(); for (const id of db.filsVidesAvant(avant)) if (!runner.running.has(id)) db.effacerFilVide(id); } catch (e) { console.error('fils-vides', e.message); } }
 if (!process.env.JACQUARD_TEST_DIR) { setInterval(purgerFilsVides, 3600e3).unref?.(); setTimeout(purgerFilsVides, 60e3).unref?.(); }
 // Point C (03/12) : gestes PC en attente (PC éteint + si_pc_absent:'attendre'), rejoués au retour de l'appli du PC, hors jeu.
 // Branché sur l'objet PC (PC.attente) pour ne pas allonger les signatures partagées (routes-agents).
-PC.attente = createPcEnAttente({ db, runner, attente: { deposer: s => attente.deposer(s) }, pcEnLigne: () => existsSync(PC.fichier) && Date.now() - PC.vu < 20000,
+PC.attente = createPcEnAttente({ db, runner, attente: { deposer: s => attente.deposer(s) }, surDepot: () => presencePC.reveiller(), pcEnLigne: () => existsSync(PC.fichier) && Date.now() - PC.vu < 20000,
   jeuEnCours: () => PC.jeu === true, executeur: (outil, args, ctx) => EXECUTEURS[outil](args, ctx), garde: gardePCParDefaut({ db, runner, root: ROOT }),
   // Garde « accord » au rejeu d'un geste pc_* : carte d'accord ponctuel (l'agent refait l'appel exact, il passe une fois).
   deposerAccord: (rec, args, motif) => accords.deposer({ proprio: rec.owner || 'proprio', from: rec.project_id, th: rec.thread_id, outil: `natif:mcp__jacquard__${rec.action}`, input: args, ponctuel: true, phrase: `Sur ton PC (au retour du PC) : ${rec.action} ${JSON.stringify(args).slice(0, 300)}`, raison: String(motif).slice(0, 300), cible: JSON.stringify(args).slice(0, 300) }),
   appelInterne: appelInternePCParDefaut({ url: `http://127.0.0.1:${PORT}`, token: TOKEN }), prevenir: prevenirPCParDefaut({ db, runner }),
   reglages: () => ({ ...(conf.pc_en_attente || {}), ...(LOCAL.pc_en_attente || {}) }) });
-setInterval(() => { try { PC.attente.tic(); } catch (e) { console.error('pc-en-attente', e.message); } }, 3000).unref?.();
+// Les boutons d'exécution reçoivent les changements de présence sur le flux SSE du projet racine.
+const presencePC = suivrePresencePC({ pc: PC, associe: () => existsSync(PC.fichier), file: PC.attente,
+  publier: pc => runner.emit({ type: 'executeurs', project_id: 'jacquard', pc }) });
+const verifierEtatPC = presencePC.verifier;
+runner.bus.on('ev', ev => {
+  if (ev.type === 'demande' && ev.statut !== 'ouverte' && ev.cle?.startsWith('pc-attente:')) presencePC.reveiller();
+});
+queueMicrotask(verifierEtatPC);
 const attente = createAttente({ db, runner, lancer: lancerAttente, auto: () => process.env.JACQUARD_ATTENTE_AUTO !== '0' && (conf.attente?.traiter_auto ?? LOCAL.attente?.traiter_auto) !== false, disponibilite: disponibiliteExecuteur, dataDir: process.env.JACQUARD_TEST_DIR || join(ROOT, 'data'),
   sonde: { appliBureau: () => existsSync(PC.fichier) && Date.now() - PC.vu < 20000, abonnementsPush: owner => push.nb(owner || 'proprio'),
     // Commit présent dans une branche (état réel git) : « service » = la version qui tourne (HEAD du dépôt).
@@ -781,8 +833,10 @@ Object.assign(EXECUTEURS, {
     if (cible.sensible) return { ok: false, info: 'projet sensible : aucun connecteur' };
     const cat = getRegles().connecteurs || {};
     const l = (b.connecteurs || []).filter(c => cat[c]);
-    db.updateProject(cible.id, { connecteurs: l }); runner.emit({ type: 'project', project: db.getProject(cible.id) });
-    return { ok: true, info: `connecteurs : ${l.map(c => cat[c]?.nom || c).join(', ') || 'aucun'} (actifs dès le prochain message du projet)` };
+    // 08/12 : les connecteurs Google désactivés sur ce projet (connecteurs_off) font partie de l'accord s'ils sont fournis.
+    const off = Array.isArray(b.connecteurs_off) ? b.connecteurs_off.filter(c => estCleGoogle(c)) : null;
+    db.updateProject(cible.id, { connecteurs: l, ...(off ? { connecteurs_off: off } : {}) }); runner.emit({ type: 'project', project: db.getProject(cible.id) });
+    return { ok: true, info: `connecteurs : ${l.map(c => cat[c]?.nom || c).join(', ') || 'aucun'}${off?.length ? ` ; Google désactivé ici : ${off.map(c => cat[c]?.nom || c).join(', ')}` : ''} (actifs dès le prochain message du projet)` };
   },
   // Modèle local : écrire (écraser) un fichier du projet, copie gardée avant (retour arrière ↶).
   async ecrire_fichier(b, ctx) {
@@ -929,9 +983,7 @@ function lireDemandeGarde(toolUseId) {
 const optional = async f => (existsSync(join(ROOT, 'server', f)) ? import(pathToFileURL(join(ROOT, 'server', f)).href).catch(e => { console.error(f, e); return null; }) : null);
 const transcribeMod = await optional('transcribe.mjs');
 transcribeMod?.definirDossierLexique?.(RACINES.find(r => /^suivi$/i.test(r.nom))?.reel); // lexique personnel de la dictée
-const quotaMod = await optional('quota.mjs');
-// Les jauges Claude ne viennent que des événements reçus : on rejoue le dernier connu au démarrage (sinon « pas de mesure » jusqu'au prochain tour).
-try { const r = db.raw.prepare(`SELECT data FROM quota_snapshots WHERE provider = 'claude' ORDER BY rowid DESC LIMIT 1`).get(); if (r && quotaMod?.notePlanEvent) quotaMod.notePlanEvent('claude', JSON.parse(r.data)); } catch {}
+const quotaMod = bancCodeIsole ? null : await optional('quota.mjs');
 // Au démarrage, on recharge la dernière mesure connue de chaque fournisseur.
 for (const prov of ['claude', 'antigravity']) { const snap = db.lastQuotaSnapshot(prov); if (snap) try { quotaMod?.notePlanEvent?.(prov, snap); } catch {} }
 // Chaque événement de quota vu pendant un tour (ex. rate_limit_event de Claude) met à jour le module quota.
@@ -960,16 +1012,25 @@ runner.bus.on('ev', ev => {
 
 // État des fournisseurs, mis en cache (voir /api/providers).
 const etatsFournisseurs = new Map();
-function etatFournisseur(f, { autostart = false, attenteMax = 1500 } = {}) {
-  const c = etatsFournisseurs.get(f.id);
+function etatFournisseur(f, { autostart = false, attenteMax = 1500, forcer = false } = {}) {
+  const cle = f.compteCodex ? f.id + ':' + f.compteCodex : f.id;
+  const c = etatsFournisseurs.get(cle);
+  // Un POST rejoint la sonde en cours. Après une actualisation forcée, garder son résultat 10 s.
+  if (forcer && !c?.enCours && Date.now() < c?.prochainForcage) return Promise.resolve(c.val);
   const rafraichir = () => {
     if (c?.enCours) return c.enCours;
-    const enCours = Promise.resolve().then(() => f.status({ autostart })).catch(e => ({ ok: false, detail: e.message, models: [] }))
-      .then(val => { etatsFournisseurs.set(f.id, { at: Date.now(), val }); return val; });
-    etatsFournisseurs.set(f.id, { ...(c || {}), enCours });
+    const enCours = Promise.resolve().then(() => f.status({ autostart, rafraichir: forcer })).catch(e => ({ ok: false, detail: e.message, models: [] }))
+      .then(val => {
+        if (etatsFournisseurs.get(cle)?.enCours === enCours) {
+          const at = Date.now();
+          etatsFournisseurs.set(cle, { at, val, prochainForcage: forcer ? at + 10000 : c?.prochainForcage });
+        }
+        return val;
+      });
+    etatsFournisseurs.set(cle, { ...(c || {}), enCours });
     return enCours;
   };
-  if (c?.val && !autostart) { if (Date.now() - c.at > 30e3) rafraichir(); return Promise.resolve(c.val); }
+  if (c?.val && !autostart && !forcer) { if (Date.now() - c.at > 30e3) rafraichir(); return Promise.resolve(c.val); }
   const p = rafraichir();
   return Promise.race([p, new Promise(r => setTimeout(() => r({ ok: false, detail: 'vérification en cours…', models: f.modeles || (f.modele_defaut ? [f.modele_defaut] : []), en_cours: true }), autostart ? 20000 : attenteMax).unref?.())]);
 }
@@ -992,7 +1053,19 @@ function decrireAllocation(lim) {
 }
 
 // Quotas des abonnements pour le routeur (A11) : relus toutes les 2 minutes et après chaque événement de quota.
-const rafraichirQuotas = () => quotaMod?.lireQuotas ? quotaMod.lireQuotas({ db, fournisseurs: getProviders().list }).then(q => runner.majQuotas(q.filter(x => x.provider))).catch(() => {}) : null;
+function garderQuotas(fournisseurs, quotas) {
+  const compte = fournisseurs.find(f => f.type === 'codex-cli')?.compteCodex;
+  if (compte && compte !== profilsCodex.actif().id) return;
+  runner.majQuotas(quotas.filter(q => q.provider));
+}
+const rafraichirQuotas = () => {
+  // Le comparatif n'autorise que ses tours consommant un permis explicite.
+  // Un événement quota du tour ne doit pas déclencher une sonde CLI de fond.
+  if (bancCodeIsole) return null;
+  if (!quotaMod?.lireQuotas) return null;
+  const fournisseurs = getProviders().list;
+  return quotaMod.lireQuotas({ db, fournisseurs }).then(q => garderQuotas(fournisseurs, q)).catch(() => {});
+};
 if (!process.env.JACQUARD_TEST_DIR) { setTimeout(rafraichirQuotas, 5000); setInterval(rafraichirQuotas, 120000).unref?.(); }
 let quotaT = null;
 runner.bus.on('ev', ev => { if (ev.type === 'quota') { clearTimeout(quotaT); quotaT = setTimeout(rafraichirQuotas, 1000); } });
@@ -1010,7 +1083,7 @@ const securite = createSecurite({
   },
 });
 if (securite.modeLocal === 'jeton') console.log('Confiance « PC » : jeton interne exigé (NAS / conteneur) ; 127.0.0.1 seul ne suffit pas');
-let promo = createPromotion({ maj, root: ROOT, dataDir: abs('data'), dbPath: abs(conf.base || 'data/jacquard.db'), port: PORT, emit: runner.emit, journal: t => { try { contexte.journal('jacquard', t); } catch {} }, verifierPhrase: (u, ph) => securite.verifierPhrase(u, ph), redemarrer: id => redemarrerPlusTard(id) });
+let promo = createPromotion({ maj, reprendreTacheInterrompue: true, root: ROOT, dataDir: abs('data'), dbPath: abs(conf.base || 'data/jacquard.db'), port: PORT, emit: runner.emit, journal: t => { try { contexte.journal('jacquard', t); } catch {} }, verifierPhrase: (u, ph) => securite.verifierPhrase(u, ph), redemarrer: id => redemarrerPlusTard(id) });
 // Déploiement par l'agent sur l'accord écrit de l’utilisateur (« ok next » dans un fil de Jacquard — évolution, règle du 29/11) :
 // réglages lus dans le config/protege.yaml EN SERVICE (noyau), accord lié au commit de next du moment.
 const accordsDeploiement = createAccordsDeploiement({ dir: maj.dir, reglages: () => reglagesAccord(maj.tryGit(['show', 'HEAD:config/protege.yaml'])), nextHead: () => maj.commitDe('next') });
@@ -1035,7 +1108,13 @@ const compteExiste = c => { try { return gmail.comptes().includes(c); } catch { 
 const listeComptes = () => { try { return gmail.comptes().join(', ') || 'aucun'; } catch { return 'aucun'; } };
 // Messagerie unifiée (lot 5, server/messagerie-routes.mjs) : lecture perso + pro, réponses = brouillons à valider (aucun envoi).
 const routesArchivesConv = createRoutesArchivesConv({ conf, ROOT, abs, journalGarde, json });
-const routesImages = createRoutesImages({ images, referencesImages, json, readBody });
+const routesImages = createRoutesImages({ images, referencesImages, json, readBody, copieLocalePermise: image => {
+  const chemin = image.project_id ? db.ancestors(image.project_id) : [];
+  if (!chemin.length || chemin.some(p => p.sensible || p.archive)) return false;
+  if (!image.thread_id) return true;
+  const fil = db.getThread(image.thread_id);
+  return !!fil && !fil.archive && fil.project_id === image.project_id && !db.filDeLigneePrivee(fil);
+} });
 const vignettes = createVignettes({ dataDir: process.env.JACQUARD_TEST_DIR || abs('data') });
 const citations = createVerificateurLiens({ dataDir: process.env.JACQUARD_TEST_DIR || abs('data') });
 // Brouillon de gros projets (01/12, server/brouillon.mjs) : brouillon.md dans le dossier du fil, panneau de droite, outil « brouillon ».
@@ -1051,6 +1130,7 @@ const routesBoite = createRoutesBoite({ dossierArchive: BOITE.archive, fichierIn
   infosGmail: () => { try { return gmail.etat().comptes.map(c => ({ id: c.compte, nom: c.nom, adresse: c.adresse || null, connecte: !!c.connecte })); } catch { return []; } },
   appelerModele: o => createAppelPetitModele({ db, getProviders, resolveChain: (...a) => runner.resolveChain(...a) })(o),
   notifier: n => notifier('proprio', n), silencieux: () => { try { return push.silence('proprio').actif; } catch { return false; } }, discordActif: () => (LOCAL.discord?.actif ?? conf.discord?.actif) === true, discordBot: () => { try { const f = join(BOITE.cles, 'discord-bot.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null; } catch { return null; } } });
+const gmailAgent = routesBoite.pourAgent(gmail);
 // Annuaire des personnes (#60, server/annuaire.mjs) : fiches tirées de la boîte, rangées dans son index (NAS, refusé aux agents).
 const routesPersonnes = createRoutesPersonnes({ boite: () => routesBoite.boite(), json: (r, c, o) => json(r, c, o), readBody: r => readBody(r), audit: (r, x) => securite.audit(r, x) });
 // Tables de jacquard.db en lecture seule pour #/base (#105, server/base-tables.mjs) : connexion readOnly à part, colonnes sensibles masquées.
@@ -1078,10 +1158,12 @@ const TITRES_GOOGLE = {
 };
 function carteGoogle(err, { from, th, proprio, compte }) {
   const c = err.compte || compte;
-  return attente.deposer({ proprio: proprio || 'proprio', from, th, type: 'geste', titre: TITRES_GOOGLE[err.code](c, err.service, err.niveau), lien: '#/reglages/messagerie',
+  // carte_serveur (08/12) : LA carte de reconnexion, déposée par Jacquard ; seules les demandes d'agent d'accès Google sont refusées.
+  return attente.deposer({ proprio: proprio || 'proprio', from, th, type: 'geste', carte_serveur: true, titre: TITRES_GOOGLE[err.code](c, err.service, err.niveau), lien: '#/reglages/messagerie',
     detail: err.code === 'client_absent'
       ? 'Une seule fois, dans la console Google Cloud : projet, écran de consentement, client OAuth « Application Web » avec l’adresse de retour de Jacquard. Étapes exactes : docs/connecter-google-2026-11-29.md. Puis Réglages › Messagerie › Choisir le fichier JSON.'
       : err.code === 'aucun_compte' ? 'Réglages › Connecteurs › Comptes Google › Ajouter un compte : donne-lui un nom, Google s’ouvre, tu choisis le compte, tu acceptes. Une minute.'
+      : err.code === 'expire' ? CONSEIL_GOOGLE
       : err.code === 'portee' ? `Réglages › Connecteurs › Comptes Google › compte ${c} › ${SERVICES_GOOGLE[err.service]?.nom || 'Agenda'} : « Autoriser ${err.niveau === 'ecriture' ? 'les propositions d’écriture' : 'la lecture'} ». Google s’ouvre, tu acceptes. Les droits déjà donnés restent.`
       : `Réglages › Connecteurs › Comptes Google › Connecter (compte ${c}) : Google s’ouvre, tu choisis le compte, tu acceptes. Une minute.` });
 }
@@ -1104,6 +1186,8 @@ function fermerCartesGoogle(compte) {
 // #107 : une seule entrée (et une seule notification) PAR JETON, même si l’utilisateur l'efface (server/echeances-google.mjs).
 function verifierEcheancesGoogle() {
   let et; try { et = gmail.etat(); } catch { return; }
+  try { actualiserCartesGoogle(et.comptes, db.raw, id => attente.cocher(id, { par: 'auto', info: 'Limite de 7 jours levée' })); }
+  catch (e) { console.error('Cartes Google', e.message); }
   deposerEcheances(et.comptes, { deposer: s => attente.deposer(s), titreExpire: TITRES_GOOGLE.expire });
 }
 setTimeout(verifierEcheancesGoogle, process.env.JACQUARD_TEST_DIR ? 3000 : 60e3).unref?.();
@@ -1178,13 +1262,15 @@ async function routeGoogleApis(res, action, b, { from, th, proprio }) {
     if (prop?.action === 'drive_exporter') prop.input = { ...prop.input, projet: from };
   }
   catch (e) { return json(res, 400, { error: e.message }); }
-  const conns = new Set(db.ancestors(from).flatMap(pp => { try { return JSON.parse(db.getProject(pp.id)?.connecteurs || '[]'); } catch { return []; } }));
-  const cle = CONNECTEUR_GOOGLE[service];
-  if (db.getProject(from)?.sensible || ((getRegles().connecteurs || {})[cle] && !conns.has(cle)))
-    return json(res, 403, { error: `${SERVICES_GOOGLE[service].nom} non activé pour ce projet (Réglages › Connecteurs)` });
+  // 08/12 : plus d'interrupteur par projet. Disponible partout dès que le compte a le droit (gmail.exiger plus bas) ;
+  // un projet peut se l'interdire (connecteurs_off) ; projet sensible ou d'une autre personne : comme avant.
+  const dispo = googleDisponible(db, from, CONNECTEUR_GOOGLE[service]);
+  if (!dispo.ok) return json(res, 403, { error: dispo.raison, connecteur: dispo.code });
   const ids = (() => { try { return gmail.comptes(); } catch { return []; } })();
   if (b.compte && !ids.includes(String(b.compte)) && gmail.typeClient()) return json(res, 400, { error: `compte inconnu : « ${b.compte} ». Comptes disponibles : ${ids.join(', ') || 'aucun'} (comptes_google)` });
-  const compte = ids.includes(String(b.compte)) ? String(b.compte) : (ids[0] || null);
+  // Sans compte demandé : le premier compte qui a ce droit (avant : toujours le premier compte, même sans le droit).
+  const niveauVoulu = ecriture ? (ACTIONS_ECRITURE[prop.action]?.niveau || 'ecriture') : 'lecture';
+  const compte = ids.includes(String(b.compte)) ? String(b.compte) : (() => { try { return compteAvecDroit(gmail.etat(), service, niveauVoulu, ids); } catch { return ids[0] || null; } })();
   try {
     if (!gmail.typeClient()) throw new ErreurGoogle('client_absent', 'client OAuth Google pas encore enregistré', compte || 'aucun');
     if (!compte) throw new ErreurGoogle('aucun_compte', 'aucun compte Google ajouté à Jacquard', 'aucun');
@@ -1287,7 +1373,7 @@ function noterEmpreinteEnvoi(id) {
 }
 // Envoi réel d'un mail proposé, sur l'accord explicite de l’utilisateur (clic sur la carte, ou phrase « envoie E<n> »).
 // vu = empreinte du contenu que l’utilisateur a eu sous les yeux : si le contenu (ou un fichier joint) a changé depuis, rien ne part.
-async function envoyerEnvoi(e, req, vu) {
+async function envoyerEnvoi(e, req, vu, relu = false) {
   const parBoite = routesBoite.CANAUX_ENVOI?.includes(e.canal); // messagerie unifiée lot 2 : Instagram, bot Discord, mail IMAP/SMTP
   if (e.canal !== 'gmail' && !parBoite) return { ok: false, code: 400, error: 'envoi direct impossible pour ce canal : « Copier » puis colle-le dans l’application' };
   let actuelle; try { actuelle = empreinteEnvoi(e, contexte.projectDir(e.project_id)); } catch (err) { return { ok: false, code: 400, error: err.message }; }
@@ -1298,13 +1384,14 @@ async function envoyerEnvoi(e, req, vu) {
     return { ok: false, code: 409, error: 'une pièce jointe a changé depuis que la carte t’a été montrée : rien n’est parti. Revérifie la carte (mise à jour) puis renvoie.', change: true };
   }
   if (!vu || String(vu) !== actuelle) return { ok: false, code: 409, error: 'la carte affichée n’est plus à jour (contenu changé ou page ancienne) : rien n’est parti. Recharge, revérifie, puis renvoie.', change: true };
+  const mailRelu = relu && ['mail', 'gmail'].includes(e.canal);
   if (parBoite) {
-    if (!securite.confiance(req)) return { ok: false, code: 403, error: 'envoyer un message depuis le téléphone demande de retaper ta phrase', confiance: true };
+    if (!mailRelu && !securite.confiance(req)) return { ok: false, code: 403, error: 'envoyer un message depuis le téléphone demande de retaper ta phrase', confiance: true };
     try { return { ok: true, resultat: await routesBoite.envoyer(e, { fichiers: piecesEnvoi(e) }) }; } catch (err) { return { ok: false, code: 500, error: err.message }; }
   }
   const compte = e.compte || compteParDefaut();
   if (!compte || !gmail.existe(compte)) return { ok: false, code: 409, error: `compte « ${compte} » pas connecté : Réglages › Messagerie (ou crée le brouillon)` };
-  if (!securite.confiance(req)) return { ok: false, code: 403, error: 'envoyer un mail depuis le téléphone demande de retaper ta phrase', confiance: true };
+  if (!mailRelu && !securite.confiance(req)) return { ok: false, code: 403, error: 'envoyer un mail depuis le téléphone demande de retaper ta phrase', confiance: true };
   try { verifierDestinataires(e.destinataires); verifierDestinataires(e.cc, { obligatoire: false }); } catch (err) { return { ok: false, code: 400, error: err.message }; }
   try { const r = await gmail.envoyer(compte, { a: e.destinataires, cc: e.cc || '', objet: e.objet || '', texte: e.texte, fichiers: piecesEnvoi(e), reponse: reponseDeEnvoi(e) }); return { ok: true, resultat: `envoyé depuis ${r.de || compte}` }; }
   catch (err) { return { ok: false, code: 500, error: err.message }; }
@@ -1346,6 +1433,10 @@ async function accordParPhrase(ph, U, req) {
 async function creerBrouillonGmail(e) {
   const cpt = e.compte || compteParDefaut();
   if (cpt && gmail.existe(cpt)) { const r = await gmail.brouillon(cpt, { a: e.destinataires, cc: e.cc || '', objet: e.objet || '', texte: e.texte, fichiers: piecesEnvoi(e), reponse: reponseDeEnvoi(e) }); return `brouillon créé dans ${r.adresse || cpt} (rien n'est parti)`; }
+  // Ne jamais transmettre au modèle de secours une réponse privée préparée dans la boîte.
+  const reponse = JSON.parse(e.reponse_a || '{}');
+  if ((reponse?.conv || reponse?.transfert) && routesBoite.boite().brouillonPrive(reponse))
+    throw new Error('Reconnecte Gmail pour enregistrer ce brouillon de la messagerie sans passer par un modèle.');
   // Un agent dédié n'a qu'un seul outil : créer un brouillon (jamais envoyer). Contenu imposé, mot pour mot.
   const { byId } = getProviders();
   const claude = byId.claude;
@@ -1386,7 +1477,9 @@ function sante() {
   try { yaml('regles.yaml'); yaml('fournisseurs.yaml'); c.config = true; } catch { c.config = false; }
   // Version du schéma de la base : information (une base plus récente que le code, après un retour arrière, ne bloque pas).
   const s = db.schema || {};
-  return { ok: Object.values(c).every(Boolean), ...c, schema: { version: s.version, attendue: s.attendue, ...(s.alerte ? { alerte: s.alerte } : {}) } };
+  // Évolution sans lot (09/12, fiche 006b7053202e) : information, ne change pas « ok » (la santé reste celle du serveur).
+  let evolution = null; try { const x = pilote.sansLot(); if (x?.alerte) evolution = { alerte: `aucun lot d'Évolution lancé depuis ${x.heures} h (passages refusés)`, ...x }; } catch {}
+  return { ok: Object.values(c).every(Boolean), ...c, schema: { version: s.version, attendue: s.attendue, ...(s.alerte ? { alerte: s.alerte } : {}) }, ...(evolution ? { evolution } : {}) };
 }
 function redemarrerApres(res, r) {
   const auto = maj.redemarrageAuto();
@@ -1447,7 +1540,7 @@ function etatAcces(from, th, proprio) {
   const niveau = t ? runner.niveauDe(t) : (p?.niveau || 'lecture');
   const nv = R.niveaux?.[niveau];
   const cat = R.connecteurs || {};
-  let cx = []; try { cx = JSON.parse(p?.connecteurs || '[]'); } catch {}
+  let cx = []; try { cx = connecteursEffectifs(db, from, cat, { internes: true }); } catch {} // 08/12 : Google disponible partout
   const prive = !!p?.sensible || !!t?.incognito;
   const droitTxt = d => (d === 'ecriture' ? 'lecture et écriture' : d === 'lecture' ? 'lecture seule' : "noms seulement (lire un fichier demande l'accord de l’utilisateur)");
   return {
@@ -1477,7 +1570,7 @@ function notifierParent(th, texte, consigneAgent = null, { reveil = false, range
 }
 // Fils en même temps (Réglages, « ok fils réglables » 30/11) : choix de l’utilisateur, adapté au quota Claude et à la mémoire.
 const filsReglables = createFilsReglables({ db, securite: { audit: (r, x) => securite.audit(r, x) }, json, readBody, getRegles,
-  quotaPct: () => { const l = (runner.quotasConnus?.() || []).filter(q => q.provider === 'claude').flatMap(q => (q.fenetres || []).filter(w => w.usedPct != null && (!w.resetsAt || Date.parse(w.resetsAt) > Date.now()) && !/seven_day_(opus|fable|haiku)$/.test(w.id || '')).map(w => w.usedPct)); return l.length ? Math.max(...l) : null; } });
+  quotaPct: () => { if (pausesFournisseurs.lire().claude) return null; const l = (runner.quotasConnus?.() || []).filter(q => q.provider === 'claude').flatMap(q => (q.fenetres || []).filter(w => w.usedPct != null && (!w.resetsAt || Date.parse(w.resetsAt) > Date.now()) && !/seven_day_(opus|fable|haiku)$/.test(w.id || '')).map(w => w.usedPct)); return l.length ? Math.max(...l) : null; } });
 // Charge du NAS (07/12) : verrou des charges lourdes + charge moyenne ; seuil réglable (orchestration.charge_max).
 const chargeNas = createChargeNas({ root: ROOT, seuil: () => getRegles()?.orchestration?.charge_max });
 const orchestration = createOrchestration({ charge: chargeNas, simultanes: () => filsReglables.effectif(), db, runner, getRegles, notifier: (th, texte, consigneAgent, o) => notifierParent(th, texte, consigneAgent, o), getLive: id => enCours.get(id) || null,
@@ -1488,16 +1581,19 @@ const enCoursPanneau = createEnCours({ db, runner, orchestration, executeurs });
 // n'attend pas l’utilisateur est relancé sur son élément suivant (borné) ; les bloqués vont au point du matin (et dans
 // « T'attend » s'il peut les débloquer). Réglages : jacquard.yaml / local.yaml › chien_de_garde ; interrupteur : /api/chien-de-garde.
 // La boucle du Pilote Évolution reste un réglage à part : coupée, ses fils et ses tâches ne sont pas relancés.
-const chien = createChienDeGarde({ db, runner, orchestration, planFil: runner.planFil,
+const chien = createChienDeGarde({ ordonnanceur, db, runner, orchestration, planFil: runner.planFil,
+  // Veille des Pilotes (09/12) : le Pilote du projet d'Évolution est relancé tant que des fiches ou des lots restent.
+  travailExterne: t => {
+    let w = null; try { w = pilote.travailRestant(); } catch { return []; }
+    if (!w || !w.actif || t.project_id !== w.projet) return [];
+    const x = [];
+    // Seulement s'il reste une place : sinon les lots en cours occupent tout, et c'est leur retour qui réveille le Pilote.
+    if (w.fiches > 0 && w.libres > 0) x.push(`${w.fiches} fiche(s) Évolution ouvertes à prendre (liste-corrections, priorités)`);
+    return x;
+  },
   reglages: () => ({ ...(conf.chien_de_garde || {}), ...(LOCAL.chien_de_garde || {}) }),
   actifInstance: () => instance.actif('routines'),
-  exclure: ({ thread: t, tache: k }) => {
-    let coupe = true; try { coupe = !pilote.actif(); } catch {}
-    if (!coupe) return false;
-    if (k && /^pilote-evolution/.test(String(k.origine || ''))) return true;
-    if (t && t.project_id === PROJET_EVOLUTION && (t.kind === 'coordinateur' || (() => { try { return !!pilote.lotDuFil(t.id); } catch { return false; } })())) return true;
-    return false;
-  },
+  exclure: evolutionEnPause,
   // Fils du Pilote Évolution (boucle allumée) : jamais en pause sur une carte « Reprendre » ; relance longue sur un autre moteur (07/12).
   autonome: ({ thread: t }) => {
     let actif = false; try { actif = !!pilote.actif(); } catch {}
@@ -1629,17 +1725,41 @@ runner.bus.on('ev', ev => { if (ev?.type === 'message' && ev.message?.role === '
 // Pilote Évolution (30/11, server/pilote-evolution.mjs) : fiches prioritaires → un chantier par fiche → tests ciblés + garde,
 // essai de démarrage, banc si l'interface change, relecture de l'Auditeur → livré dans next → résumé, « ok next ».
 // Interrupteur : Réglages du projet › Évolution ; réglages : jacquard.yaml / local.yaml › evolution.
-const appelerMoteur = createAppelMoteur({ db, getProviders });
-const pilote = createPiloteEvolution({ charge: chargeNas, db, runner, autoAm, retours, attente, root: ROOT, miseEnServiceAttend: () => { try { return miseEnServiceAuto.attend(); } catch { return false; } }, // 07/12 : livraison au fil de l'eau // attente : carte « noyau » de la semaine (03/12)
+function moteursDuRole(role, preferences, project, secoursAuto = true) {
+  const { candidats } = candidatsDuRole({ preferences, role, project, byId: getProviders().byId, secoursAuto, completer: true,
+    resolveChain: runner.resolveChain, accepte: c => runner.sante.etat(c.provider, { model: c.model }).rang < 2 });
+  return candidats.map(c => c.provider.id + ':' + c.model);
+}
+const appelerMoteurDirect = createAppelMoteur({ db, getProviders, disponible: p => runner.sante.disponible(p) });
+async function appelerMoteur(options) {
+  const id = String(options.selection || '').split(':')[0];
+  if (options.run?.kind !== 'tri_fiche' || !getProviders().pauses[id]) return appelerMoteurDirect(options);
+  let chain;
+  try { chain = runner.resolveChain(options.selection, { role: 'tri', project: db.getProject(options.run.project_id) }); }
+  catch (e) { return { ok: false, raison: e.message }; }
+  let resultat;
+  for (const { provider, model } of chain) {
+    resultat = await appelerMoteurDirect({ ...options, selection: `${provider.id}:${model}` });
+    if (resultat.ok || options.signal?.aborted) break;
+  }
+  return resultat;
+}
+const pilote = createPiloteEvolution({ placesAgents: filsReglables.effectif, charge: chargeNas, db, runner, autoAm, retours, attente, root: ROOT, miseEnServiceAttend: () => { try { return miseEnServiceAuto.attend(); } catch { return false; } }, // 07/12 : livraison au fil de l'eau // attente : carte « noyau » de la semaine (03/12)
    chantiers: runner.chantiers, dbPath: abs(conf.base || 'data/jacquard.db'),
   lancerAudit: o => rolesPermanents.lancer('auditeur', o),
   // Relecture croisée (03/12, server/relecture-croisee.mjs) : autres moteurs que le codeur, en parallèle, lecture seule.
-  appelerMoteur, classement, typesFournisseurs: () => { try { return Object.fromEntries(getProviders().list.map(p => [p.id, p.type])); } catch { return {}; } },
+  appelerMoteur, classement, moteursDuRole: (role, prefs, secoursAuto) => moteursDuRole(role, prefs, db.getProject(PROJET_EVOLUTION), secoursAuto), typesFournisseurs: () => { try { return Object.fromEntries(getProviders().list.map(p => [p.id, p.type])); } catch { return {}; } },
+  fournisseursActifs: () => {
+    const { list, pauses } = getProviders();
+    return Object.keys(pauses).length ? list.filter(p => !p.local).map(p => p.id) : null;
+  },
+
   dossierEvolution: () => join(db.getProject(PROJET_EVOLUTION) ? contexte.projectDir(PROJET_EVOLUTION) : (process.env.JACQUARD_TEST_DIR || join(ROOT, 'data')), 'donnees', 'evolution'),
   dossierBanc: () => join(process.env.JACQUARD_TEST_DIR || join(ROOT, 'data'), 'banc-nuit'),
   reglages: () => ({ ...(conf.evolution || {}), ...(LOCAL.evolution || {}) }), fileNext: fileNextDe({ db, runner, maxVerts: () => LOCAL.file_next?.max_verts ?? conf.file_next?.max_verts ?? 3 }),
   journal: (texte, pid) => { try { runner.logActivity({ project_id: pid || PROJET_EVOLUTION, agent: 'jacquard', texte }); } catch {} } });
 pilote.demarrer();
+runner.crochets.etatLotEvolution = pilote.etatLot;
 // Branches vertes → file next d'elles-mêmes (03/12, server/file-next-auto.mjs) : chantier aux tests verts, livrer_chantier,
 // rattrapage toutes les 30 min. Jamais de déploiement : le lot attend « ok next ».
 const fileNextAuto = createFileNextAuto({ db, fileNext: fileNextDe({ db, runner }), root: ROOT, chantiers: runner.chantiers, estLotPilote: th => !!pilote.lotDuFil(th),
@@ -1647,12 +1767,21 @@ const fileNextAuto = createFileNextAuto({ db, fileNext: fileNextDe({ db, runner 
 runner.bus.on('ev', ev => fileNextAuto.observer(ev));
 // Recalage après chaque mise en service (03/12, server/recalage-file.mjs) : les lots encore en attente sont recalés sur le
 // nouveau master ; conflit ou tests rouges → sortis de la file, chantier à refaire, fiche rouverte ; sinon revérifiés.
+// Porte qui refuse un lot (10/12, server/retour-porte.mjs) : sortie exacte dans la fiche + fil du chantier relancé ; dépôts
+// d'une porte hors serveur (intégration groupée) dans data/retours-porte/*.json, lus chaque minute.
+const retourPorte = createRetourPorte({ resoudreFil: id => resoudreFil(db, id) /* lot hors file : fil retrouvé par sa branche chantier/<id> (10/12) */, dossier: () => join(ROOT, 'data', 'deploiements', 'retours-porte') /* intouchable par les agents (protege.yaml) : seule la porte y dépose (10/12) */, dossierFiches: () => { try { return join(db.getProject(PROJET_EVOLUTION) ? contexte.projectDir(PROJET_EVOLUTION) : (process.env.JACQUARD_TEST_DIR || join(ROOT, 'data')), 'donnees', 'evolution'); } catch { return null; } },
+  prevenir: prevenirFil({ db, runner }), suivreFiche: (id, o) => autoAm.suivreFiche(id, o),
+  trouverLot: ({ id, branche }) => { const ls = fileNextDe({ db, runner }).lots(); return ls.filter(l => (id != null && l.id === Number(id)) || (branche && l.branche === branche)).sort((a, b) => b.id - a.id)[0] || null; },
+  journal: texte => { try { runner.logActivity({ project_id: PROJET_EVOLUTION, agent: 'jacquard', texte }); } catch {} } });
+{ const i = setInterval(() => { try { retourPorte.passer(); } catch (e) { console.error('retours de porte', e.message); } }, 60e3); i.unref?.(); }
 const recalage = createRecalageFile({ fileNext: fileNextDe({ db, runner }), root: ROOT,
   base: () => { try { return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8', windowsHide: true }).trim() || 'master'; } catch { return 'master'; } },
   relancerTests: o => pilote.relancerTests(o), emit: ev => runner.emit(ev), agentActif: l => !!(l.fil && runner.running?.has?.(l.fil)),
-  aRefaire: (l, raison) => {
+  aRefaire: (l, raison, { sortie = '' } = {}) => {
     try { pilote.aRefaire(l.id, raison); } catch {}
-    const r = l.fiche ? autoAm.suivreFiche(l.fiche, { statut: 'nouveau', raison, par: 'recalage' }) : null;
+    // Retour exact au fil du chantier (relancé) et dans la fiche (10/12, server/retour-porte.mjs).
+    const rp = retourPorte.signaler({ lot: l, porte: 'recalage de la file next', raison, sortie });
+    const r = l.fiche ? (rp.fiche ? { ok: true } : autoAm.suivreFiche(l.fiche, { statut: 'nouveau', raison, par: 'recalage' })) : null;
     if (!r?.ok) autoAm.evolution({ titre: `Recalage impossible : « ${String(l.titre).slice(0, 80)} » (${l.branche}) à refaire sur le nouveau master`, constat: raison, gravite: 'genant', origine: 'serveur', prevenirFil: false });
   },
   journal: texte => { try { runner.logActivity({ project_id: PROJET_EVOLUTION, agent: 'jacquard', texte }); } catch {} } });
@@ -1739,18 +1868,50 @@ const telegram = createPasserelle({ adaptateur: adaptateurTg, reglages: reglages
   journal: texte => { try { runner.logActivity({ agent: 'jacquard', texte }); } catch {} } });
 runner.bus.on('ev', ev => { telegram.surEvenement(ev).catch(() => {}); });
 if (!process.env.JACQUARD_TEST_DIR || process.env.JACQUARD_TELEGRAM === '1') setTimeout(() => { telegram.demarrer({ actifFn: () => instance.actif('routines') && (LOCAL.telegram?.actif ?? conf.telegram?.actif) === true }).catch(e => console.error('telegram', e.message)); }, 20e3).unref?.();
+// Messagerie pour la veille et le bot (13/12) : compteurs toujours ; contenu seulement là où les réglages d'accès IA le
+// permettent (compte en « auto » ou conversation autorisée « toujours »), lecture notée dans « Ce que Jacquard a lu ».
+const lecturesNoteesBot = new Map();
+const apercuBoite = declencheur => { try { return apercuMessagerie({ boite: routesBoite.boite(), acces: routesBoite.acces(), declencheur, dejaNotes: lecturesNoteesBot, modele: declencheur === 'veille' ? 'veilleur (petit modèle)' : 'bot Jacquard (modèle du fil)' }); } catch { return null; } };
+// « En attente de toi » pour le point du bot (comme le panneau) : demandes ouvertes hors « À plus tard », hors projets sensibles et
+// N3 ; tâches de fond bloquées ou en alerte (hors reports). Lecture seule.
+function attentePourPoint() {
+  const n3 = (() => { try { return detecteurN3(confPrive(ROOT)); } catch { return null; } })();
+  const sensible = pid => { if (!pid) return false; try { return !!db.getProject(pid)?.sensible || db.ancestors(pid).some(a => a.sensible); } catch { return false; } };
+  // « Peut attendre » : même règle que le panneau (web/attente-tri.js peutAttendre + web/demandes-boite.js raisonsImportante).
+  const demandes = db.raw.prepare(`SELECT id, cle, type, titre, priorite, project_id, thread_id, statut, cree_le, detail FROM demandes WHERE statut = 'ouverte' AND COALESCE(owner, 'proprio') = 'proprio'
+    AND id NOT IN (SELECT demande_id FROM attente_plus_tard) ORDER BY id DESC LIMIT 200`).all().filter(d => !sensible(d.project_id) && !n3?.test(d.titre || ''))
+    .map(d => { let detail = null; try { detail = d.detail ? JSON.parse(d.detail) : null; } catch {} const x = { ...d, detail };
+      return { id: d.id, type: d.type, titre: d.titre, priorite: d.priorite, veilleur: /^veilleur:/.test(d.cle || ''), attendre: peutAttendre(x, { raisons: raisonsImportante(x) }) }; });
+  let taches = []; try { taches = attente.tachesEnAttente().filter(t => !t.plus_tard && ['bloque', 'alerte'].includes(t.etat) && !sensible(t.project_id) && !n3?.test(t.titre || '')); } catch {}
+  return { demandes, taches };
+}
 const veilleur = createVeilleur({ db, getProviders, resolveChain: (...a) => runner.resolveChain(...a),
   deposer: s => attente.deposer(s), notifier: (o, n) => notifier(o, n),
+  // Le point de chaque passage, aussi dans la conversation du bot de l’utilisateur (docs/bot.md).
+  posterBilan: (texte, meta) => { const b = botJacquard; if (!b) return; b.filDe('proprio', 'jacquard'); b.poster('proprio', texte, { point: meta?.veilleur || true }); },
   estN3: t => { try { return detecteurN3(confPrive(ROOT)).test(t); } catch { return false; } },
-  sources: sourcesVeilleur({ gmail, db, profil: () => (conf.profil || []).map(f => abs(f)), jalons: n => objectifs.jalonsProches(n),
+  sources: { fils: (r, depuis) => botJacquard ? botJacquard.etatDesFils({ racine: 'jacquard', depuis, limite: 40 }) : [], messagerie: () => apercuBoite('veille'),
+   attente: () => attentePourPoint(),
+   ...sourcesVeilleur({ gmail: gmailAgent, db, profil: () => (conf.profil || []).map(f => abs(f)), jalons: n => objectifs.jalonsProches(n),
     dossiersMemoire: () => db.raw.prepare(`SELECT id FROM projects WHERE archive = 0 AND COALESCE(sensible, 0) = 0`).all()
       .filter(p => { try { return !db.ancestors(p.id).some(a => a.sensible); } catch { return false; } }).slice(0, 40)
-      .map(p => { try { return join(contexte.projectDir(p.id), 'memoire'); } catch { return null; } }).filter(Boolean) }),
+      .map(p => { try { return join(contexte.projectDir(p.id), 'memoire'); } catch { return null; } }).filter(Boolean) }) },
   reglages: () => ({ ...(conf.veilleur || {}), ...(LOCAL.veilleur || {}) }),
   journal: (texte, niveau = 'info') => { try { runner.logActivity({ project_id: 'jacquard', agent: 'jacquard', texte, niveau }); } catch {} } });
 const tickVeilleur = () => { if (!instance.actif('routines')) return; try { veilleur.tick()?.catch?.(e => console.error('veilleur', e.message)); } catch (e) { console.error('veilleur', e.message); } };
 setTimeout(tickVeilleur, 45e3).unref?.(); // rattrapage au démarrage (une fois, le créneau le plus récent)
 setInterval(tickVeilleur, 60e3).unref?.();
+// Bot Jacquard (13/12, server/bot.mjs, docs/bot.md) : conversation d'assistant perso en haut du menu, une par personne.
+// Modèle léger par défaut (rôle « simple » des règles) ; consigne à chaque tour (crochet consigneFil) ; traducteur des fins
+// de tour en phrases simples ; « fais-moi le point » = passage du veilleur à la demande (route des messages).
+const modelesBot = () => { const r = { ...(conf.bot || {}), ...(LOCAL.bot || {}) }; return Array.isArray(r.modeles) && r.modeles.length ? r.modeles.map(String) : (getRegles()?.roles?.simple || []); };
+botJacquard = createBot({ db, runner, cycleFil, regles: () => getRegles(), reglages: () => ({ ...(conf.bot || {}), ...(LOCAL.bot || {}) }),
+  lienFil: (p, t) => lienFil(p, t),
+  appeler: ({ systeme, prompt }) => appelerModele({ modeles: modelesBot(), getProviders, resolveChain: (...a) => runner.resolveChain(...a), db, kind: 'bot', systeme, prompt, delai_s: 30, effort: 'low' }),
+  messagerie: proprio => proprio === 'proprio' ? texteApercu(apercuBoite('bot Jacquard')) : '',
+  journal: texte => { try { runner.logActivity({ project_id: 'jacquard', agent: 'jacquard', texte }); } catch {} } });
+runner.crochets.consigneFil = th => botJacquard?.estBot(th.id) ? botJacquard.consigneTour(th) : null;
+runner.bus.on('ev', ev => { try { botJacquard?.surEvenement(ev); } catch (e) { console.error('bot', e.message); } });
 const workflows = createWorkflows({ db, contexte, orchestration, runner, notifier: (th, texte) => reveiller(th, texte), ouvrirDemande: (cle, o) => { demande.ouvrir(cle, o); runner.emit({ type: 'competence', project_id: o.project_id }); } });
 
 // Réveiller un fil avec un message : donné en cours de route s'il travaille, sinon un nouveau tour.
@@ -1761,8 +1922,10 @@ const workflows = createWorkflows({ db, contexte, orchestration, runner, notifie
 const reveils = new Map();
 // Réveil différé (point 23, server/reveil-differe.mjs) : à l'heure dite, le fil est relu ; au travail, archivé ou
 // coordinateur sans action attendue → rien (les messages restent lisibles dans le fil).
-const reveilsDifferes = createReveilsDifferes({ relancer: (id, o) => {
+const reveilsDifferes = createReveilsDifferes({ ordonnanceur, relancer: (id, o) => {
   const x = db.getThread(id); if (!x || x.archive || runner.running.has(id)) return;
+  if (x.etat_orch === 'arrete' || !instance.actif('routines')) return;
+  if (x.project_id === PROJET_EVOLUTION && !pilote.actif() && (x.kind === 'coordinateur' || pilote.lotDuFil(id))) return;
   if (x.kind === 'coordinateur' && !o.action) return;
   reveiller(id, TEXTE_REVEIL_DIFFERE, 'jacquard', { action: true, consigne: o.consigne || TEXTE_REVEIL_DIFFERE, consigneAgent: o.consigneAgent });
 } });
@@ -1952,7 +2115,7 @@ async function santeDetaillee() {
   r.modeles = await Promise.all(list.filter(f => /-cli$/.test(f.type)).map(async f => {
     const st = await Promise.race([f.status().catch(e => ({ ok: false, detail: e.message })), new Promise(ok => setTimeout(() => ok({ ok: false, detail: 'pas de réponse en 5 s' }), 5000))]);
     const b = runner.blocages.get(f.id);
-    const qs = db.lastQuotaSnapshot(f.id);
+    const qs = f.compteCodex ? runner.quotasConnus().find(q => q.provider === f.id) : db.lastQuotaSnapshot(f.id);
     return { id: f.id, ok: !!st.ok, detail: String(st.detail || '').slice(0, 120), bloque_jusqua: b && b.jusqua > Date.now() ? new Date(b.jusqua).toISOString() : null, quota: qs ? { at: qs.at, fenetres: (qs.fenetres || []).map(w => ({ nom: w.nom || w.id, pct: w.usedPct })) } : null };
   }));
   if (r.modeles.length && !r.modeles.some(x => x.ok)) r.problemes.push('aucun modèle CLI disponible');
@@ -2000,12 +2163,34 @@ const routesExplorateur = (() => {
   const nasProfil = Object.fromEntries(Object.entries(nas.racines || {}).map(([k, v]) => [k, v[0]]));
   const hote = { ...(nas.hote || {}), maison: '/volume1/@home/utilisateur' };
   return createExplorateur({ racines: RACINES, root: ROOT, traduireConf: p => contexte.traduire(p), hote, nasProfil, dossierProjet: pid => contexte.projectDir(pid), owns,
+    copieLocaleDossier: (U, dossier) => {
+      const appartient = (racine, chemin) => {
+        const r = relative(racine, chemin);
+        return !r || (!isAbsolute(r) && r !== '..' && !r.startsWith('..' + sep));
+      };
+      const cible = realpathSync(dossier);
+      let connu = false;
+      const projets = db.raw.prepare('SELECT id FROM projects WHERE owner_id = ?').all(U.id);
+      for (const { id } of projets) {
+        const pr = db.getProject(id);
+        const sources = [contexte.projectDir(id), ...contexte.dossiersProjet(id).map(f => f.reel)];
+        const prive = db.ancestors(id).some(p => p.sensible || p.archive);
+        for (const source of sources) {
+          if (!source || !existsSync(source)) continue;
+          const racine = realpathSync(source);
+          if (prive && (appartient(racine, cible) || appartient(cible, racine))) return false;
+          if (!prive && pr.parent_id && appartient(racine, cible)) connu = true;
+        }
+      }
+      return connu;
+    },
     PC, cmdPC, reception: RECEPTION_PC, cacheDir: join(RECEPTION_PC, '..', 'explorateur-cache'), apercuBureautique, pagePdf, json, readBody, db,
     audit: (req, extra) => securite.audit(req, extra) });
 })();
 // Santé profonde (01/12, E4, server/sante-profonde.mjs) : /api/sante/profonde, sans connexion comme /api/sante (contrôle de
 // l'hôte après une mise à jour) ; mini-tour d'agent réel au plus toutes les 10 min, résultat en cache ; rien de personnel.
 const santeProfonde = createSanteProfonde({
+  conversationCodexDemandee: () => getProviders().list.some(p => p.type === 'codex-cli' && p.conversationNasDemandee),
   controles: {
     base: () => db.raw.prepare('SELECT 1 AS x').get().x === 1,
     config: () => { const s = sante(); return { ok: !!s.config, detail: s.config ? 'regles.yaml et fournisseurs.yaml lus' : 'config illisible' }; },
@@ -2022,7 +2207,7 @@ const santeProfonde = createSanteProfonde({
   mcp: () => verifierMcp({ mcp: join(ROOT, 'server', 'mcp.mjs'), env: { JACQUARD_URL: `http://127.0.0.1:${PORT}`, JACQUARD_TOKEN: TOKEN, JACQUARD_PROJECT: 'jacquard', JACQUARD_THREAD: '', JACQUARD_INCOGNITO: '0', JACQUARD_ROLE: 'chat' } }),
   // Instance de test (essai de démarrage, bancs) : jamais d'appel de modèle réel, sauf JACQUARD_SANTE_TOUR=1.
   miniTour: process.env.JACQUARD_TEST_DIR && process.env.JACQUARD_SANTE_TOUR !== '1' ? async () => 'ok (instance de test : mini-tour sauté)'
-    : (() => { const m = petitModele({ db, getProviders, resolveChain: (...a) => runner.resolveChain(...a), disponible: p => runner.sante.disponible(p), modeles: () => ['claude:haiku'], delai_s: () => 60, kind: 'sante-profonde' }); return () => m({ systeme: 'Contrôle de santé de Jacquard. Réponds exactement : ok', prompt: 'Réponds seulement « ok ».' }); })(),
+    : (() => { const m = petitModele({ db, getProviders, resolveChain: (...a) => runner.resolveChain(...a), disponible: p => runner.sante.disponible(p), modeles: () => moteursDuRole('verification', [], null), delai_s: () => 60, kind: 'sante-profonde' }); return () => m({ systeme: 'Contrôle de santé de Jacquard. Réponds exactement : ok', prompt: 'Réponds seulement « ok ».' }); })(),
 });
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -2051,11 +2236,35 @@ const server = http.createServer(async (req, res) => {
     }
     if (p.startsWith('/api/login') && await securite.routes(req, res, url, readBody, json)) return;
     const U = req.user;
+    if (U) res.setHeader('X-Jacquard-Compte', encodeURIComponent(JSON.stringify([U.id, U.role, U.racine])));
     if (p.startsWith('/api/comptes') && await securite.comptes(req, res, url, readBody, json)) return;
-    if (p === '/api/version-en-service') return json(res, 200, { commit: maj.etat().en_service.commit });
+    if (p === '/api/version-en-service') return json(res, 200, { commit: maj.etat().en_service.commit, ...(bancCodeIsole ? { permis_parcours_11: true, sandbox_windows: process.env.JACQUARD_BANC_WINDOWS_SANDBOX || null } : {}) });
     if (p === '/api/moi') return json(res, 200, { id: U.id, nom: U.nom, identifiant: U.identifiant, role: U.role, personne: U.personne, racine: U.racine, appareil: req.appareil });
     // Modules réservés au compte principal (ses données personnelles) : bourse, mémoire du NAS, versions, routines, usage.
     const principal = U && U.id === 'proprio';
+    if (p === '/api/lectures-locales/etat') {
+      res.setHeader('Cache-Control', 'no-store');
+      const projets = db.raw.prepare(`SELECT id, parent_id, sensible, archive FROM projects WHERE owner_id = ? ORDER BY id`).all(U.id);
+      const fils = db.raw.prepare(`SELECT t.id, t.project_id, t.parent_thread_id, t.incognito, t.archive FROM threads t
+        JOIN projects p ON t.project_id = p.id WHERE p.owner_id = ? ORDER BY t.id`).all(U.id);
+      const revision = createHash('sha256').update(JSON.stringify([projets, fils])).digest('hex');
+      return json(res, 200, { revision });
+    }
+    if (p === '/api/profils-codex') {
+      const [code, resultat] = await reglerProfilCodex({ registre: profilsCodex, principal, methode: req.method,
+        lire: () => readBody(req), surChoix: () => {
+          runner.majQuotas(runner.quotasConnus().filter(q => q.provider !== 'codex'));
+          securite.audit(req, { action: 'profil-codex', profil: profilsCodex.actif().id });
+        }, quotas: async () => {
+          const codex = getProviders().byId.codex;
+          if (!codex || !quotaMod?.lireQuotas) return null;
+          const [q] = await quotaMod.lireQuotas({ db, fournisseurs: [codex] });
+          if (q && codex.compteCodex === profilsCodex.actif().id) runner.majQuotas([...runner.quotasConnus().filter(x => x.provider !== codex.id), q]);
+          return q;
+        } });
+      return json(res, code, resultat);
+
+    }
     if (U && !principal && /^\/api\/(bourse|base|versions|mises-a-jour|routines|usage|runs|lecons|abonnements|images|archives-conv|chien-de-garde)(\/|$)/.test(p)) return json(res, 403, { error: 'réservé au compte principal' });
     if (p.startsWith('/api/bourse/') && await bourse.handle(req, res, url)) return;
     if (p.startsWith('/api/tours/') && await tours.routes(req, res, { p, q, U, owns, json, readBody })) return;
@@ -2074,6 +2283,7 @@ const server = http.createServer(async (req, res) => {
     // tampon ne remonte plus jusque-là (autre instance = serveur redémarré). Battement « ping » toutes les 15 s : garde la
     // connexion ouverte à travers Tailscale serve et permet au client de repérer une connexion morte.
     if (p === '/api/events') {
+      securite.suivreFlux(req, res);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
       res.write(`retry: 2000\n: ok\n\n`);
       const projOf = ev => ev.project_id || ev.task?.project_id || ev.thread?.project_id || ev.project?.id || ev.to_project || (ev.thread_id && db.getThread(ev.thread_id)?.project_id) || null;
@@ -2098,6 +2308,16 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/mesure-3-axes') { const d = q('depuis'); return json(res, 200, mesure3Axes(db.raw, { depuis: d ? (/T/.test(d) ? d : `${d}T00:00:00.000Z`) : null, fil: q('fil') || null })); }
 
     // ----- Fournisseurs, rôles, règles, quotas -----
+    if (p === '/api/providers/pause' && req.method === 'PUT') {
+      if (!principal) return json(res, 403, { error: 'réservé au compte principal' });
+      const b = await readBody(req);
+      if (!Object.hasOwn(getProviders().configures, b?.id)) return json(res, 404, { error: 'fournisseur inconnu' });
+      let pause;
+      try { pause = pausesFournisseurs.regler(b.id, b); }
+      catch (e) { if (e instanceof TypeError) return json(res, 400, { error: e.message }); throw e; }
+      securite.audit(req, { action: 'pause-fournisseur', fournisseur: b.id, pause });
+      return json(res, 200, { pause });
+    }
     // Moteur principal : GET pour tout le monde (Réglages) ; POST pour l'administrateur, écrit config/local.yaml (commentaires gardés).
     if (p === '/api/moteur-principal') {
       const tous = { ...Object.fromEntries((yaml('fournisseurs.yaml').fournisseurs || []).map(f => ({ ...f, ...((LOCAL.fournisseurs || {})[f.id] || {}) })).map(f => [f.id, f])), ...getProviders().byId };
@@ -2119,18 +2339,20 @@ const server = http.createServer(async (req, res) => {
       for (const [k, x] of Object.entries((LOCAL.fournisseurs || {}))) if (tous[k]) Object.assign(tous[k], x);
       return json(res, 200, { ...etat(), installe: v === 'auto' ? true : moteurInstalle(tous[v]) });
     }
-    if (p === '/api/providers') {
+    const actualiser = p === '/api/providers/rafraichir' && req.method === 'POST';
+    if (p === '/api/providers' || actualiser) {
       // Vitesse (26/11) : l'état de chaque fournisseur est gardé en mémoire ; la réponse part tout de suite avec le dernier état
       // connu et se rafraîchit en arrière-plan (au-delà de 30 s). Un fournisseur lent (LM Studio injoignable, CLI qui tarde)
       // ne bloque plus l'ouverture des Réglages : au plus 1,5 s d'attente la toute première fois.
-      const { list, defaut } = getProviders();
-      const autostart = q('autostart') === '1';
+      const { list, defaut, pauses, configures } = getProviders();
+      const autostart = !actualiser && q('autostart') === '1';
       const out = await Promise.all(list.map(async f => {
-        const st = await etatFournisseur(f, { autostart });
+        const st = await etatFournisseur(f, { autostart, forcer: actualiser });
         // Local éteint (30/11) : « optionnel » = masqué tant qu'il ne répond pas ; « allumer » = le geste pour l'allumer.
-        return { id: f.id, nom: f.nom, type: f.type, local: !!f.local, modele_defaut: f.modele_defaut || '', ...(f.sans_outils ? { sans_outils: true } : {}), ...(f.outils_jacquard === false ? { outils_jacquard: false } : {}), ...(f.optionnel ? { optionnel: true } : {}), ...(f.allumer ? { allumer: String(f.allumer) } : {}), ...st };
+        return { id: f.id, nom: f.nom, type: f.type, local: !!f.local, modele_defaut: f.modele_defaut || '', ...(f.sans_outils ? { sans_outils: true } : {}), ...(f.outils_jacquard === false ? { outils_jacquard: false } : {}), ...(f.optionnel ? { optionnel: true } : {}), ...(f.allumer ? { allumer: String(f.allumer) } : {}), noms: f.noms, familles: f.familles, ...st };
       }));
-      return json(res, 200, { fournisseurs: out, defaut });
+      const suspendus = Object.values(configures).filter(f => pauses[f.id]).map(f => ({ ...f, pause: pauses[f.id], ok: false }));
+      return json(res, 200, { fournisseurs: [...out, ...suspendus], defaut, gerer_pauses: !!principal });
     }
     if (p === '/api/regles') {
       const r = getRegles();
@@ -2163,7 +2385,7 @@ const server = http.createServer(async (req, res) => {
       const { list } = getProviders();
       if (!quotaMod?.lireQuotas) return json(res, 200, { quotas: [], detail: 'module quota absent' });
       const quotas = await quotaMod.lireQuotas({ db, fournisseurs: list }).catch(e => [{ erreur: e.message }]);
-      runner.majQuotas(quotas.filter(x => x.provider));
+      garderQuotas(list, quotas);
       // Routeur (A11) : ce qui est évité en ce moment, et compteur local (appels et tokens enregistrés par Jacquard) par fenêtre.
       const seuil = getRegles().moteur?.quota_evite_pct ?? 90;
       const local = (prov, h) => db.raw.prepare(`SELECT COUNT(*) appels, COALESCE(SUM(COALESCE(neufs, MAX(0, COALESCE(input_tokens,0) - COALESCE(cache_tokens,0) - COALESCE(cache_ecrit,0))) + COALESCE(cache_ecrit,0) + COALESCE(output_tokens,0)),0) tokens, COALESCE(SUM(CASE WHEN neufs IS NOT NULL THEN cost_equiv_usd END),0) usd FROM runs WHERE provider = ? AND started_at >= ?`).get(prov, new Date(Date.now() - h * 3600e3).toISOString());
@@ -2270,11 +2492,17 @@ const server = http.createServer(async (req, res) => {
     // File « En attente de toi » : ouvertes d'abord (bloquantes en tête), puis l'historique récent.
     if (p === '/api/demandes' && req.method === 'GET') {
       const rang = `CASE priorite WHEN 'bloquante' THEN 0 WHEN 'haute' THEN 1 WHEN 'normale' THEN 2 ELSE 3 END`;
-      const l = db.raw.prepare(`SELECT * FROM demandes WHERE statut = 'ouverte' ORDER BY ${rang}, id DESC LIMIT 100`).all()
+      // Ouvertes : la liste principale (100 au plus) et, lus à part et sans limite, les éléments remis à plus tard (un
+      // report ne prend jamais la place d'un élément de la liste principale, et ne disparaît jamais de « À plus tard »).
+      attente.reveillerPlusTard();
+      const l = db.raw.prepare(`SELECT * FROM demandes WHERE statut = 'ouverte' AND id NOT IN (SELECT demande_id FROM attente_plus_tard) ORDER BY ${rang}, id DESC LIMIT 100`).all()
+        .concat(db.raw.prepare(`SELECT d.* FROM demandes d JOIN attente_plus_tard p ON p.demande_id = d.id WHERE d.statut = 'ouverte' ORDER BY d.id DESC`).all())
         .concat(db.raw.prepare(`SELECT * FROM demandes WHERE statut != 'ouverte' ORDER BY id DESC LIMIT 30`).all())
         .filter(x => !x.project_id || owns(U, x.project_id)).map(x => ({ ...x, detail: x.detail ? JSON.parse(x.detail) : null, options: x.options ? JSON.parse(x.options) : null }));
       // Contenu complet pour la vue « En attente de toi » (téléphone) : l'accord tel qu'il est en mémoire, le message proposé entier.
+      const plusTard = attente.plusTardOuverts();
       for (const x of l) {
+        x.plus_tard = x.statut === 'ouverte' ? (plusTard.get(x.id) || null) : null;
         if (x.type === 'envoi' && x.detail?.envoi) x.envoi = db.raw.prepare(`SELECT * FROM envois WHERE id = ?`).get(Number(x.detail.envoi)) || null;
         // Accord différé : tout est dans la demande (action figée, portée) ; l'agent ne l'attend pas.
         // Résumé vérifiable (faits tirés de l'action réelle, intention de l'agent à part) : server/resume-accord.mjs.
@@ -2335,9 +2563,30 @@ const server = http.createServer(async (req, res) => {
       if (!d || !attente.estAttente(d) || (d.project_id && !owns(U, d.project_id)) || (d.owner && d.owner !== U.id)) return json(res, 404, { error: 'élément introuvable' });
       const b = await readBody(req), ici = appareilDe(req);
       const r = b.action === 'fait' ? attente.cocher(d.id, { par: 'main', appareil: ici }) : b.action === 'plus_besoin' ? attente.ecarter(d.id, { appareil: ici })
-        : b.action === 'repondre' ? attente.repondre(d.id, b.texte, { appareil: ici }) : b.action === 'executer' ? await attente.executer(d.id, { appareil: ici })
+        : b.action === 'repondre' ? attente.repondreTexte(d.id, b.texte, { appareil: ici }) : b.action === 'executer' ? await attente.executer(d.id, { appareil: ici })
         : b.action === 'valider' || b.action === 'refuser' ? attente.trancher(d.id, b.action === 'valider', { appareil: ici }) : { code: 400, error: 'action : fait, plus_besoin, executer, repondre, valider, refuser ou phrase' };
       if (r.code === 200) securite.audit(req, { action: `attente-${b.action}`, demande: d.id, commande: b.action === 'executer' ? d.detailJ.commande : undefined, ou: d.detailJ.ou, appareil: ici });
+      const { code, ...corps } = r; return json(res, code, corps);
+    }
+    // Mêmes gestes sur une tâche bloquée de « En attente de toi » : Plus tard, Reprendre, Répondre en texte (dans son fil).
+    if ((m = p.match(/^\/api\/attente\/taches\/(\d+)\/(plus-tard|reprendre|texte)$/)) && req.method === 'POST') {
+      const t = db.raw.prepare(`SELECT id, project_id FROM tasks WHERE id = ?`).get(Number(m[1]));
+      if (!t || !owns(U, t.project_id)) return json(res, 404, { error: 'tâche introuvable' });
+      const b = await readBody(req), ici = appareilDe(req);
+      const r = m[2] === 'plus-tard' ? attente.plusTardTache(t.id, { choix: b.choix, date: b.date })
+        : m[2] === 'reprendre' ? attente.reprendreTache(t.id) : attente.repondreTache(t.id, b.texte);
+      if (r.code === 200) securite.audit(req, { action: `attente-tache-${m[2]}`, tache: t.id, appareil: ici });
+      const { code, ...corps } = r; return json(res, code, corps);
+    }
+    // Gestes communs à TOUT élément de « En attente de toi » (fiche 9db84380d7ad) : Plus tard (liste « À plus tard »), Reprendre,
+    // Répondre en texte (ferme un geste, une question ou une relecture ; seulement transmis pour un accord ou une phrase exigée).
+    if ((m = p.match(/^\/api\/demandes\/(\d+)\/(plus-tard|reprendre|texte)$/)) && req.method === 'POST') {
+      const d = db.raw.prepare(`SELECT * FROM demandes WHERE id = ?`).get(Number(m[1]));
+      if (!d || (d.project_id && !owns(U, d.project_id)) || (d.owner && d.owner !== U.id)) return json(res, 404, { error: 'demande introuvable' });
+      const b = await readBody(req), ici = appareilDe(req);
+      const r = m[2] === 'plus-tard' ? attente.plusTard(d.id, { choix: b.choix, date: b.date, appareil: ici })
+        : m[2] === 'reprendre' ? attente.reprendre(d.id) : attente.repondreTexte(d.id, b.texte, { appareil: ici });
+      if (r.code === 200) securite.audit(req, { action: `attente-${m[2]}`, demande: d.id, appareil: ici });
       const { code, ...corps } = r; return json(res, code, corps);
     }
     // Réponse à une demande par son numéro (vue « En attente », bouton « Refuser » d'une notification).
@@ -2919,6 +3168,15 @@ function typeReel(b) {
     if ((p === '/api/personnes' || p.startsWith('/api/personnes/')) && await routesPersonnes(req, res, url, U)) return;
     if ((p === '/api/objectifs' || p.startsWith('/api/objectifs/')) && await routesObjectifs(req, res, url, U)) return;
     if (p.startsWith('/api/comptes-externes') && await routesComptesExternes(req, res, url, U)) return;
+    // Bot Jacquard (13/12) : GET → le fil du bot de la personne (créé au premier appel) et ses réglages ; PATCH → réglages.
+    if (p === '/api/bot' && botJacquard) {
+      if (!U?.id) return json(res, 401, { error: 'connexion requise' });
+      try {
+        if (req.method === 'GET') { const t = botJacquard.filDe(U.id, U.racine || 'jacquard'); return json(res, 200, { thread: t, project_id: t.project_id, reglages: botJacquard.reglagesDe(U.id) }); }
+        if (req.method === 'PATCH') { const b = await readBody(req); botJacquard.filDe(U.id, U.racine || 'jacquard'); return json(res, 200, { reglages: botJacquard.regler(U.id, b?.reglages || b || {}) }); }
+      } catch (e) { return json(res, 400, { error: e.message }); }
+      return json(res, 405, { error: 'méthode non permise' });
+    }
     // Telegram (lot F) : réglages, réservés à l’utilisateur. Le jeton entre ici une fois et ne ressort jamais.
     if (p.startsWith('/api/telegram')) {
       if (U?.id !== 'proprio') return json(res, 403, { error: 'réservé à l’utilisateur' });
@@ -2958,10 +3216,10 @@ function typeReel(b) {
       return json(res, 200, rows);
     }
     if ((m = p.match(/^\/api\/envois\/(\d+)$/)) && req.method === 'POST') {
+      const b = await readBody(req);
       const e = db.raw.prepare(`SELECT * FROM envois WHERE id = ?`).get(Number(m[1]));
       if (!e || !owns(U, e.project_id)) return json(res, 404, { error: 'introuvable' });
       if (e.statut !== 'en_attente') return json(res, 409, { error: 'déjà décidé' });
-      const b = await readBody(req);
       if (b.decision === 'modifier') {
         const champs = {}; for (const k of ['destinataires', 'cc', 'objet', 'texte', 'compte']) if (typeof b[k] === 'string') champs[k] = b[k].slice(0, 20000);
         if (champs.compte && !compteExiste(champs.compte)) return json(res, 400, { error: `compte inconnu : ${champs.compte} (comptes : ${listeComptes()})` });
@@ -2976,7 +3234,7 @@ function typeReel(b) {
       let statut = 'refuse', resultat = 'décliné par l’utilisateur';
       if (b.decision === 'envoyer') {
         // Le seul chemin d'envoi réel : le clic de l’utilisateur sur la carte, qui montrait tout le message (empreinte vérifiée).
-        const r = await envoyerEnvoi(e, req, b.empreinte);
+        const r = await envoyerEnvoi(e, req, b.empreinte, b.relu === true);
         if (!r.ok) { const { code, ok, ...corps } = r; return json(res, code, corps); }
         statut = 'envoye'; resultat = r.resultat;
       } else if (b.decision === 'brouillon') {
@@ -3178,6 +3436,17 @@ function typeReel(b) {
             if (!pareil) return json(res, 403, { error: 'changer les connecteurs demande de retaper ta phrase', confiance: true });
             delete b.connecteurs;
           }
+          // Google désactivé sur ce projet (08/12) : désactiver se fait toujours ; RÉACTIVER (retirer de la liste) = un accès
+          // rendu, même phrase que les connecteurs.
+          if ('connecteurs_off' in b) {
+            const av = listeJson(pr.connecteurs_off), nv = listeJson(b.connecteurs_off);
+            if (av.some(c => !nv.includes(c))) return json(res, 403, { error: 'réactiver un connecteur demande de retaper ta phrase', confiance: true });
+          }
+        }
+        if ('connecteurs_off' in b) {
+          if (!Array.isArray(b.connecteurs_off)) return json(res, 400, { error: 'connecteurs_off : liste attendue' });
+          b.connecteurs_off = [...new Set(b.connecteurs_off.map(String).filter(estCleGoogle))];
+          securite.audit(req, { action: 'connecteurs-google-off', projet: pr.id, off: b.connecteurs_off });
         }
         if (pr.sensible && b.sensible === false && b.confirmer_non_sensible !== 'oui') return json(res, 400, { error: 'retirer « sensible » demande une confirmation' });
         delete b.confirmer_non_sensible;
@@ -3196,7 +3465,7 @@ function typeReel(b) {
         enfants: db.children(pr.id).map(x => projectSummary(x, unread, busy)),
         freres: pr.parent_id ? db.children(pr.parent_id).filter(x => x.id !== pr.id).map(x => projectSummary(x, unread, busy)) : [],
         coordinateur: db.coordinatorThread(pr.id),
-        fils: avecRoles(db.listThreads(pr.id), pr.id),
+        fils: avecRoles(db.listThreads(pr.id), pr.id).map(t => db.filDeLigneePrivee(t) ? { ...t, prive: true } : t),
         taches: db.listTasks(pr.id),
         boite: db.inbox(pr.id),
         donnees: contexte.listDonnees(pr.id),
@@ -3383,7 +3652,8 @@ function typeReel(b) {
       return json(res, 200, archivageAuto.desarchiver(t.id));
     }
     if (p === '/api/orchestration' && req.method === 'GET') {
-      const o = orchestration.instantane(pid => owns(U, pid), { heures: Math.min(Number(q('heures')) || 24, 24 * 14), parent: q('parent') || null });
+      const parent = q('parent') || null;
+      const o = orchestration.instantane(pid => owns(U, pid), { heures: Math.min(Number(q('heures')) || 24, 24 * 14), parent, arbreDelegation: !parent });
       // #96 : coût en euros (équivalent API) par agent : sa session en cours et tout son fil ; total des sessions actives.
       try {
         const cs = coutsAgents(db.raw, (o.noeuds || []).filter(n => n.kind !== 'sous-agent').map(n => n.id));
@@ -3422,7 +3692,7 @@ function typeReel(b) {
       const b = await readBody(req);
       const pid = b.project_id || U.racine;
       if (!owns(U, pid)) return json(res, 404, { error: 'projet introuvable' });
-      const t = db.createThread({ project_id: pid, niveau: b.niveau || null, incognito: !!b.incognito });
+      const t = db.createThread({ project_id: pid, niveau: b.niveau || null, incognito: !!b.incognito, hors_pilote: b.hors_pilote === true });
       runner.emit({ type: 'thread', thread: t });
       return json(res, 201, t);
     }
@@ -3444,9 +3714,10 @@ function typeReel(b) {
         if (b.permissions === 'classique') b.permissions = 'auto';
         if ('permissions' in b && !['plan', 'auto', 'demander', 'turbo'].includes(b.permissions)) return json(res, 400, { error: 'mode inconnu' });
         if ('project_id' in b && !owns(U, b.project_id)) return json(res, 403, { error: 'projet inaccessible' });
+        if ('hors_pilote' in b && typeof b.hors_pilote !== 'boolean') return json(res, 400, { error: 'hors_pilote doit être vrai ou faux' });
         if ('choix_modele' in b && b.choix_modele != null) {
           if (typeof b.choix_modele !== 'string' || !/^(auto|[\w-]+:[\w.:/-]*)$/.test(b.choix_modele)) return json(res, 400, { error: 'modèle invalide (auto ou fournisseur:modèle)' });
-          try { runner.resolveChain(b.choix_modele, { role: 'chat', project: db.getProject(t.project_id) }); } catch (e) { return json(res, 400, { error: e.message }); }
+          try { verifierChoixModele(b.choix_modele, db.getProject(t.project_id)); } catch (e) { return json(res, 400, { error: e.message || 'modèle refusé (raison inconnue)' }); }
           // #81 : modèle local réservé aux fils (jamais la conversation principale ni un Pilote).
           { const rf = refusChoixLocal({ thread: t, project: db.getProject(t.project_id), sel: b.choix_modele, byId: getProviders().byId }); if (rf) return json(res, 400, { error: rf }); }
         }
@@ -3457,14 +3728,20 @@ function typeReel(b) {
           const occupes = sousArbreFil(db, t.id).filter(id => runner.running.has(id));
           if (occupes.length) return json(res, 409, { error: `${occupes.length} fil(s) de ce sous-arbre travaille(nt) en ce moment : réessaie quand ils ont fini` });
         }
-        const up = db.updateThread(t.id, b); runner.emit({ type: 'thread', thread: up });
+        // Constance du moteur (08/12) : le moteur retenu en Auto n'est réglé que par le serveur ; un nouveau choix le remet à zéro.
+        delete b.moteur_retenu; if ('choix_modele' in b && (b.choix_modele || 'auto') !== (t.choix_modele || 'auto')) b.moteur_retenu = null;
+        delete b.titre_manuel;
+        if (typeof b.title === 'string' && b.title.trim()) b.titre_manuel = true;
+        const modifie = db.updateThread(t.id, b);
+        const up = { ...modifie, pilote_id: db.piloteDuFil(modifie), prive: db.filDeLigneePrivee(modifie) || db.ancestors(modifie.project_id).some(p => p.sensible || p.archive) };
+        runner.emit({ type: 'thread', thread: up });
         if ('project_id' in b) for (const k of deplacerSousArbre(db, t.id, b.project_id).slice(1)) runner.emit({ type: 'thread', thread: db.getThread(k) });
         return json(res, 200, up);
       }
       if (q('vu') !== '0') orchestration.marquerVu(t.id); // « à relire » → « fini » une fois ouvert par l’utilisateur
       const R = getRegles().moteur || {};
       // Messages archivés par un retour arrière : renvoyés aussi (masque = id du retour) ; l'interface les replie.
-      return json(res, 200, { thread: t, role: (() => { try { return rolesBib.roleDe(t.id); } catch { return null; } })(), messages: db.listMessages(t.id, 0, { masques: true }), occupe: runner.running.has(t.id), attente: runner.attenteDe(t.id), rendus: runner.rendusDe(t.id), live: runner.running.has(t.id) ? enCours.get(t.id) || null : null, chemin: db.ancestors(t.project_id),
+      return json(res, 200, { thread: t, copie_locale: !t.archive && !db.filDeLigneePrivee(t) && !db.ancestors(t.project_id).some(p => p.sensible || p.archive), role: (() => { try { return rolesBib.roleDe(t.id); } catch { return null; } })(), messages: db.listMessages(t.id, 0, { masques: true }), occupe: runner.running.has(t.id), attente: runner.attenteDe(t.id), rendus: runner.rendusDe(t.id), live: runner.running.has(t.id) ? enCours.get(t.id) || null : null, chemin: db.ancestors(t.project_id),
         contexte: (({ seuil, passation, fenetre }) => ({ tokens: t.contexte_tokens ?? null, seuil, passation, fenetre, en_cours: runner.filCtx.enCours.has(t.id) }))(runner.filCtx.ciblesFil(t)), budget: runner.budgets.etatFil(t.id), plan: runner.planFil.lire(t.id) });
     }
     if ((m = p.match(/^\/api\/threads\/([\w-]+)\/usage$/))) {
@@ -3485,7 +3762,13 @@ function typeReel(b) {
       if (efface) runner.emit({ type: 'thread-efface', id: m[1], project_id: t.project_id });
       return json(res, 200, { efface });
     }
-    if ((m = p.match(/^\/api\/threads\/([\w-]+)\/stop$/)) && req.method === 'POST') { runner.stop(m[1]); return json(res, 200, { ok: true }); }
+    if ((m = p.match(/^\/api\/threads\/([\w-]+)\/stop$/)) && req.method === 'POST') {
+      if (!db.getThread(m[1])) return json(res, 404, { error: 'fil introuvable' });
+      chien.noterArret([m[1]]);
+      const resultat = await runner.arreterEtVerifier(m[1]);
+      return json(res, resultat.ok ? 200 : 409, resultat);
+
+    }
     if ((m = p.match(/^\/api\/threads\/([\w-]+)\/vider-attente$/)) && req.method === 'POST') {
       const b = await readBody(req).catch(() => ({}));
       const r = runner.clearQueue(m[1], b || {}); // 409 { livre: true } : déjà lu par l'agent, trop tard pour le retirer
@@ -3495,6 +3778,11 @@ function typeReel(b) {
       const t = db.getThread(m[1]);
       if (!t) return json(res, 404, { error: 'fil introuvable' });
       const b = await readBody(req);
+      if (b?.attente_id != null) {
+        if (!Number.isSafeInteger(b.attente_id) || b.attente_id < 1) return json(res, 400, { error: 'Identifiant de message invalide' });
+        const r = runner.envoyerAttenteMaintenant(t.id, b.attente_id);
+        return json(res, r.code, r);
+      }
       if (!b.text?.trim()) return json(res, 400, { error: 'message vide' });
       // Fiche 15 : un relais, un test ou un agent déclare son origine (champ `origine`) et garde son vrai auteur ; sans origine, l'auteur est le compte de la session.
       const auteurMsg = auteurDuMessage({ user: U, corps: b, entetes: req.headers });
@@ -3551,9 +3839,18 @@ function typeReel(b) {
           }
         } catch (e) { return json(res, 400, { error: e.message }); }
       }
+      // Bot Jacquard : « fais-moi le point » → passage du veilleur à la demande, posté ici (aucun tour de modèle pour ça).
+      if (botJacquard?.estBot(t.id) && auteurMsg.parUtilisateur && botJacquard.demandeDePoint(b.text) && !runner.running.has(t.id)) {
+        const mu = db.addMessage({ thread_id: t.id, role: 'user', author: auteurMsg.author, content: b.text.trim(), meta: { point_demande: true } });
+        runner.emit({ type: 'message', thread_id: t.id, project_id: t.project_id, message: mu });
+        if (U.id !== 'proprio') { botJacquard.poster(U.id, 'Le point automatique ne couvre pour l’instant que les mails, l’agenda et les fils de l’utilisateur.'); return json(res, 200, { ok: true, commande: 'point' }); }
+        veilleur.point().then(r => { if (r?.occupe) botJacquard.poster(U.id, 'Un point est déjà en cours : il arrive dans un instant.'); else if (r?.erreur && !r.point) botJacquard.poster(U.id, `Je n'ai pas pu faire le point (${String(r.erreur).slice(0, 160)}).`); })
+          .catch(e => botJacquard.poster(U.id, `Je n'ai pas pu faire le point (${String(e.message).slice(0, 160)}).`));
+        return json(res, 200, { ok: true, commande: 'point' });
+      }
       // Le choix du sélecteur est mémorisé pour le fil (tous appareils) : il sert aussi aux tours lancés par Jacquard.
       if (typeof b.sel === 'string' && (b.sel !== (t.choix_modele || 'auto') || (b.effort || null) !== (t.choix_effort || null))) {
-        try { runner.resolveChain(b.sel, { role: 'chat', project: db.getProject(t.project_id) }); if (refusChoixLocal({ thread: t, project: db.getProject(t.project_id), sel: b.sel, byId: getProviders().byId })) throw new Error('local réservé aux fils'); runner.emit({ type: 'thread', thread: db.updateThread(t.id, { choix_modele: b.sel, choix_effort: b.effort || null }) }); } catch {}
+        try { verifierChoixModele(b.sel, db.getProject(t.project_id)); if (refusChoixLocal({ thread: t, project: db.getProject(t.project_id), sel: b.sel, byId: getProviders().byId })) throw new Error('local réservé aux fils'); runner.emit({ type: 'thread', thread: db.updateThread(t.id, { choix_modele: b.sel, choix_effort: b.effort || null }) }); } catch {}
       }
       // Preuve de saisie (point D) : ce texte a été tapé par l’utilisateur dans l'interface. Notée ICI seulement (empreinte, pas le texte).
       if (auteurMsg.parUtilisateur) { try { accordsTransmis?.noterSaisie({ thread_id: t.id, user: U.id, texte: b.text }); } catch (e) { console.error('saisie de l’utilisateur :', e.message); } }
@@ -3602,9 +3899,9 @@ function typeReel(b) {
       if (modeTour && runner.running.has(t.id)) return json(res, 409, { error: 'une réponse est en cours : attends sa fin pour poser une question ou demander un plan' });
       if (runner.running.has(t.id)) { const a = runner.mettreEnAttente(t, b.text.trim(), b.sel || 'auto', auteurMsg.author, b.envoi === 'apres' ? 'apres' : 'orienter'); return json(res, 202, { ok: true, en_attente: a.mode === 'file' ? a.position : 0, attente_id: a.id, mode: a.mode, envoi: b.envoi === 'apres' ? 'apres' : 'orienter' }); }
       // Vérifie tout de suite le choix (projet sensible, fournisseur inconnu) pour répondre une erreur claire.
-      runner.resolveChain(b.sel || 'auto', { role: 'chat', project: db.getProject(t.project_id) });
+      verifierChoixModele(b.sel || 'auto', db.getProject(t.project_id));
       // Fil relu : le choix du sélecteur vient peut-être d'être mémorisé juste au-dessus (sinon le tour partait avec l'ancien).
-      runner.runTurn({ thread: db.getThread(t.id), sel: b.sel || 'auto', author: auteurMsg.author, text: b.text.trim(), effort: b.effort || null, modeTour }).catch(e => runner.emit({ type: 'error', thread_id: t.id, error: e.message }));
+      runner.runTurn({ thread: db.getThread(t.id), sel: b.sel || 'auto', author: auteurMsg.author, text: b.text.trim(), effort: b.effort || null, modeTour, repriseManuelle: auteurMsg.parUtilisateur }).catch(e => runner.emit({ type: 'error', thread_id: t.id, error: e.message }));
       return json(res, 202, { ok: true });
     }
 
@@ -3645,7 +3942,7 @@ function typeReel(b) {
     if (p === '/api/search') {
       const s = q('q')?.trim();
       if (!s) return json(res, 200, []);
-      return json(res, 200, db.search(s.split(/\s+/).map(w => `"${w.replace(/"/g, '')}"`).join(' '), { project_id: q('project'), owner: U.id }));
+      return json(res, 200, db.searchArchive(s, { project_id: q('project'), owner: U.id }));
     }
     if (p === '/api/transcribe' && req.method === 'POST') {
       if (!transcribeMod) return json(res, 503, { error: 'transcription non installée' });
@@ -3667,7 +3964,7 @@ function typeReel(b) {
     }
 
     // ----- API des agents (serveur MCP), protégée par jeton -----
-    if (p.startsWith('/api/agent/')) return await routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES_TOUR, LOCAL, PC, RETOUR_MAX_TOKENS, ROOT, ROUTINES_SUIVI, RefusHarnais, TOKEN, abs, absence, accords, accordsDeploiement, adressesProches, agentQuota, allocationDemandee, allocationEffort, appendFileSync, archive, arrondiPct, attente, autoAm, briefManquant, carte, catalogue, choisirModele, choixModeles, classerDifficulte, cloud, cloudPret, cmdPC, competences, vivants, composerConsigne, compteExiste, compteParDefaut, conf, confPrive, consigneAvecRole, contexte, corbeille, createHarnais, createProjectFlow, creerSousHarnais, db, deciderLieu, decisionDe, decrire, decrireAllocation, deliverMail, demande, demanderAccord, droitsParent, ecrireClassement, enrichirChantiers, erreurBrief, estExterieur, estimerPortee, environnements, controle, etatAcces, eurTexte, executerBac, executeurs, existsSync, gardeBac, getProviders, getRegles, gmail, images, importerConversations, isAbsolute, join, journalGarde, json, lireConfCloud, lireDemandeGarde, lireEnvironnement, lireInstructions, lirePlafond, listeComptes, maj, mkdirSync, modeleParType, normaliserDossiers, noterEmpreinteEnvoi, notifierDemande, orchestration, ownerOf, permissions, piecesEnvoi, prefixeExterieur, promo, quotaSemaineClaude, randomBytes, readBody, readFileSync, readdirSync, realpathSync, referencesImages, refusOccupee, regleDe, relative, remontees, renameSync, renforcer, reponseGoogle, reponsePourAgent, resolve, resoudreFil, reveiller, rmSync, rolesBib, rolesPermanents, routeGoogleApis, routines, runner, selDe, server, spawn, statSync, suiteParDefaut, titresProches, tours, trouverInstructions, verifierDestinataires, verifierDossier, versions, workflows, writeFileSync, yaml, retours, pilote, brouillon, deuxiemeAvis, objectifs, skillsModule }, req, res, { m, p, principal, q, controle , navigateurPC}); // outils des agents (jeton) : server/routes-agents.mjs
+    if (p.startsWith('/api/agent/')) return await routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES_TOUR, LOCAL, PC, RETOUR_MAX_TOKENS, ROOT, ROUTINES_SUIVI, RefusHarnais, TOKEN, abs, absence, accords, accordsDeploiement, adressesProches, agentQuota, allocationDemandee, allocationEffort, appendFileSync, archive, arrondiPct, attente, autoAm, briefManquant, carte, catalogue, choisirModele, choixModeles, classerDifficulte, cloud, cloudPret, cmdPC, competences, vivants, composerConsigne, compteExiste, compteParDefaut, conf, confPrive, consigneAvecRole, contexte, corbeille, createHarnais, createProjectFlow, creerSousHarnais, db, deciderLieu, decisionDe, decrire, decrireAllocation, deliverMail, demande, demanderAccord, droitsParent, ecrireClassement, enrichirChantiers, erreurBrief, estExterieur, estimerPortee, environnements, controle, etatAcces, eurTexte, executerBac, executeurs, existsSync, gardeBac, getProviders, getRegles, gmail: gmailAgent, pourAgent: routesBoite.pourAgent, images, importerConversations, isAbsolute, join, journalGarde, json, lireConfCloud, lireDemandeGarde, lireEnvironnement, lireInstructions, lirePlafond, listeComptes, maj, mkdirSync, modeleParType, normaliserDossiers, noterEmpreinteEnvoi, notifierDemande, orchestration, ownerOf, permissions, piecesEnvoi, prefixeExterieur, promo, quotaSemaineClaude, randomBytes, readBody, readFileSync, readdirSync, realpathSync, referencesImages, refusOccupee, regleDe, relative, remontees, renameSync, renforcer, reponseGoogle, reponsePourAgent, resolve, resoudreFil, reveiller, rmSync, rolesBib, rolesPermanents, routeGoogleApis, routines, runner, selDe, server, spawn, statSync, suiteParDefaut, titresProches, tours, trouverInstructions, verifierDestinataires, verifierDossier, versions, workflows, writeFileSync, yaml, retours, pilote, brouillon, deuxiemeAvis, objectifs, skillsModule }, req, res, { m, p, principal, q, controle , navigateurPC}); // outils des agents (jeton) : server/routes-agents.mjs
 
     // Excalidraw, React, React DOM (panneau Brouillon › Dessin) servis depuis node_modules : aucun CDN (server/brouillon.mjs).
     if (req.method === 'GET' && /^\/vendor\/(excalidraw|react|react-dom)\//.test(p) && await brouillon.routes(req, res, { p, U, owns, json, readBody })) return;
@@ -3723,6 +4020,7 @@ const reprisesRedemarrage = createReprisesRedemarrage({ dir: process.env.JACQUAR
 // 3) ceux qui tournent encore restent « en cours » dans le journal des tours : recupererTours les reprend au démarrage
 //    (même session Claude) ; 4) relais en attente et santé sont déjà sur disque ; archive vidée, base fermée proprement.
 instance.surArret(async ({ signal, delaiMs }) => {
+  ordonnanceur.arreter();
   const t0 = Date.now();
   runner.arretEnCours = true;
   const avant = [...runner.running.keys()];
@@ -3736,6 +4034,8 @@ instance.surArret(async ({ signal, delaiMs }) => {
   for (const id of restants) {
     try { const t = db.getThread(id); runner.logActivity({ project_id: t?.project_id, thread_id: id, agent: 'jacquard', niveau: 'alerte', texte: `Arrêt de Jacquard (${signal}) pendant ce tour : il sera repris au redémarrage` }); } catch {}
   }
+  // Le journal conserve la cause contrôlée ; notifier aussi les CLI détachées avant la sortie du serveur.
+  for (const id of restants) runner.running.get(id)?.abort('redemarrage');
   try { archive.flushPending(); } catch (e) { console.error("archive à l'arrêt", e.message); }
   try { db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)'); db.raw.close(); } catch (e) { console.error('fermeture de la base', e.message); }
   console.log(`Arrêt propre en ${Date.now() - t0} ms : ${avant.length - restants.length} tour(s) terminé(s), ${restants.length} à reprendre au démarrage`);
@@ -3753,21 +4053,21 @@ server.listen(PORT, conf.hote || '127.0.0.1', () => {
   const n = instance.actif('routines') ? runner.reprendre() : 0;
   console.log(`Reprise après redémarrage : ${n} tâche(s)`);
   // Tours interrompus (journal des tours) : au démarrage, puis chaque minute (processus perdu sans redémarrage).
-  const recup = () => { try { const b = runner.recupererTours(); if (b.orphelins) console.log(`Tours interrompus : ${b.orphelins} (repris ${b.repris}, signalés ${b.signales})`); } catch (e) { console.error('reprise des tours', e.message); } try { surveillanceMuet.verifier(); } catch (e) { console.error('fil muet', e.message); } };
+  const recup = () => { if (runner.arretEnCours || !instance.actif('routines')) return; try { const b = runner.recupererTours(); if (b.orphelins) console.log(`Tours interrompus : ${b.orphelins} (repris ${b.repris}, signalés ${b.signales})`); } catch (e) { console.error('reprise des tours', e.message); } try { surveillanceMuet.verifier(); } catch (e) { console.error('fil muet', e.message); } };
   setTimeout(recup, 2500);
   // Comptes rendus de fils restés en attente de regroupement au moment du redémarrage (data/relais-en-attente.json).
   if (instance.actif('routines')) setTimeout(() => { try { const r = orchestration.reprendreRelais(); if (r) console.log(`Relais repris après redémarrage : ${r} compte(s) rendu(s)`); } catch (e) { console.error('relais repris', e.message); } }, 3000).unref?.();
   setInterval(recup, 60e3).unref();
   archive.flushPending();
+  if (instance.actif('routines')) ordonnanceur.demarrer();
   // Conversations coupées par un redémarrage (dernier message = une demande, sans réponse, depuis moins de 2 h) : on reprend.
   if (!process.env.JACQUARD_TEST_DIR && instance.actif('routines')) setTimeout(() => {
     try {
       const depuis = new Date(Date.now() - 2 * 3600e3).toISOString();
-      const coupes = db.raw.prepare(`SELECT t.id FROM threads t JOIN messages m ON m.id = (SELECT MAX(id) FROM messages WHERE thread_id = t.id)
-        WHERE m.role = 'user' AND m.created_at >= ? AND t.kind != 'tache' AND t.archive = 0 ORDER BY m.id DESC LIMIT 5`).all(depuis);
-      for (const { id } of coupes) {
+      const coupes = demandesSansTour(db.raw, depuis);
+      for (const { id, meta } of coupes) {
         const t = db.getThread(id);
-        if (!t || runner.running.has(t.id)) continue;
+        if (!t || runner.running.has(t.id) || evolutionEnPause({ thread: t })) continue;
         const dernier = db.raw.prepare(`SELECT author FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1`).get(t.id);
         if (t.kind === 'coordinateur' && dernier?.author !== 'proprio') continue;
         // Compteur durable (server/reprise-redemarrage.mjs) : 2 reprises au plus pour une même demande, puis on le dit.
@@ -3777,13 +4077,18 @@ server.listen(PORT, conf.hote || '127.0.0.1', () => {
         const controle = dernierTour?.cause === 'arret_controle' && runner.fia.tours.gratuitesChaine(dernierTour.id) <= MAX_REPRISES_GRATUITES;
         const ok = controle ? { ok: true, n: 0 } : reprisesRedemarrage.autoriser(t.id, ancre);
         if (!ok.ok) {
-          if (ok.premierRefus) { runner.logActivity({ project_id: t.project_id, thread_id: t.id, agent: 'jacquard', niveau: 'alerte', texte: `Pas de nouvelle reprise après redémarrage : déjà ${ok.n} tentatives pour cette demande (relance-la toi-même si besoin)` }); }
+          if (ok.premierRefus) { runner.logActivity({ project_id: t.project_id, thread_id: t.id, agent: 'jacquard', niveau: 'alerte', texte: ok.erreur || `Pas de nouvelle reprise après redémarrage : déjà ${ok.n} tentatives pour cette demande (relance-la toi-même si besoin)` }); }
           continue;
         }
         runner.logActivity({ project_id: t.project_id, thread_id: t.id, agent: 'jacquard', texte: 'Reprise après un redémarrage de Jacquard' });
-        // Reprise exacte (lot G) : si le tour coupé de cette demande est connu, son journal d'étapes suit la consigne.
-        const coupe = db.raw.prepare(`SELECT id FROM tours WHERE thread_id = ? AND etat IN ('interrompu', 'repris') AND COALESCE(message_id, 0) >= ? ORDER BY id DESC LIMIT 1`).get(t.id, ancre);
-        runner.runTurn({ thread: t, sel: 'auto', author: 'jacquard', ...(coupe ? { reprise_de: coupe.id } : {}), text: TEXTE_REPRISE + (coupe ? `\n${runner.texteRepriseTour(coupe.id)}` : '') }).catch(e => runner.emit({ type: 'error', thread_id: t.id, error: e.message }));
+        // Une demande sans journal conserve le mode de lecture et le canal où elle est née.
+        let options = {};
+        try { options = JSON.parse(meta || '{}') || {}; }
+        catch (e) { console.error('Métadonnées de reprise illisibles', id, e.message); continue; }
+        runner.runTurn({ thread: t, sel: options.tour_sel, author: 'jacquard', text: TEXTE_REPRISE,
+          modeTour: options.mode_tour, canal: options.canal, sansOutils: options.sans_outils,
+          bilan: options.tour_bilan, effort: options.tour_effort, role: options.tour_role })
+          .catch(e => runner.emit({ type: 'error', thread_id: t.id, error: e.message }));
       }
       if (coupes.length) console.log(`${coupes.length} conversation(s) reprise(s) après redémarrage`);
     } catch (e) { console.error('reprise des conversations', e.message); }

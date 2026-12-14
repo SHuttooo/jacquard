@@ -10,8 +10,13 @@
 // CLASSES (table CLASSES ci-dessous, par motif de nom, la première qui correspond gagne) :
 //   interdit  : jamais touché, même avec accord (lecture seule : lister, inspecter, journaux, stats).
 //   labo      : conteneurs de Jacquard (jacquard-lab-*, étiquette jacquard.managed=true) : tout libre (lancer, supprimer…).
-//   infra     : lecture libre ; démarrer / arrêter / redémarrer / supprimer / compose / mise à jour = carte (accord).
-//   ordinaire : tout le reste : démarrer / arrêter / redémarrer LIBRES ; supprimer / compose / mise à jour = carte.
+//   infra     : lecture libre ; démarrer / arrêter / redémarrer / compose validé et mise à jour versionnée libres, suppression sur carte (accord).
+//   donnees   : services qui gardent les données de l’utilisateur (Immich, Paperless, Ghostfolio, Wealthfolio, Audiobookshelf,
+//               Jellyfin, GameVault, n8n, et tout conteneur qui monte /volume1/data ou /volume1/@home) : démarrer / arrêter /
+//               redémarrer LIBRES ; compose, mise à jour, suppression = carte ; command, entrypoint, user et dépôt d'image
+//               JAMAIS changés par Jacquard, même sur carte (composeur).
+//   ordinaire : tout le reste : démarrer / arrêter / redémarrer LIBRES ; compose validé et mise à jour versionnée libres, sauf
+//               command, entrypoint et dépôt d'image (carte) ; supprimer = carte.
 // Toujours refusés, quelle que soit la classe : supprimer un volume, exec, build, prune, conteneur privilégié, réseau de
 // l'hôte, montage du socket Docker (lancer), suppression d'une image encore utilisée.
 // Nouveau service (07/12, creer_service) : TOUJOURS sur carte, nom de classe ordinaire seulement ; le composeur écrit
@@ -28,21 +33,28 @@ export const CLASSES = [
   { classe: 'interdit', libelle: 'interdit (jamais touché, même avec accord)',
     motifs: [/^vaultwarden/, /^backup/, /^docker-proxy-backup$/, /^forgejo/, /^tailscale/, /^jacquard-docker-/, /^jacquard-composeur/, /^jacquard-journal/,
       // filet : ces mots où qu'ils soient dans le nom (ex. « mon-vaultwarden-db »)
-      /vaultwarden|forgejo|backup|socket-proxy|tailscale/],
+      /vaultwarden|forgejo|backup|socket-proxy|docker-proxy|tailscale|restic|instantane|root-scripts|gardien|composeur|jacquard-journal/],
     exemples: 'vaultwarden, forgejo, backup-scheduler, docker-proxy-backup, tailscale, jacquard-docker-proxy, jacquard-docker-gardien, jacquard-composeur, jacquard-journal' },
   { classe: 'labo', libelle: 'labo (conteneurs de Jacquard : tout libre)', motifs: [/^jacquard-lab-/], exemples: 'jacquard-lab-<nom>' },
   { classe: 'infra', libelle: 'infrastructure (lecture libre ; tout le reste sur carte)',
     motifs: [/^caddy$/, /^crowdsec$/, /^duckdns$/, /^netguard$/, /^port-sync$/, /^gluetun$/, /^jacquard$/, /^jacquard-/, /^relais/, /^status-web$/, /^secdash$/],
     exemples: 'caddy, crowdsec, duckdns, netguard, port-sync, gluetun, jacquard, jacquard-bac-a-sable, relais*, status-web, secdash' },
-  { classe: 'ordinaire', libelle: 'ordinaire (démarrer / arrêter / redémarrer libres ; supprimer, compose, mise à jour sur carte)', motifs: [/./],
-    exemples: 'jellyfin, jellyseerr, radarr, sonarr, prowlarr, bazarr, qbittorrent, immich*, paperless*, n8n, homepage, atelier-*…' },
+  // Services qui gardent les données de l’utilisateur (13/12, faille trouvée par le fil NAS : une nouvelle « command » sur
+  // paperless/webserver passait sans carte et pouvait effacer ./media ou ./pgdata). Aussi tout conteneur dont un montage
+  // tombe sous /volume1/data/ ou /volume1/@home/ (classeConteneur, par les montages réels).
+  { classe: 'donnees', libelle: 'données (démarrer / arrêter / redémarrer libres ; compose, mise à jour et suppression sur carte ; jamais command, entrypoint, user ni autre dépôt d’image)',
+    motifs: [/^immich/, /^paperless/, /^ghostfolio/, /^wealthfolio/, /^audiobookshelf/, /^jellyfin$/, /^gamevault/, /^n8n/],
+    exemples: 'immich* (redis compris), paperless*, ghostfolio*, wealthfolio*, audiobookshelf, jellyfin, gamevault*, n8n' },
+  { classe: 'ordinaire', libelle: 'ordinaire (démarrer / arrêter / redémarrer libres ; compose validé et mise à jour versionnée libres, sauf command, entrypoint, user et dépôt d’image sur carte ; suppression sur carte)', motifs: [/./],
+    exemples: 'jellyseerr, radarr, sonarr, prowlarr, bazarr, qbittorrent, homepage, atelier-*…' },
 ];
 // Ce que chaque classe permet : 'libre', 'carte' (accord de l’utilisateur), ou absent = refusé.
 export const DROITS = {
   interdit: {},
   labo: { demarrer: 'libre', arreter: 'libre', redemarrer: 'libre', supprimer: 'libre' },
   infra: { demarrer: 'carte', arreter: 'carte', redemarrer: 'carte', supprimer: 'carte', mettre_a_jour: 'carte', modifier_compose: 'carte', lire_compose: 'libre' },
-  ordinaire: { demarrer: 'libre', arreter: 'libre', redemarrer: 'libre', supprimer: 'carte', mettre_a_jour: 'carte', modifier_compose: 'carte', lire_compose: 'libre' },
+  donnees: { demarrer: 'libre', arreter: 'libre', redemarrer: 'libre', supprimer: 'carte', mettre_a_jour: 'carte', modifier_compose: 'carte', lire_compose: 'libre' },
+  ordinaire: { demarrer: 'libre', arreter: 'libre', redemarrer: 'libre', supprimer: 'carte', mettre_a_jour: 'libre', modifier_compose: 'libre', lire_compose: 'libre' },
 };
 /** Classe d'un nom de conteneur. Pur. */
 export function classer(nom) {
@@ -50,10 +62,16 @@ export function classer(nom) {
   for (const c of CLASSES) if (c.motifs.some(m => m.test(n))) return c.classe;
   return 'ordinaire';
 }
-/** Classe d'un conteneur trouvé (un « jacquard-lab-* » sans l'étiquette de Jacquard compte comme infrastructure). Pur. */
+/** Un montage du conteneur (inspect Docker : Mounts) tombe-t-il sous les données de l’utilisateur ? Pur. */
+export const MONTAGES_DONNEES = /^\/volume1\/(data|@home)(\/|$)/;
+export const monteDesDonnees = inspect => (inspect?.Mounts || []).some(m => MONTAGES_DONNEES.test(String(m?.Source || '')));
+/** Classe d'un conteneur trouvé (un « jacquard-lab-* » sans l'étiquette de Jacquard compte comme infrastructure ; un ordinaire
+ *  qui monte des données de l’utilisateur compte comme « donnees »). c.brut = inspect Docker si connu. Pur. */
 export function classeConteneur(c) {
   const k = classer(c?.nom);
-  return k === 'labo' && !estGere(c) ? 'infra' : k;
+  if (k === 'labo' && !estGere(c)) return 'infra';
+  if (k === 'ordinaire' && monteDesDonnees(c?.brut)) return 'donnees';
+  return k;
 }
 /** 'libre' | 'carte' | null (refusé) pour une action sur une classe. Pur. */
 export const droit = (classe, action) => DROITS[classe]?.[action] || null;
@@ -248,14 +266,13 @@ export function createGardien({ docker, labo, ipPorts, composeur = null }) {
     },
     async modifier_compose({ nom, remplacements, texte, accord = false }) {
       const c = await trouver(nom);
-      // Sans accord : le composeur vérifie déjà la modification (refus immédiat si elle est invalide), puis carte.
-      if (!accord) {
+      if (!accord && droit(c.classe, 'modifier_compose') === 'carte') {
         autoriser(c, 'modifier_compose', true);
-        const v = await viaComposeur('verifier_compose', { nom: c.nom, remplacements, texte });
+        const v = await viaComposeur('verifier_compose', { nom: c.nom, remplacements, texte, accord: true });
         throw refus(`modifier le compose de « ${c.nom} » (classe ${c.classe}) demande l'accord de l’utilisateur (carte)`, 403, { carte: true, classe: c.classe, resume: v.resume });
       }
-      autoriser(c, 'modifier_compose', true);
-      return { ...(await viaComposeur('modifier_compose', { nom: c.nom, remplacements, texte })), classe: c.classe };
+      autoriser(c, 'modifier_compose', accord);
+      return { ...(await viaComposeur('modifier_compose', { nom: c.nom, remplacements, texte, accord: !!accord })), classe: c.classe };
     },
   };
   return actions;
@@ -281,7 +298,7 @@ export function clientComposeur(base, jeton, fetchImpl = globalThis.fetch) {
     try { r = await fetchImpl(`${base}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jeton': jeton }, body: JSON.stringify(corps), signal: AbortSignal.timeout(20 * 60e3) }); }
     catch (e) { throw Object.assign(new Error(`composeur injoignable (${e.message})`), { code: 503 }); }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(j.error || `composeur : HTTP ${r.status}`), { code: r.status, ...(j.rapport ? { rapport: j.rapport } : {}) });
+    if (!r.ok) throw Object.assign(new Error(j.error || `composeur : HTTP ${r.status}`), { code: r.status, ...(j.rapport ? { rapport: j.rapport } : {}), ...(j.carte ? { carte: true } : {}) });
     return j;
   };
 }

@@ -1,5 +1,6 @@
 // Jacquard (ex-Jacquard) — application de bureau (coquille Electron autour du serveur local)
-const { app, BrowserWindow, Tray, Menu, globalShortcut, session, shell, nativeImage, ipcMain, dialog, Notification, clipboard } = require('electron');
+const journalFlux = require('./journal-flux.cjs').installerJournalFlux();
+const { app, BrowserWindow, WebContentsView, Tray, Menu, globalShortcut, session, shell, nativeImage, ipcMain, dialog, Notification, clipboard } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -45,6 +46,9 @@ const DISTANT = distante();
 const DEMANDER_ADRESSE = app.isPackaged && ADRESSE.fautDemander({ url: DISTANT, root: ROOT });
 const ORIGIN = DISTANT ? new URL(DISTANT).origin : 'http://127.0.0.1:7777';
 const ALLOWED_ORIGINS = new Set([ORIGIN, 'http://localhost:7777']);
+const terminauxLocaux = require('./terminal-embedding.cjs').installerTerminalLocal({
+  ipcMain, WebContentsView, origine: ORIGIN, dossierTravail: app.getPath('home'),
+});
 
 let win = null;
 let tray = null;
@@ -96,8 +100,8 @@ async function ensureServer() {
   serverProc = spawn(lance.cmd, ['--disable-warning=ExperimentalWarning', 'server/index.mjs'], {
     cwd: ROOT, env: lance.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  serverProc.stdout.on('data', d => process.stdout.write(`[serveur] ${d}`));
-  serverProc.stderr.on('data', d => process.stderr.write(`[serveur] ${d}`));
+  serverProc.stdout.on('data', d => journalFlux.ecrire('stdout', `[serveur] ${d}`));
+  serverProc.stderr.on('data', d => journalFlux.ecrire('stderr', `[serveur] ${d}`));
   serverProc.on('error', e => { console.error('[jacquard] impossible de lancer node :', e.message); serverProc = null; });
   serverProc.on('exit', code => {
     console.log('[jacquard] serveur arrêté, code', code); serverProc = null;
@@ -143,6 +147,7 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
+  terminauxLocaux.attacher(win);
   if (st.maximized) win.maximize();
   win.on('resize', saveState);
   win.on('move', saveState);
@@ -195,6 +200,7 @@ async function quit() {
   if (quitting) return; // double « Quitter » : une seule fermeture (et un seul installeur)
   quitting = true;
   // Serveurs et exécuteurs arrêtés AVANT de lancer l'installeur (il attend en plus la fin de ce processus, par son PID).
+  await terminauxLocaux.fermerTous();
   arreterExecuteur();
   stopServer();
   arreterWhisper();
@@ -242,33 +248,59 @@ function tailscaleIp() {
   const exe = [path.join(process.env.ProgramFiles || 'C:/Program Files', 'Tailscale', 'tailscale.exe'), 'tailscale'].find(p => p === 'tailscale' || fs.existsSync(p));
   try { return require('node:child_process').execFileSync(exe, ['ip', '-4'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim().split(/\s+/)[0] || null; } catch { return null; }
 }
+// Dictée locale indisponible : la raison est gardée et renvoyée tout de suite à la fenêtre, qui l'affiche (14/12 : un
+// node_modules vidé rendait les réglages illisibles, whisper ne démarrait jamais et tout partait en silence vers le
+// secours lent du NAS → « transcription… » sans fin).
+let whisperRaison = null, whisperRelance = 0;
 async function demarrerWhisper() {
   let d;
-  try { d = await dictee(); } catch (e) { console.warn('[jacquard] réglages de dictée illisibles :', e.message); return; }
+  try { d = await dictee(); } catch (e) {
+    let mm = null; try { mm = require(path.join(ROOT, 'server', 'modules-manquants.cjs')).messageModulesManquants(e, ROOT); } catch {}
+    whisperRaison = `réglages de la dictée illisibles (${mm || e.message})`; whisperHote = null;
+    console.warn('[jacquard]', whisperRaison); return;
+  }
   const bin = d.binaireWhisper(), model = d.modeleWhisper();
-  if (!bin || !model) { console.warn('[jacquard] whisper absent, dictée indisponible'); return; }
+  if (!bin || !model) { whisperRaison = 'whisper absent de ce PC (tools/whisper-vulkan ou tools/whisper)'; whisperHote = null; console.warn('[jacquard] whisper absent, dictée indisponible'); return; }
   const conf = d.dicteeConfig();
   try { require('node:child_process').spawnSync('taskkill', ['/IM', 'whisper-server.exe', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
-  whisperHote = tailscaleIp() || '127.0.0.1';
+  whisperHote = tailscaleIp() || '127.0.0.1'; // recalculée à chaque démarrage (l'adresse Tailscale peut changer)
   whisperPort = Number(conf.serveur.port) || 8178;
+  whisperRaison = null;
   const gpu = /whisper-vulkan/.test(bin);
   const threads = gpu ? Number(conf.serveur.threads) || 4 : Math.max(4, Math.min(8, Math.round((require('node:os').cpus()?.length || 16) / 2)));
   const args = ['-m', model, '--host', whisperHote, '--port', String(whisperPort), '-t', String(threads), '-l', 'fr', '--prompt', d.promptDictee()];
   if (conf.serveur.flash_attn !== false) args.push('-fa');
-  whisperProc = spawn(bin, args, { windowsHide: true, stdio: 'ignore' });
-  whisperProc.on('exit', () => { whisperProc = null; if (!quitting) setTimeout(demarrerWhisper, 5000); });
+  const proc = whisperProc = spawn(bin, args, { windowsHide: true, stdio: 'ignore' });
+  proc.on('error', e => { whisperRaison = `whisper-server ne démarre pas (${e.message})`; });
+  proc.on('exit', () => { if (whisperProc === proc) { whisperProc = null; if (!quitting) setTimeout(demarrerWhisper, 5000); } });
   d.chaufferWhisper(`http://${whisperHote}:${whisperPort}`).catch(() => {});
   console.log('[jacquard] dictée locale sur', `${whisperHote}:${whisperPort}`, gpu ? '(carte graphique)' : '(processeur)');
 }
-function arreterWhisper() { try { whisperProc?.kill(); } catch {} whisperProc = null; }
+function arreterWhisper() { const p = whisperProc; whisperProc = null; try { p?.kill(); } catch {} }
+// whisper injoignable (processus mort, adresse Tailscale changée) : relancé, au plus une fois par 20 s.
+function relancerWhisper() {
+  if (quitting || Date.now() - whisperRelance < 20000) return false;
+  whisperRelance = Date.now();
+  arreterWhisper(); dicteeMod = null; // réglages relus (un node_modules réparé entre-temps est pris en compte)
+  demarrerWhisper().catch(() => {});
+  return true;
+}
+ipcMain.handle('jacquard:dictee-etat', () => ({ ok: !!whisperHote && !whisperRaison, raison: whisperRaison, adresse: whisperHote ? `${whisperHote}:${whisperPort}` : null }));
 ipcMain.handle('jacquard:transcrire', async (_e, wav, contexte = '', partiel = false) => {
-  if (!whisperHote) throw new Error('dictée locale indisponible');
+  if (!whisperHote) { relancerWhisper(); throw new Error(`dictée locale indisponible : ${whisperRaison || 'whisper pas encore démarré'}`); }
   const d = await dictee();
   const fd = new FormData();
   fd.append('file', new Blob([Buffer.from(wav)], { type: 'audio/wav' }), 'audio.wav');
   // Vocabulaire + début de la dictée comme contexte du morceau suivant (phrases et noms cohérents).
   for (const [k, v] of Object.entries(d.champsInference('fr', contexte))) fd.append(k, v);
-  const r = await fetch(`http://${whisperHote}:${whisperPort}/inference`, { method: 'POST', body: fd, signal: AbortSignal.timeout(partiel ? 8000 : 120000) });
+  let r;
+  // 20 s au plus par morceau (8 s pour un partiel) : la fenêtre ne reste jamais suspendue à un whisper muet.
+  try { r = await fetch(`http://${whisperHote}:${whisperPort}/inference`, { method: 'POST', body: fd, signal: AbortSignal.timeout(partiel ? 8000 : 20000) }); }
+  catch (e) {
+    const muet = /timeout|aborted/i.test(String(e?.name) + String(e?.message));
+    if (!partiel && relancerWhisper()) console.warn('[jacquard] whisper injoignable, relancé :', e.message);
+    throw new Error(muet ? 'le service de transcription du PC ne répond pas (relancé)' : `whisper injoignable (${e.cause?.code || e.message}), relancé`);
+  }
   if (!r.ok) throw new Error(`whisper HTTP ${r.status}`);
   return d.corrigerDictee((await r.json()).text);
 });
@@ -450,6 +482,25 @@ ipcMain.handle('jacquard:fichier-copier', async (e, pid, rel) => {
   return glisseurMod.copierFichier(fichier, path.join(app.getPath('temp'), 'jacquard-fichiers'), { lancer, secours: f => clipboard.writeBuffer('FileNameW', glisseurMod.bufferFileNameW(f)) });
 });
 
+// « Ouvrir dans Chrome » (aperçu PDF) : même fichier temporaire que le glisser, puis Chrome (sinon l'appli par défaut).
+let ouvrirChromeMod = null;
+function ouvrirChrome() {
+  if (ouvrirChromeMod) return ouvrirChromeMod;
+  for (const f of [path.join(__dirname, 'ouvrir-chrome.cjs'), path.join(ROOT, 'electron', 'ouvrir-chrome.cjs')]) {
+    try { if (fs.existsSync(f)) { ouvrirChromeMod = require(f); break; } } catch (e) { console.error('[jacquard] ouvrir-chrome illisible :', f, e.message); }
+  }
+  return ouvrirChromeMod;
+}
+ipcMain.handle('jacquard:fichier-ouvrir-chrome', async (e, pid, rel) => {
+  const g = fichiersGlisser(), o = ouvrirChrome(); if (!g || !o || !depuisJacquard(e)) throw new Error('indisponible');
+  const fichier = await g.preparer(pid, rel);
+  const lancer = (exe, args) => new Promise(ok => {
+    let p; try { p = spawn(exe, args, { detached: true, stdio: 'ignore', shell: false }); } catch { return ok(false); }
+    p.once('spawn', () => { p.unref(); ok(true); }); p.once('error', () => ok(false));
+  });
+  return o.ouvrirDansChrome(fichier, { dossier: path.join(app.getPath('temp'), 'jacquard-fichiers'), existe: fs.existsSync, lancer, ouvrirParDefaut: f => shell.openPath(f) });
+});
+
 ipcMain.handle('jacquard:coller', e => {
   if (!depuisJacquard(e)) throw new Error('indisponible');
   e.sender.paste(); return true;
@@ -572,6 +623,6 @@ async function main() {
 }
 
 app.on('before-quit', () => { quitting = true; });
-app.on('will-quit', () => { try { glisseur?.purger(); } catch {} globalShortcut.unregisterAll(); arreterExecuteur(); stopServer(); arreterWhisper(); });
+app.on('will-quit', () => { void terminauxLocaux.fermerTous(); try { glisseur?.purger(); } catch {} globalShortcut.unregisterAll(); arreterExecuteur(); stopServer(); arreterWhisper(); });
 // Reste actif dans la zone de notification quand toutes les fenêtres sont fermées
 app.on('window-all-closed', () => {});

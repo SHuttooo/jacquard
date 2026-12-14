@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { openDb } from '../server/db.mjs';
 import { createOrchestration } from '../server/orchestration.mjs';
 import { createReveilsDifferes, heureSuivante, TEXTE_REVEIL_DIFFERE } from '../server/reveil-differe.mjs';
+import { createOrdonnanceur } from '../server/ordonnanceur.mjs';
 
 let ok = 0, ko = 0;
 const vrai = (v, nom, detail = '') => { if (v) { ok++; console.log(`  ok   ${nom}`); } else { ko++; console.log(`  ÉCHEC ${nom}${detail ? ' — ' + String(detail).slice(0, 400) : ''}`); } };
@@ -21,21 +22,33 @@ const src = p => readFileSync(new URL(p, import.meta.url), 'utf8');
 try {
   console.log('1. Réveil différé (limite de réveils atteinte)');
   {
+    // Lot 3 (09/12) : le réveil est une échéance en base (server/ordonnanceur.mjs), plus un minuteur en mémoire.
     const S = { t: Date.parse('2026-12-07T21:30:40Z'), minuteurs: [], relances: [] };
-    const D = createReveilsDifferes({ maintenant: () => S.t, planifier: (f, ms) => S.minuteurs.push({ f, ms }), relancer: (id, o) => S.relances.push([id, o]) });
+    const base1 = openDb(join(dir, 'reveils.db'));
+    const mkOrdo = () => createOrdonnanceur({ raw: base1.raw, maintenant: () => S.t, planifier: (f, ms) => { const h = { f, ms }; S.minuteurs.push(h); return h; }, annuler: () => {} });
+    const O = mkOrdo();
+    const D = createReveilsDifferes({ ordonnanceur: O, maintenant: () => S.t, relancer: (id, o) => S.relances.push([id, o]) });
     const a = D.differer('pilote', { action: false });
-    vrai(a.nouveau && a.a === '2026-12-07T22:00:05.000Z' && S.minuteurs.length === 1 && S.minuteurs[0].ms === heureSuivante(S.t) - S.t, 'premier message gardé : un réveil au début de l’heure suivante', JSON.stringify(a));
+    vrai(a.nouveau && a.a === '2026-12-07T22:00:05.000Z' && O.prevue('reveil:pilote')?.du_le === heureSuivante(S.t), 'premier message gardé : un réveil au début de l’heure suivante', JSON.stringify(a));
     S.t += 3 * 60e3;
     const b = D.differer('pilote', { action: true, consigne: 'fais la suite' });
     const c = D.differer('pilote', {});
-    vrai(!b.nouveau && !c.nouveau && S.minuteurs.length === 1, 'messages suivants du même fil : pas de réveil en plus (un seul par fil)');
+    vrai(!b.nouveau && !c.nouveau && O.liste().filter(e => e.thread_id === 'pilote').length === 1, 'messages suivants du même fil : pas de réveil en plus (un seul par fil)');
     D.differer('autre', { action: true });
-    vrai(S.minuteurs.length === 2 && D.enAttente('pilote') && D.enAttente('autre'), 'un autre fil a son propre réveil');
-    S.minuteurs[0].f();
-    vrai(S.relances.length === 1 && S.relances[0][0] === 'pilote' && S.relances[0][1].action === true && S.relances[0][1].consigne === 'fais la suite', 'à l’heure dite : un réveil, avec action si un des messages l’attendait', JSON.stringify(S.relances));
-    vrai(!D.enAttente('pilote') && D.taille() === 1, 'réveil fait : le fil sort de l’attente');
-    D.differer('pilote', { action: false });
-    vrai(S.minuteurs.length === 3, 'après le réveil, une nouvelle limite atteinte reprogramme un réveil');
+    vrai(D.taille() === 2 && D.enAttente('pilote') && D.enAttente('autre'), 'un autre fil a son propre réveil');
+    // Redémarrage avant l'heure dite : une NOUVELLE instance (même base) retrouve les deux réveils et les fait à l'heure.
+    const O2 = mkOrdo();
+    const D2 = createReveilsDifferes({ ordonnanceur: O2, maintenant: () => S.t, relancer: (id, o) => S.relances.push([id, o]) });
+    vrai(D2.enAttente('pilote') && D2.enAttente('autre'), 'redémarrage : les réveils prévus sont toujours là (en base)');
+    S.t = heureSuivante(Date.parse('2026-12-07T21:30:40Z'));
+    O2.passer();
+    const rp = S.relances.find(r => r[0] === 'pilote');
+    vrai(S.relances.length === 2 && rp && rp[1].action === true && rp[1].consigne === 'fais la suite', 'à l’heure dite (après redémarrage) : un réveil par fil, avec action si un des messages l’attendait', JSON.stringify(S.relances));
+    O2.passer();
+    vrai(S.relances.length === 2 && !D2.enAttente('pilote') && D2.taille() === 0, 'réveil fait une seule fois : le fil sort de l’attente');
+    D2.differer('pilote', { action: false });
+    vrai(D2.enAttente('pilote'), 'après le réveil, une nouvelle limite atteinte reprogramme un réveil');
+    base1.raw.close?.();
     vrai(/comptes rendus de sous-fils/.test(TEXTE_REVEIL_DIFFERE), 'texte du réveil : dit pourquoi il a lieu');
   }
 

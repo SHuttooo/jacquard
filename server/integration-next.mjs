@@ -1,7 +1,4 @@
-// Intégration de next en cours ? (point du lot 14, 07/12). Le lot 14 du Pilote (fiche 61fffff5bc6c) a été lancé à 22:03 sur
-// next 940a1265, puis next a été refait par l'intégration groupée : le lot a fini en échec une minute plus tard (« la base
-// du lot n'est plus dans next »). Le Pilote ne lance donc pas de lot pendant une intégration ; il repasse par la retente
-// toutes les 5 min (comme pour une charge lourde).
+// Le calme de next est vérifié à l'intégration. Les nouveaux lots codent sur leur propre base figée.
 //
 // Deux signes, l'un ou l'autre suffit :
 //   1. verrou d'intégration : data/integration-next.lock présent et récent (posé par le fil d'intégration, retiré à la fin ;
@@ -37,7 +34,7 @@ export function createIntegrationNext({ root, maintenant = () => Date.now(), ver
     else if (vu.sha !== n.sha) { if (vu.connu && vu.sha.length >= 7 && n.sha.startsWith(vu.sha)) vu.sha = n.sha; else vu = { sha: n.sha, le: n.t && n.t <= now ? 0 : now }; } // reflog lisible : son heure fait foi
     const bouge = vu.connu && vu.sha === n.sha ? 0 : Math.max(n.t && n.t <= now ? n.t : 0, vu.le);
     const depuis = now - bouge;
-    if (bouge && depuis >= 0 && depuis < calme_min * 60e3) return { en_cours: true, raison: `next a bougé il y a ${Math.max(1, Math.round(depuis / 60e3))} min (intégration ou livraison en cours) : un lot lancé maintenant risquerait de perdre sa base ; j'attends ${calme_min} min de calme` };
+    if (bouge && depuis >= 0 && depuis < calme_min * 60e3) return { en_cours: true, raison: `next a bougé il y a ${Math.max(1, Math.round(depuis / 60e3))} min (intégration ou livraison en cours) : intégration reportée jusqu’à ${calme_min} min de calme` };
     return { en_cours: false };
   }
   /** Mouvement de next fait par le Pilote lui-même (sa livraison) : pas un signe d'intégration. */

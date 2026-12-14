@@ -1,3 +1,5 @@
+import { pruneSur } from './git-prune-sur.mjs';
+import { defaireLiens } from './retrait-chantier.mjs';
 // Recalage automatique de la file next (accord de l’utilisateur du 03/12, « file plafonnée à 3 + recalage auto ») : après
 // chaque mise en service réussie (lot libéré « en_service »), chaque lot encore en attente est recalé sur le nouveau
 // master (rebase de sa branche, côté serveur, dans son chantier s'il y est extrait et propre, sinon dans un dossier de
@@ -79,7 +81,7 @@ export async function recalerBranche({ root, branche, base = 'master', env = { .
     const w = await run(['worktree', 'add', '--quiet', dir, branche]);
     if (w.status !== 0) return { etat: 'occupe', avant, raison: `dossier de travail impossible : ${String(w.stderr).trim().slice(0, 200)}`, nettoyer: () => { try { rmSync(resolve(dir, '..'), { recursive: true, force: true }); } catch {} } };
   }
-  const nettoyer = async () => { if (!jetable) return; await run(['worktree', 'remove', '--force', dir]); try { rmSync(resolve(dir, '..'), { recursive: true, force: true }); } catch {} await run(['worktree', 'prune']); };
+  const nettoyer = async () => { if (!jetable) return; if (defaireLiens(dir).length) return; /* liens d'abord : server/retrait-chantier.mjs */ await run(['worktree', 'remove', '--force', dir]); try { rmSync(resolve(dir, '..'), { recursive: true, force: true }); } catch {} pruneSur({ cwd: root, env, journal: m => console.error('recalage :', m) }); };
   if (aJour) return { etat: 'a_jour', avant, apres: avant, dir, nettoyer };
   // Relu juste avant de réécrire : un fil qui vient de prendre la main, ou un agent qui travaille, arrête tout.
   let peut = false; try { peut = !!peutReecrire(); } catch {}
@@ -134,7 +136,7 @@ export function createRecalageFile({ fileNext, root, base = () => 'master', rela
       if (r.etat === 'conflit') {
         if (r.intact === false) journal(`ALERTE recalage : la branche ${l.branche} (lot ${l.id}) n'a pas pu être remise en état après l'échec du rebase ; sauvegarde ${r.sauvegarde || '?'} (${String(r.avant).slice(0, 10)})`);
         const raison = `conflit au recalage sur ${b}${r.conflits?.length ? ` (${r.conflits.join(', ')})` : ''} : rebase annulé${r.restauree ? ' (branche remise à son état d\'avant)' : ''}${r.intact === false ? ` — BRANCHE NON INTACTE, sauvegarde ${r.sauvegarde}` : ''}, chantier à refaire`;
-        if (changer(l, 'retire', { note: raison })?.ok) { try { aRefaire(l, raison); } catch (e) { journal(`Recalage : lot ${l.id}, fiche non rouverte (${e.message})`); } }
+        if (changer(l, 'retire', { note: raison })?.ok) { try { aRefaire(l, raison, { sortie: (r.conflits || []).join(', ') }); } catch (e) { journal(`Recalage : lot ${l.id}, fiche non rouverte (${e.message})`); } }
         journal(`File next : lot ${l.id} (${l.branche}) sorti de la file — ${raison}`);
         sortie.push({ lot: l.id, etat: 'conflit', conflits: r.conflits, intact: r.intact !== false }); continue;
       }
@@ -149,7 +151,7 @@ export function createRecalageFile({ fileNext, root, base = () => 'master', rela
       if (t?.ok) { changer(l, 'en_attente', { tests: verts, note: `recalé sur ${b} et revérifié : ${verts.length} test(s) vert(s)` }); sortie.push({ lot: l.id, etat: 'vert', tests: verts }); continue; }
       const rouge = (t?.resultats || []).find(x => !x.ok);
       const raison = `tests rouges après le recalage sur ${b}${rouge ? ` (${rouge.test})` : t?.erreur ? ` (${t.erreur})` : ''} : chantier à refaire`;
-      if (changer(l, 'retire', { note: raison })?.ok) { try { aRefaire(l, raison); } catch {} }
+      if (changer(l, 'retire', { note: raison })?.ok) { try { aRefaire(l, raison, { sortie: rouge?.fin || t?.erreur || '' }); } catch {} }
       journal(`File next : lot ${l.id} (${l.branche}) sorti de la file — ${raison}`);
       sortie.push({ lot: l.id, etat: 'rouge', test: rouge?.test || null });
     }

@@ -14,7 +14,7 @@ import { createAutoAmelioration } from '../server/auto-amelioration.mjs';
 import { createRetoursEvolution } from '../server/retours-evolution.mjs';
 import { createPiloteEvolution, heureParis, SUITE_GARDE } from '../server/pilote-evolution.mjs';
 import { createChantiers, ENV_GIT_AGENT } from '../server/chantiers.mjs';
-import { triSansModele, lireTri, triValable, estErreurAuto, promptTri, REGLAGES_TRI } from '../server/tri-fiche.mjs';
+import { triSansModele, lireTri, triValable, estErreurAuto, promptTri, REGLAGES_TRI, verdictPourFiche } from '../server/tri-fiche.mjs';
 
 let ok = 0, ko = 0;
 const check = (n, c, i = '') => { if (c) { ok++; console.log('OK  ', n); } else { ko++; console.log('ÉCHEC', n, String(i).slice(0, 500)); } };
@@ -43,10 +43,23 @@ try {
   const dec = lireTri('TRI : À DÉCOUPER — les photos famille sont lentes ; l\'oral d\'anglais est mal noté');
   check('modèle : À DÉCOUPER → sous-fiches lues', dec.verdict === 'a_decouper' && dec.parties.length === 2, JSON.stringify(dec));
   check('modèle : réponse illisible → ACTIONNABLE (le tri n’empêche jamais un vrai lot)', lireTri('je pense que oui').verdict === 'actionnable');
+  // 08/12 : réponses réelles du petit modèle (fiches 962da9b1db09 et 4395978fc337), deux conclusions sur UNE ligne.
+  check('modèle : « DÉJÀ CORRIGÉE — x ? Non … donc TRI : ACTIONNABLE » sur une ligne → ACTIONNABLE (dernière conclusion)',
+    lireTri('TRI : DÉJÀ CORRIGÉE — 3043fa60 ? Non : aucun commit ne touche l\'affichage des icônes, donc TRI : ACTIONNABLE — la liste affiche la même étoile').verdict === 'actionnable');
+  check('modèle : la raison s\'arrête au TRI suivant', lireTri('TRI : DÉJÀ CORRIGÉE — a ? Non, TRI : ACTIONNABLE — défaut précis').raison === 'défaut précis');
+  check('modèle : une seule conclusion DÉJÀ CORRIGÉE reste lue', lireTri('TRI : DÉJÀ CORRIGÉE — f339a1ff corrige le motif').verdict === 'deja_corrige');
+  check('fiche priorisée : « déjà corrigée » du modèle n\'écarte pas (lot lancé)', verdictPourFiche({ priorite: 0.8 }, { verdict: 'deja_corrige', raison: 'x' }).verdict === 'actionnable');
+  check('fiche priorisée : « non actionnable » du modèle n\'écarte pas', verdictPourFiche({ priorite: 2 }, { verdict: 'non_actionnable', raison: 'x' }).verdict === 'actionnable');
+  check('fiche priorisée : la découpe reste appliquée', verdictPourFiche({ priorite: 1 }, { verdict: 'a_decouper', parties: ['a', 'b'] }).verdict === 'a_decouper');
+  check('fiche non priorisée : « déjà corrigée » du modèle écarte toujours', verdictPourFiche({}, { verdict: 'deja_corrige', raison: 'x' }).verdict === 'deja_corrige');
   check('modèle : découpe sans sous-fiches → ACTIONNABLE', lireTri('TRI : À DÉCOUPER — trop vague').verdict === 'actionnable');
   check('verdict gardé tant que la fiche ne change pas, 24 h au plus', triValable({ derniere: 'A', pilote: { tri: { verdict: 'actionnable', le: new Date(T0).toISOString(), derniere: 'A' } } }, { maintenant: T0 + 3600e3 })
     && !triValable({ derniere: 'B', pilote: { tri: { verdict: 'actionnable', le: new Date(T0).toISOString(), derniere: 'A' } } }, { maintenant: T0 })
     && !triValable({ derniere: 'A', pilote: { tri: { verdict: 'actionnable', le: new Date(T0).toISOString(), derniere: 'A' } } }, { maintenant: T0 + 25 * 3600e3 }));
+  for (const [nom, le] of [['illisible', 'date inconnue'], ['futur', new Date(T0 + 1).toISOString()], ['à échéance', new Date(T0 - 24 * 3600e3).toISOString()]]) {
+    const tri = { verdict: 'actionnable', le, derniere: 'A' };
+    check(`verdict ${nom} écarté`, triValable({ derniere: 'A', pilote: { tri } }, { maintenant: T0, reglages: { validite_h: 24 } }) === null);
+  }
   check('invite : fiche et derniers commits de next', /# Fiche f1 \[genant\] : Titre/.test(promptTri({ id: 'f1', titre: 'Titre', gravite: 'genant' }, { commits: ['abc un'] })) && /- abc un/.test(promptTri({ id: 'f1' }, { commits: ['abc un'] })));
   check('réglage par défaut : petit modèle, effort bas', REGLAGES_TRI.modele === 'claude:haiku' && REGLAGES_TRI.effort === 'low' && REGLAGES_TRI.actif === true);
 

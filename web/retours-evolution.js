@@ -17,6 +17,21 @@ const STATUT = { nouveau: 'Nouveau', en_cours: 'En cours', a_verifier: 'À véri
 const PREUVE = { commit_cite_la_fiche: 'commit en service qui cite la fiche', test_vert_apres_commit_outil: 'test vert après le correctif', commit_outil_sans_nouvelle_occurrence: 'correctif en service, plus vu depuis : à vérifier' };
 const ETAT_LOT = { travail: 'chantier en travail', verification: 'vérification (tests, essai)', banc: 'banc demandé', relecture: 'relecture de l’Auditeur', vert: 'vert, livraison', livre: 'livré dans next', echec: 'pas livré', noyau: 'refusé : noyau', noyau_pret: 'noyau : prêt, carte de la semaine', noyau_abandonne: 'noyau : abandonné (3 semaines)', noyau_refuse: 'noyau : refusé par l’utilisateur', vide: 'rien à livrer', a_refaire: 'à refaire (conflit ou tests rouges au recalage)' };
 
+export function veillePilotesHtml(veille) {
+  const date = valeur => esc(new Date(valeur).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR')));
+  if (!veille) return '<h3>Veille des Pilotes</h3><p class="muted">État de la veille indisponible.</p>';
+  const { bilan, suivi_actif, planifiee, intervalle_s, reveils = [] } = veille;
+  const etat = suivi_actif ? 'Suivi automatique actif' : planifiee ? 'Planifiée, suivi automatique inactif' : 'Veille automatique désactivée';
+  return `<h3>Veille des Pilotes</h3>
+    <p>${etat}${planifiee && intervalle_s > 0 ? ` · vérification périodique toutes les ${esc(intervalle_s / 60)} min` : ''}</p>
+    <h4>Dernière vérification périodique</h4>
+    ${bilan ? `<p>${date(bilan.le)} · ${esc(bilan.examines)} pilote(s) examiné(s), ${esc(bilan.reveils)} réveil(s) demandé(s), ${esc(bilan.pauses)} pause(s).</p>`
+      : '<p class="muted">Aucun bilan de vérification périodique enregistré.</p>'}
+    <h4>Réveils demandés récemment</h4>
+    ${reveils.length ? `<ul>${reveils.map(r => `<li><a href="#/p/${encodeURIComponent(r.project_id)}/t/${encodeURIComponent(r.thread_id)}">${esc(r.title || 'Ouvrir le fil')}</a> · ${date(r.at)}</li>`).join('')}</ul>`
+      : '<p class="muted">Aucun réveil de Pilote enregistré.</p>'}`;
+}
+
 // ------------------------------------------------------------------ Envoyer à Évolution (message ou fil)
 function envoyer({ message_id = null, thread_id = null } = {}) {
   if (!message_id && !thread_id) return;
@@ -73,8 +88,9 @@ export async function regEvolution(el, proj, etat = { statut: 'ouvertes' }) {
     <p class="muted" style="margin-top:-6px">Jacquard s’améliore seul : tout ce qui cloche arrive dans la boîte ci-dessous ; la boucle prend les fiches prioritaires, les corrige dans un chantier, vérifie (tests ciblés et garde, essai de démarrage, banc si l’interface change, relecture de l’Auditeur) et livre dans next. La mise en service attend toujours ton « ok next ».</p>
     <div class="reg-row"><span><span class="lbl">Boucle autonome d’Évolution</span><div class="sub">${p.actif ? `Active : au plus ${esc(p.reglages.plafond_jour)} chantiers par jour, ${esc(p.reglages.simultanes)} à la fois ; passage toutes les ${esc(p.reglages.intervalle_h)} h le jour, chaque heure la nuit. ${esc(p.lances_24h)} lancé(s) en 24 h.` : 'Coupée : plus aucun nouveau chantier, rien n’est livré.'}</div></span><label class="switch"><input type="checkbox" id="evo-actif" ${p.actif ? 'checked' : ''} aria-label="Boucle autonome d’Évolution"><span></span></label></div>
     <div class="reg-row"><span><span class="lbl">Mise en service</span><div class="sub">${esc(p.deploiement)}${p.fil_mise_en_service ? ` · <a href="#/p/jacquard-next/t/${esc(p.fil_mise_en_service)}">fil des mises en service</a>` : ''}</div></span><button class="btn sm" id="evo-passage">Passage maintenant</button></div>
+    <p class="muted">${esc(p.lots_au_travail ?? 0)} lots au travail / ${esc(p.lots_en_file ?? 0)} en file</p>
     <div id="evo-file-next"></div>
-    ${lots.length ? `<h4>Chantiers récents</h4>${lots.map(l => `<div class="reg-row"><span><span class="lbl">Lot ${esc(l.id)} · ${esc(ETAT_LOT[l.etat] || l.etat)}</span><div class="sub">${esc(l.titre)}${l.erreur ? ` — ${esc(l.erreur)}` : ''}${l.tests ? ` · ${esc(l.tests.n)} test(s)${l.tests.rouges.length ? `, rouge : ${esc(l.tests.rouges.join(', '))}` : ''}` : ''}${l.banc ? ` · banc ${esc(l.banc.statut)}${l.banc.captures?.length ? ` (${esc(l.banc.captures.length)} capture(s))` : ''}` : ''}</div></span>${l.thread_id ? `<a class="btn sm ghost" href="#/p/jacquard-next/t/${esc(l.thread_id)}">Fil</a>` : ''}</div>`).join('')}` : ''}
+    ${lots.length ? `<h4>Chantiers récents</h4>${lots.map(l => `<div class="reg-row"><span><span class="lbl">Lot ${esc(l.id)} · ${esc(l.attente_tache ? 'En file' : ETAT_LOT[l.etat] || l.etat)}</span><div class="sub">${esc(l.titre)}${l.attente_tache ? ` — ${esc(l.attente_tache)}` : ''}${l.erreur ? ` — ${esc(l.erreur)}` : ''}${l.tests ? ` · ${esc(l.tests.n)} test(s)${l.tests.rouges.length ? `, rouge : ${esc(l.tests.rouges.join(', '))}` : ''}` : ''}${l.banc ? ` · banc ${esc(l.banc.statut)}${l.banc.captures?.length ? ` (${esc(l.banc.captures.length)} capture(s))` : ''}` : ''}</div></span>${l.thread_id ? `<a class="btn sm ghost" href="#/p/jacquard-next/t/${esc(l.thread_id)}">Fil</a>` : ''}</div>`).join('')}` : ''}
     <h4>Retours → Évolution</h4>
     <div class="seg-p" style="margin-bottom:8px">${[['ouvertes', `Ouvertes (${(c.nouveau || 0) + (c.en_cours || 0) + (c.a_verifier || 0)})`], ['en_cours', `En cours (${c.en_cours || 0})`], ['a_verifier', `À vérifier (${c.a_verifier || 0})`], ['fait', `Faites (${c.fait || 0})`], ['ecarte', `Écartées (${c.ecarte || 0})`], ['', `Toutes (${c.total || 0})`]].map(([k, t]) => `<button data-evo-filtre="${k}" class="${(etat.statut || '') === k ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>
     <div id="evo-liste">${(b.retours || []).map(ligneRetour).join('') || '<p class="muted">Rien ici.</p>'}</div>`;

@@ -21,11 +21,28 @@ const arg = process.argv.slice(2);
 const opt = n => { const i = arg.indexOf(n); return i >= 0 ? (arg[i + 1] && !arg[i + 1].startsWith('--') ? arg[i + 1] : true) : null; };
 const BASE = typeof opt('--base') === 'string' ? opt('--base') : 'next';
 const racine = process.cwd();
-const git = a => { try { return execFileSync('git', a, { cwd: racine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+// En CI, une base absente ou illisible doit rendre la vérification rouge.
+const ci = arg.includes('--ci');
+function nomsGit(args) {
+  try {
+    return execFileSync('git', args, { cwd: racine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).split('\0').filter(Boolean);
+  } catch (e) {
+    if (ci) throw new Error('Impossible de calculer les fichiers modifiés : git ' + args[0], { cause: e });
+    return [];
+  }
+}
 let fichiers = arg.filter((a, i) => !a.startsWith('--') && !(i > 0 && arg[i - 1] === '--base'));
-if (!fichiers.length) fichiers = [...new Set([...git(['diff', '--name-only', `${BASE}...HEAD`]).split('\n'), ...git(['diff', '--name-only']).split('\n'), ...git(['diff', '--name-only', '--cached']).split('\n')].filter(Boolean))];
+if (!fichiers.length) {
+  fichiers = [...new Set([
+    ...nomsGit(['diff', '--name-only', '-z', BASE + '...HEAD', '--']),
+    ...nomsGit(['diff', '--name-only', '-z', '--']),
+    ...nomsGit(['diff', '--name-only', '-z', '--cached', '--']),
+    ...nomsGit(['ls-files', '--others', '--exclude-standard', '-z']),
+  ])];
+}
 const tests = existsSync(join(racine, 'scripts')) ? readdirSync(join(racine, 'scripts')).filter(f => /^test-[\w-]+\.mjs$/.test(f)).map(f => `scripts/${f}`) : [];
-const plan = testsCibles(fichiers, { tests, lire: t => { try { return readFileSync(join(racine, t), 'utf8'); } catch { return ''; } } });
+const contenus = new Map();
+const plan = testsCibles(fichiers, { tests, ...(ci ? { max: Infinity } : {}), lire: t => { if (!contenus.has(t)) contenus.set(t, readFileSync(join(racine, t), 'utf8')); return contenus.get(t); } });
 // Dans le bac à sable d'un agent (chantier), deux suites ne PEUVENT pas passer, par conception : le bac masque tout chemin
 // « _prive » (test-garde-journal, lancé par test-securite, en écrit un) et coupe le réseau sortant (test-actions-exterieures
 // rejoue des envois vers example.com). Essai réel du 30/11 : 1 et 7 échecs, uniquement là. Ces deux suites sont lancées
@@ -46,7 +63,7 @@ if (opt('--liste')) process.exit(0);
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^JACQUARD_|^MCP_TOOL_TIMEOUT$|^CLAUDE_CODE_|^(HTTPS?|ALL|NO)_PROXY$/i.test(k)));
 const lancer = t => new Promise(res => {
   const t0 = Date.now(); let out = '';
-  const p = spawn(process.execPath, ['--no-warnings', t], { cwd: racine, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn(process.execPath, ['--no-warnings', t], { cwd: racine, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   p.stdout.on('data', d => { out = (out + d).slice(-20000); }); p.stderr.on('data', d => { out = (out + d).slice(-20000); });
   const k = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 15 * 60e3);
   p.on('close', code => { clearTimeout(k); res({ t, code, s: Math.round((Date.now() - t0) / 1000), out }); });

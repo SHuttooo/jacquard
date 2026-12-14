@@ -185,7 +185,8 @@ process.stdin.resume(); process.stdin.on('end', () => {
   // Modèles du compte (models_cache.json relevé le 02/12) : jamais sans -m, modèle refusé remplacé ou basculé.
   const { modelesCompteCodex } = await import('../server/providers/codex-cli.mjs');
   const H2 = join(T, 'home-codex2'); mkdirSync(join(H2, '.codex'), { recursive: true });
-  writeFileSync(join(H2, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.2-astra', priority: 2, visibility: 'list' }, { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', priority: 1, visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }] }, { slug: 'gpt-reserve', priority: 4, visibility: 'hide' }] }));
+  writeFileSync(join(H2, '.codex', 'config.toml'), ''); // Le faux CLI simule exec, qui choisit le modèle avant l'appel.
+  writeFileSync(join(H2, '.codex', 'models_cache.json'), JSON.stringify({ fetched_at: new Date().toISOString(), models: [{ slug: 'gpt-6.2-astra', priority: 2, visibility: 'list' }, { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', priority: 1, visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }] }, { slug: 'gpt-reserve', priority: 4, visibility: 'hide' }] }));
   check('Codex : modèles du compte lus (visibles, par priorité)', JSON.stringify(modelesCompteCodex(join(H2, '.codex', 'models_cache.json')).map(m => m.slug)) === '["gpt-6.2-sol","gpt-6.2-astra"]');
   const fauxR = join(T, 'codex-refus.cjs'), jR = join(T, 'codex-refus.jsonl');
   writeFileSync(fauxR, `#!/usr/bin/env node

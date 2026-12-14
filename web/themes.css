@@ -11,8 +11,8 @@
 :root[data-palette="jacquard"], :root[data-palette="jacquard-clair"] {
   /* Thèmes Jacquard (07/12, en option ; le défaut reste « Sombre ») : les trois teintes du logo d'origine (violet #8b7cf6,
      bleu clair #5ca8da, turquoise #2dd4bf), ADOUCIES pour l'interface (« trop fluorescent » sinon). Le logo garde ses
-     couleurs d'origine ; l'éclat du dégradé est réservé au logo et au bouton d'envoi. Bleu = accent ; orange = ce qui
-     attend ta réponse (code couleur d'états commun à tous les thèmes, 07/12) ; violet = ce qui travaille. */
+     couleurs d'origine ; l'éclat du dégradé est réservé au logo et au bouton d'envoi. Bleu = accent ; jaune = ce qui
+     attend ta réponse (code couleur d'états commun à tous les thèmes, 07/12 ; jaune au lieu d'orange le 08/12) ; violet = ce qui travaille. */
   --jq-a: #5b53d6; --jq-b: #7f9cf5;
 }
 :root[data-palette="jacquard"] {
@@ -20,7 +20,7 @@
   --o-line: #272b36; --o-line-2: #3c4252; --o-track: #323847;
   --o-text: #e7eaf0; --o-text-2: #bac1ce; --o-muted: #98a0b0;
   --o-accent: #94bde0; --o-accent-hi: #b6d2ea; --o-accent-deep: #6d9cc4; --o-accent-line: rgba(148,189,224,.45); --o-accent-soft: rgba(148,189,224,.12); --o-on-accent: #0d1420;
-  --o-attn: #f0b46c; --o-attn-line: rgba(240,180,108,.42); --o-ok: #98d0a4; --o-bad: #e79ba5; --o-bad-line: rgba(231,155,165,.42);
+  --o-attn: #ead27a; --o-attn-line: rgba(234,210,122,.42); --o-ok: #98d0a4; --o-bad: #e79ba5; --o-bad-line: rgba(231,155,165,.42);
   --jq-btn: #7fa9cf; --jq-envoi: linear-gradient(120deg, #9b90e0, #79a9d2 55%, #62bfb0); --jq-sur-btn: #0b1220;
 }
 :root[data-palette="jacquard-clair"] {
@@ -28,7 +28,7 @@
   --o-line: #e2e6ed; --o-line-2: #cdd3dd; --o-track: #dde2ea;
   --o-text: #171b23; --o-text-2: #404755; --o-muted: #5a6272;
   --o-accent: #33628f; --o-accent-hi: #294f74; --o-accent-deep: #294f74; --o-accent-line: rgba(51,98,143,.42); --o-accent-soft: rgba(51,98,143,.09); --o-on-accent: #ffffff;
-  --o-attn: #8a5200; --o-attn-line: rgba(138,82,0,.38); --o-ok: #276443; --o-bad: #a8323f; --o-bad-line: rgba(168,50,63,.38);
+  --o-attn: #766000; --o-attn-line: rgba(118,96,0,.38); --o-ok: #276443; --o-bad: #a8323f; --o-bad-line: rgba(168,50,63,.38);
   --jq-btn: #33628f; --jq-envoi: linear-gradient(120deg, #6a5cc4, #3f75a6 55%, #2a7a6e); --jq-sur-btn: #ffffff;
 }
 /* Boutons principaux : bleu calme ; bouton d'envoi : le dégradé du logo, adouci. */
@@ -47,35 +47,35 @@
   --o-line: #29324a; --o-line-2: #3e4964; --o-track: #313b55;
   --o-text: #e5eaf4; --o-text-2: #b9c1d3; --o-muted: #97a1b8;
   --o-accent: #8fb4ff; --o-accent-hi: #b3cbff; --o-accent-deep: #5b86e8; --o-accent-line: rgba(143,180,255,.50); --o-accent-soft: rgba(143,180,255,.15); --o-on-accent: #0a1430;
-  --o-attn: #ffcf86; --o-attn-line: rgba(255,207,134,.45); --o-ok: #86dfb9; --o-bad: #ff9aa6; --o-bad-line: rgba(255,154,166,.45);
+  --o-attn: #ffdf80; --o-attn-line: rgba(255,223,128,.45); --o-ok: #86dfb9; --o-bad: #ff9aa6; --o-bad-line: rgba(255,154,166,.45);
 }
 :root[data-palette="clair"] {
   --o-bg: #ffffff; --o-bg-2: #f5f6f8; --o-surface: #f0f1f4; --o-surface-2: #e6e8ec; --o-surface-3: #dcdfe4;
   --o-line: #e4e6ea; --o-line-2: #d0d4da; --o-track: #e2e5e9;
   --o-text: #1b1d22; --o-text-2: #444851; --o-muted: #5f646e;
   --o-accent: #3552d4; --o-accent-hi: #2840b0; --o-accent-deep: #2a3fa8; --o-accent-line: rgba(53,82,212,.45); --o-accent-soft: rgba(53,82,212,.10); --o-on-accent: #ffffff;
-  --o-attn: #8a5200; --o-attn-line: rgba(138,82,0,.40); --o-ok: #1c7246; --o-bad: #b8283a; --o-bad-line: rgba(184,40,58,.40);
+  --o-attn: #766000; --o-attn-line: rgba(118,96,0,.40); --o-ok: #1c7246; --o-bad: #b8283a; --o-bad-line: rgba(184,40,58,.40);
 }
 :root[data-palette="gris"] {
   --o-bg: #eceef1; --o-bg-2: #e1e4e8; --o-surface: #f7f8f9; --o-surface-2: #e4e7eb; --o-surface-3: #d8dce1;
   --o-line: #d6dade; --o-line-2: #c2c7ce; --o-track: #d5d9de;
   --o-text: #1d2025; --o-text-2: #41454d; --o-muted: #565b64;
   --o-accent: #45569e; --o-accent-hi: #36457f; --o-accent-deep: #34427d; --o-accent-line: rgba(69,86,158,.45); --o-accent-soft: rgba(69,86,158,.12); --o-on-accent: #ffffff;
-  --o-attn: #7d4a00; --o-attn-line: rgba(125,74,0,.40); --o-ok: #175e39; --o-bad: #a82535; --o-bad-line: rgba(168,37,53,.40);
+  --o-attn: #6f5c00; --o-attn-line: rgba(111,92,0,.40); --o-ok: #175e39; --o-bad: #a82535; --o-bad-line: rgba(168,37,53,.40);
 }
 :root[data-palette="sauge"] {
   --o-bg: #f2f5ef; --o-bg-2: #e5ebe0; --o-surface: #fbfcf9; --o-surface-2: #e3e9de; --o-surface-3: #d6dfd0;
   --o-line: #d9e0d3; --o-line-2: #c1ccb9; --o-track: #d5ddcf;
   --o-text: #1c241b; --o-text-2: #414b3e; --o-muted: #566252;
   --o-accent: #33704b; --o-accent-hi: #275a3b; --o-accent-deep: #285a3b; --o-accent-line: rgba(51,112,75,.45); --o-accent-soft: rgba(51,112,75,.12); --o-on-accent: #ffffff;
-  --o-attn: #7f4c00; --o-attn-line: rgba(127,76,0,.40); --o-ok: #1d6b3f; --o-bad: #ab2a36; --o-bad-line: rgba(171,42,54,.40);
+  --o-attn: #705d00; --o-attn-line: rgba(112,93,0,.40); --o-ok: #1d6b3f; --o-bad: #ab2a36; --o-bad-line: rgba(171,42,54,.40);
 }
 :root[data-palette="sable"] {
   --o-bg: #f8f4ec; --o-bg-2: #eee7d9; --o-surface: #fffdf8; --o-surface-2: #ede5d6; --o-surface-3: #e1d7c5;
   --o-line: #e5dccb; --o-line-2: #d0c3ac; --o-track: #e2d8c6;
   --o-text: #2a2219; --o-text-2: #52473a; --o-muted: #675b4b;
   --o-accent: #a54b26; --o-accent-hi: #873b1b; --o-accent-deep: #8a3d1d; --o-accent-line: rgba(165,75,38,.45); --o-accent-soft: rgba(165,75,38,.11); --o-on-accent: #ffffff;
-  --o-attn: #7f4e00; --o-attn-line: rgba(127,78,0,.40); --o-ok: #26683c; --o-bad: #ad2b36; --o-bad-line: rgba(173,43,54,.40);
+  --o-attn: #705d00; --o-attn-line: rgba(112,93,0,.40); --o-ok: #26683c; --o-bad: #ad2b36; --o-bad-line: rgba(173,43,54,.40);
 }
 
 /* ---------- Thèmes clairs : ce que style.css suppose sombre ---------- */
@@ -228,3 +228,34 @@
 }
 /* Récents et autres listes de la barre latérale qui mènent à un fil d'un projet : icône à la teinte du projet. */
 #side [data-pc]:not(.side-nav *) > i[data-i]:first-child { color: var(--pc); }
+
+/* Cartes de question sobres, façon Claude (14/12, choix A de l’utilisateur : « 2 trucs jaunes », c'est moche).
+   Aucune couleur sur la carte : bord neutre, type + projet + fil + numéro + heure en gris sur une ligne, titre en gras,
+   un seul bouton plein (clair) pour l'action attendue. Le jaune « t'attend » reste sur le compteur de la cloche
+   et dans les autres repères d'état ; le rouge reste sur les boutons de suppression. Vaut pour tous les thèmes. */
+.aq[data-type], .dq[data-type] { border-left: 1px solid var(--o-line-2) !important; }
+.aq.c, .dq:not(.dq-c) { border-color: var(--o-line-2) !important; border-radius: var(--o-r-card); }
+.dq.dq-c[data-type] { border: 0 !important; }
+.aq.bloquante.ouverte, .aq.haute.ouverte, .dq.bloquante.ouverte { border-color: var(--o-line-2) !important; }
+.aq .aq-h > i[data-i], .aq .aq-h > svg, .dq .dq-h > i[data-i], .dq .dq-h > svg, .acc-carte-q > i[data-i], .acc-carte-q > svg { display: none; }
+.aq .aq-h, .dq .dq-h, .acc-carte-q { color: var(--o-muted) !important; }
+.aq .aq-h > b, .dq .dq-h .dq-t, .acc-carte-q > b { flex: none; font-weight: 400; color: var(--o-muted); }
+.aq .aq-h > b::after { content: '·'; margin-left: 6px; }
+.aq .aq-h .dq-n, .dq .dq-h .dq-n, .dq-c .dq-1 .dq-n { color: var(--o-muted); font-weight: 400; }
+.aq .aq-h .dq-n { order: 9; }
+.aq .aq-h .aq-heure { order: 10; }
+.aq .aq-h .aq-x { order: 11; }
+.aq-lienfil, #attente-pop .aq-lienfil, .dq .aq-lienfil { color: var(--o-muted) !important; }
+.aq-lienfil:hover { color: var(--o-text-2) !important; }
+#attente-pop .aq-copier { color: var(--o-muted); text-decoration: underline; text-underline-offset: 2px; }
+#attente-pop .aq-copier:hover { color: var(--o-text); }
+#attente-pop .aq-phrase, .acc-carte-t { font-weight: 600; font-size: calc(14.5px * var(--ech, 1)); color: var(--o-text); }
+#attente-pop .aq.c { padding: 10px 12px; margin-bottom: 8px; }
+#attente-pop .aq-b { gap: 6px; margin-top: 10px; }
+.aq-note { color: var(--o-text-2); }
+/* Un seul bouton plein, clair, pour l'action attendue (Fait, Valider, Autoriser…) ; les autres restent en contour. */
+.aq .btn.primary, .dq .btn.primary, .acc-carte .btn.primary { background: var(--o-text); border-color: var(--o-text); color: var(--o-bg); font-weight: 600; }
+.aq .btn.primary:hover, .dq .btn.primary:hover, .acc-carte .btn.primary:hover { background: var(--o-text-2); border-color: var(--o-text-2); }
+/* Carte dans le fil : même allure (bord neutre, en-tête gris, titre en gras). */
+.m-ev.acc-carte { border: 1px solid var(--o-line-2) !important; border-radius: var(--o-r-card); background: var(--o-surface); padding: 12px 14px; }
+.acc-carte-q .acc-q { color: var(--o-muted); }

@@ -12,8 +12,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
-import { citeN3 } from './prive.mjs';
+import { citeN3, sensibleProjet } from './prive.mjs';
 
 export const MEMOIRE = 'memoire.md';
 export const PROPOSITION = 'memoire.propose.md';
@@ -73,7 +74,6 @@ export const SYSTEME = `Tu ranges la mémoire longue d'un projet de Jacquard (fi
 - n'invente rien, n'ajoute aucune information, ne résume pas une décision ;
 - réponds par le fichier complet rangé, en Markdown, sans préambule ni commentaire. Si rien n'est à ranger, réponds « RIEN ».`;
 
-const sensibleProjet = (db, pid) => { for (let i = 0, p = pid; p && i < 10; i++) { const x = db.getProject?.(p); if (!x) return false; if (x.sensible) return true; p = x.parent_id; } return false; };
 const empreinte = t => createHash('sha256').update(String(t)).digest('hex').slice(0, 16);
 
 /**
@@ -112,6 +112,17 @@ export function createRangementMemoires({ db, projectDir, root, dataDir, modele,
       try { sortie = lireSortie(await modele({ systeme: SYSTEME, prompt: `Projet : ${p.name}\n\n<memoire>\n${ancien}\n</memoire>` })); }
       catch (e) { res.erreurs.push({ projet: p.id, erreur: String(e.message || e).slice(0, 200) }); continue; }
       if (!sortie) { res.erreurs.push({ projet: p.id, erreur: 'réponse du modèle illisible' }); continue; }
+      // Une décision peut arriver pendant que le modèle travaille sur l'ancienne version.
+      try {
+        if (readFileSync(f, 'utf8') !== ancien) {
+          res.exclus.push({ projet: p.id, raison: 'modifié pendant le rangement' });
+          continue;
+        }
+      } catch (e) {
+        if (e.code === 'ENOENT') res.exclus.push({ projet: p.id, raison: 'supprimé pendant le rangement' });
+        else res.erreurs.push({ projet: p.id, erreur: String(e.message).slice(0, 200) });
+        continue;
+      }
       if (sortie.rien || normaliser(sortie.texte) === normaliser(ancien)) { etat.empreintes[p.id] = emp; res.inchanges.push(p.id); continue; }
       const ctrl = gardeDecisions(ancien, sortie.texte);
       const protege = estInsupprimable(f, motifs);
@@ -151,23 +162,36 @@ export function petitModele({ db, getProviders, resolveChain, disponible = p => 
     const raisons = [];   // pourquoi aucun modèle n'a répondu (statut du fournisseur, erreur) : sert à la santé profonde
     for (const sel of modeles()) {
       const [id, model = ''] = String(sel).split(':');
-      const p = getProviders().byId?.[id]; if (!p) { raisons.push(`${id} : fournisseur introuvable`); continue; }
+      const fournisseurs = getProviders();
+      if (!fournisseurs.byId?.[id] && !fournisseurs.pauses?.[id]) { raisons.push(`${id} : fournisseur introuvable`); continue; }
       let chain = []; try { chain = resolveChain(`${id}:${model}`, { role: 'verification', project: null }); } catch {}
-      for (const { provider, model: mod } of chain.slice(0, 1)) {
+      for (const { provider, model: mod } of chain) {
+        const sondeNas = kind === 'sante-profonde' && provider.type === 'codex-cli'
+          && (provider.conversationNasDemandee || provider.fullTranscriptEachTurn);
         const st = await disponible(provider).catch(e => ({ ok: false, detail: e.message }));
+        if (sondeNas && (!st.ok || st.capacites?.conversation?.ok === false))
+          throw new Error('Route conversationnelle Codex indisponible : ' + (st.capacites?.conversation?.detail || st.detail || 'superviseur inaccessible'));
         if (!st.ok) { raisons.push(`${provider.id} : ${String(st.detail || 'indisponible').slice(0, 160)}`); continue; }
         const t0 = Date.now(); let text = '', usage = null;
         try {
           const req = provider.supportsHistory ? { history: [{ role: 'system', content: systeme }, { role: 'user', content: prompt }] } : { prompt };
-          const agent = provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {};
+          // Même transport qu'un fil, avec un seul outil de diagnostic sans données, ni jeton de Jacquard.
+          const agent = sondeNas ? { sondeConversation: true, sandbox: 'read-only', effort: 'low',
+            mcpConfig: { mcpServers: { jacquard: { command: process.execPath, args: [fileURLToPath(new URL('./mcp-sante.mjs', import.meta.url))] } } } }
+            : provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {};
           for await (const ev of provider.chat({ ...req, systemPrompt: systeme, model: mod, signal: AbortSignal.timeout(delai_s() * 1000), agent })) {
             if (ev.type === 'text') text += ev.text; else if (ev.type === 'done') { usage = ev.usage; if (!text.trim() && ev.final) text = ev.final; }
           }
+          if (sondeNas && !text.trim()) throw new Error('réponse vide');
           db.addRun({ thread_id: null, project_id: null, kind, provider: provider.id, model: mod, niveau: 'lecture', incognito: 0, duree_ms: Date.now() - t0, started_at: new Date(t0).toISOString(),
             input_tokens: usage?.input_tokens, output_tokens: usage?.output_tokens, cache_tokens: usage?.cache_tokens, cost_equiv_usd: usage?.cost_equiv_usd, modele_exact: usage?.modele_exact });
           if (text.trim()) return text;
           raisons.push(`${provider.id} : réponse vide`);
-        } catch (e) { raisons.push(`${provider.id} : ${String(e.message).slice(0, 160)}`); db.addRun({ thread_id: null, project_id: null, kind, provider: provider.id, model: mod, ok: false, erreur: e.message, duree_ms: Date.now() - t0, started_at: new Date(t0).toISOString() }); }
+        } catch (e) {
+          db.addRun({ thread_id: null, project_id: null, kind, provider: provider.id, model: mod, ok: false, erreur: e.message, duree_ms: Date.now() - t0, started_at: new Date(t0).toISOString() });
+          if (sondeNas) throw new Error('Route conversationnelle Codex : ' + String(e.message).slice(0, 120));
+          raisons.push(`${provider.id} : ${String(e.message).slice(0, 160)}`);
+        }
       }
     }
     throw new Error(`aucun petit modèle disponible${raisons.length ? ` (${raisons.join(' ; ')})` : ''}`);

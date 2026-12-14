@@ -58,7 +58,7 @@ export function promptTri(f = {}, { commits = [] } = {}) {
 }
 /** Lit la ligne TRI. Illisible → ACTIONNABLE (le tri ne doit jamais empêcher un vrai lot). Pur. */
 export function lireTri(texte) {
-  const m = [...String(texte || '').replace(/[*_`]+/g, '').matchAll(/TRI\s*:\s*(ACTIONNABLE|D[ÉE]J[ÀA] CORRIG[ÉE]E?|NON ACTIONNABLE|[ÀA] D[ÉE]COUPER)\s*[—–:-]?\s*([^\n]*)/gi)].at(-1);
+  const m = [...String(texte || '').replace(/[*_`]+/g, '').matchAll(/TRI\s*:\s*(ACTIONNABLE|D[ÉE]J[ÀA] CORRIG[ÉE]E?|NON ACTIONNABLE|[ÀA] D[ÉE]COUPER)\s*[—–:-]?\s*((?:(?!TRI\s*:)[^\n])*)/gi)].at(-1);
   if (!m) return { verdict: 'actionnable', raison: 'tri illisible : lot lancé', illisible: true };
   const v = m[1].toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const raison = uneLigne(m[2], 400);
@@ -69,9 +69,16 @@ export function lireTri(texte) {
   return parts.length >= 2 ? { verdict: 'a_decouper', raison: `à découper d'après le tri en ${parts.length} fiches`, parties: parts } : { verdict: 'actionnable', raison: 'découpe sans sous-fiches lisibles : lot lancé' };
 }
 /** Verdict gardé encore valable ? (même « derniere », moins de validite_h). Pur. */
+/** Fiche posée ou priorisée à la main : un verdict du modèle « déjà corrigée » ou « non actionnable » n'écarte pas
+ * la fiche (le lot part, la raison est gardée) ; seule une preuve sans modèle (commit de next qui cite la fiche) l'écarte. Pur. */
+export function verdictPourFiche(f = {}, v = {}) {
+  if (!priorisee(f) || !['deja_corrige', 'non_actionnable'].includes(v?.verdict)) return v;
+  return { ...v, verdict: 'actionnable', raison: `fiche priorisée à la main : lot lancé malgré le tri (${v.verdict} : ${uneLigne(v.raison, 200)})`, ignore: v.verdict };
+}
 export function triValable(f = {}, { maintenant = Date.now(), reglages = REGLAGES_TRI } = {}) {
   const t = f.pilote?.tri; if (!t?.verdict || !t.le) return null;
   if ((t.derniere || null) !== (f.derniere || null)) return null;
-  if (maintenant - Date.parse(t.le) > reglages.validite_h * 3600e3) return null;
-  return t;
+  const horodatage = Date.parse(t.le);
+  const limite = maintenant - reglages.validite_h * 3600e3;
+  return Number.isFinite(horodatage) && horodatage <= maintenant && horodatage > limite ? t : null;
 }

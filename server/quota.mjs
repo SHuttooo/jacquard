@@ -6,10 +6,13 @@
 //  - Antigravity: `agy -p /usage --output-format json` (lecture seule, cache 5 min) ; repli : data/quota/antigravity.json (statusline)
 //  - Locaux     : aucun quota
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { findCodex, homeCodex, profilQuotaCodex } from './providers/codex-cli.mjs';
+import { envSansCles } from './providers/proc.mjs';
+import { createInterface } from 'node:readline';
+import { REFUS_A_REVERIFIER_MS, quotaEpuisePerime } from './quota-fraicheur.mjs';
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOSSIER_QUOTA = path.join(RACINE, 'data', 'quota');
@@ -37,43 +40,61 @@ const lireJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); }
 
 // Une fenêtre dont la remise à zéro est passée a été réinitialisée depuis la mesure.
 function appliquerReset(f) {
-  if (f.resetsAt && Date.parse(f.resetsAt) < Date.now()) return { ...f, usedPct: 0, resetsAt: null, confiance: 'estime' };
+  if (f.resetsAt && Date.parse(f.resetsAt) <= Date.now()) return { ...f, usedPct: 0, resetsAt: null, confiance: 'estime' };
+  // Une ancienne mesure à 100 % ne doit pas interdire le prochain essai.
+  if (quotaEpuisePerime(f)) {
+    return { ...f, usedPct: null, ...(f.restantPct != null ? { restantPct: null } : {}), confiance: 'a_reverifier' };
+  }
   return f;
 }
 
 // ---------- Codex ----------
-function trouverCodex() {
-  const base = path.join(process.env.LOCALAPPDATA || '', 'OpenAI', 'Codex', 'bin');
-  try {
-    const cands = fs.readdirSync(base)
-      .map((d) => path.join(base, d, 'codex.exe'))
-      .filter((f) => fs.existsSync(f))
-      .map((f) => ({ f, t: fs.statSync(f).mtimeMs }))
-      .sort((a, b) => b.t - a.t);
-    return cands[0]?.f || null;
-  } catch { return null; }
-}
-
-function appServerRateLimits(exe, timeoutMs = 15000) {
+function appServerRateLimits(exe, home, lancer = spawn) {
   return new Promise((resolve, reject) => {
-    const p = spawn(exe, ['app-server'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-    let buf = '', fini = false;
-    const fin = (err, val) => { if (fini) return; fini = true; clearTimeout(tm); try { p.kill(); } catch {} err ? reject(err) : resolve(val); };
-    const tm = setTimeout(() => fin(new Error('délai dépassé (codex app-server)')), timeoutMs);
-    const envoyer = (o) => p.stdin.write(JSON.stringify(o) + '\n');
-    p.on('error', (e) => fin(e));
-    p.on('exit', () => fin(new Error('codex app-server arrêté')));
-    p.stdout.on('data', (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const ligne = buf.slice(0, i); buf = buf.slice(i + 1);
-        let m; try { m = JSON.parse(ligne); } catch { continue; }
-        if (m.id === 1) { envoyer({ method: 'initialized' }); envoyer({ id: 2, method: 'account/rateLimits/read' }); }
-        else if (m.id === 2) { m.error ? fin(new Error(m.error.message || 'erreur rateLimits')) : fin(null, m.result); }
+    const enfant = lancer(exe, ['app-server'], {
+      env: envSansCles({ CODEX_HOME: home }), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+    });
+    const lignes = createInterface({ input: enfant.stdout });
+    let fini = false;
+    let plan = null;
+    const delai = setTimeout(() => finir(new Error('délai dépassé (codex app-server)')), 15000);
+    function finir(erreur, mesure) {
+      if (fini) return;
+      fini = true;
+      clearTimeout(delai);
+      lignes.close();
+      enfant.kill();
+      if (erreur) reject(erreur);
+      else resolve(mesure);
+    }
+    const envoyer = message => enfant.stdin.write(JSON.stringify(message) + '\n');
+    enfant.on('error', e => finir(e));
+    enfant.stdin.on('error', e => finir(e));
+    enfant.on('close', () => finir(new Error('codex app-server arrêté')));
+    lignes.on('line', ligne => {
+      let m;
+      try { m = JSON.parse(ligne); } catch { return; }
+      if (fini || ![1, 2, 3].includes(m?.id)) return;
+      if (m.id === 1) {
+        if (m.error) return finir(new Error('initialisation Codex refusée'));
+        envoyer({ method: 'initialized' });
+        envoyer({ id: 2, method: 'account/read', params: { refreshToken: false } });
+      } else if (m.id === 2) {
+        if (m.error) return finir(new Error('lecture du compte Codex indisponible'));
+        const compte = m.result?.account;
+        if (!compte || compte.type === 'apiKey') {
+          return finir(null, { plan: null, fenetres: [], erreur: 'aucun abonnement ChatGPT connecté' });
+        }
+        plan = compte.planType || null;
+        envoyer({ id: 3, method: 'account/rateLimits/read', params: {} });
+      } else {
+        const rl = m.result?.rateLimits;
+        const fenetres = fenetresDepuisCodex(rl, 'codex app-server', new Date().toISOString(), 'mesure');
+        finir(null, { plan: plan || rl?.planType || null, fenetres,
+          ...(m.error ? { erreur: 'lecture des limites Codex indisponible' } : {}) });
       }
     });
-    envoyer({ id: 1, method: 'initialize', params: { clientInfo: { name: 'jacquard', title: 'Jacquard', version: '0.1' } } });
+    envoyer({ id: 1, method: 'initialize', params: { clientInfo: { name: 'jacquard', version: '1' }, capabilities: {} } });
   });
 }
 
@@ -84,7 +105,7 @@ function fenetresDepuisCodex(rl, source, observedAt, confiance) {
     if (!w) continue;
     const used = w.usedPercent ?? w.used_percent;
     const mins = w.windowDurationMins ?? w.window_minutes;
-    let resets = w.resetsAt != null ? iso(w.resetsAt) : null;
+    let resets = iso(w.resetsAt ?? w.resets_at);
     if (!resets && w.resets_in_seconds != null) resets = new Date(Date.parse(observedAt) + w.resets_in_seconds * 1000).toISOString();
     const nom = mins ? (mins >= 10080 ? 'Semaine' : mins >= 1440 ? `${Math.round(mins / 1440)} jours` : `${Math.round(mins / 60)} heures`) : nomFenetre(id);
     out.push({ id, nom, usedPct: borne(used), resetsAt: resets, source, observedAt, confiance });
@@ -93,8 +114,8 @@ function fenetresDepuisCodex(rl, source, observedAt, confiance) {
 }
 
 // Repli : dernier fichier rollout (le plus récent) contenant un token_count avec rate_limits.
-function codexDepuisRollouts() {
-  const racine = path.join(os.homedir(), '.codex', 'sessions');
+function codexDepuisRollouts(home) {
+  const racine = path.join(home, 'sessions');
   const fichiers = [];
   const parcourir = (d, prof) => {
     let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
@@ -113,7 +134,8 @@ function codexDepuisRollouts() {
       let j; try { j = JSON.parse(lignes[i]); } catch { continue; }
       const rl = j?.payload?.rate_limits;
       if (j?.type === 'event_msg' && j?.payload?.type === 'token_count' && rl && (rl.primary || rl.secondary)) {
-        const observedAt = j.timestamp || new Date().toISOString();
+        const observedAt = j.timestamp;
+        if (!Number.isFinite(Date.parse(observedAt))) continue;
         return { fenetres: fenetresDepuisCodex(rl, 'rollout', observedAt, 'mesure'), plan: rl.plan_type || null };
       }
     }
@@ -121,48 +143,76 @@ function codexDepuisRollouts() {
   return null;
 }
 
-let cacheCodex = { t: 0, val: null };
-async function quotaCodex(abo) {
-  // Mesure vue pendant un tour de Codex depuis moins de 10 min : elle suffit (pas besoin de lancer l'app-server).
-  if (evenementCodex && Date.now() - Date.parse(evenementCodex.observedAt) < 600e3 && evenementCodex.fenetres.length) return { plan: evenementCodex.plan || abo.plan, fenetres: evenementCodex.fenetres.map(appliquerReset) };
-  if (cacheCodex.val && Date.now() - cacheCodex.t < 60_000) return cacheCodex.val;
-  let res, erreur;
-  const exe = trouverCodex();
-  if (exe) {
-    try {
-      const r = await appServerRateLimits(exe);
-      const rl = r?.rateLimits;
-      const now = new Date().toISOString();
-      res = { plan: rl?.planType || abo.plan, fenetres: fenetresDepuisCodex(rl, 'codex app-server', now, 'mesure') };
-    } catch (e) { erreur = e.message; }
-  } else erreur = 'binaire codex introuvable';
-  if (!res) {
-    const r = codexDepuisRollouts();
-    if (r) res = { plan: r.plan || abo.plan, fenetres: r.fenetres.map(appliquerReset), erreur: `app-server indisponible (${erreur}), repli sur le dernier rollout` };
-    else res = { plan: abo.plan, fenetres: [], erreur: erreur || 'aucune donnée de quota Codex' };
+const cacheCodex = new Map();
+async function quotaCodex(f, { trouver = findCodex, lancer = spawn } = {}) {
+  if (f.profilDisponible === false) return { fenetres: [], plan: null, erreur: 'Profil Codex indisponible.' };
+  const home = f[profilQuotaCodex] || homeCodex();
+  const cle = JSON.stringify([home, f.id, f.commande || 'auto']);
+  const evenement = evenementsCodex.get(home);
+  const evenementFrais = evenement?.fenetres.length && Date.now() - Date.parse(evenement.observedAt) < 60000;
+  // Les anciennes sessions exec peuvent livrer les jauges sans identité de compte.
+  // Restituer leur mesure telle quelle sans démarrer une seconde session du CLI.
+  if (evenementFrais && (evenement.plan || evenement.source === 'codex exec')) {
+    return { plan: evenement.plan || null, fenetres: evenement.fenetres.map(appliquerReset) };
   }
-  cacheCodex = { t: Date.now(), val: res };
-  return res;
+  let cache = cacheCodex.get(cle);
+  if (!cache || Date.now() - cache.t >= 60000) {
+    const lire = async () => {
+      try {
+        const exe = await trouver(f.commande || 'auto');
+        if (!exe) throw new Error('binaire codex introuvable');
+        return await appServerRateLimits(exe, home, lancer);
+      } catch (e) {
+        const repli = evenement || codexDepuisRollouts(home);
+        return { plan: repli?.plan || null, fenetres: repli?.fenetres || [], erreur: e.message };
+      }
+    };
+    cache = { t: Date.now(), promesse: lire() };
+    cacheCodex.set(cle, cache);
+  }
+  const mesure = await cache.promesse;
+  const fenetres = evenementFrais && mesure.plan ? evenement.fenetres : mesure.fenetres;
+  return { ...mesure, fenetres: fenetres.map(appliquerReset) };
 }
 
 // ---------- Claude ----------
 const evenementsClaude = {}; // fenetreId -> { usedPct, resetsAt, observedAt, status }
+// Refus (status « rejected ») à revérifier après ce délai (08/12) : sinon un refus passager bloquait Claude jusqu'à la remise à zéro.
+export { REFUS_A_REVERIFIER_MS };
+export const refusPerime = (e, maintenant = Date.now()) =>
+  e?.status === 'rejected' && quotaEpuisePerime({ usedPct: 100, observedAt: e.observedAt }, maintenant);
+/** Refus gardés par fenêtre (lecture, tests). */
+export const refusClaude = () => Object.fromEntries(Object.entries(evenementsClaude).filter(([, e]) => e?.status === 'rejected').map(([k, e]) => [k, { ...e }]));
+/** Efface les refus gardés (outil de dépannage et tests). */
+export function oublierRefusClaude() { for (const k of Object.keys(evenementsClaude)) if (evenementsClaude[k]?.status === 'rejected') delete evenementsClaude[k]; }
 let dernierEvtClaude = null;
 
 // ev = rate_limit_event du flux stream-json de Claude (ou son rate_limit_info) :
 // { status, rateLimitType, resetsAt, isUsingOverage, unifiedWindows: { seven_day: { utilization (0..1), resetsAt, status } } }
 // Codex : rate_limits vus dans les événements de « codex exec » (plus récents que la dernière lecture de l'app-server).
-let evenementCodex = null;
+const evenementsCodex = new Map();
 export function notePlanEvent(provider, ev) {
-  if (provider === 'codex' && ev?.rate_limits) {
-    const observedAt = new Date().toISOString();
-    evenementCodex = { fenetres: fenetresDepuisCodex(ev.rate_limits, 'codex exec', observedAt, 'mesure'), plan: ev.rate_limits.plan_type || null, observedAt };
+  if (!ev) return;
+  const observedAt = ev.at ?? ev.observedAt ?? new Date().toISOString();
+  if (!Number.isFinite(Date.parse(observedAt)) || Date.parse(observedAt) > Date.now()) return;
+  if (provider === 'codex') {
+    const rl = ev.rateLimits || ev.rate_limits;
+    if (!rl || (rl.limitId && rl.limitId !== 'codex')) return;
+    const home = ev[profilQuotaCodex] || homeCodex();
+    const precedent = evenementsCodex.get(home);
+    if (precedent && Date.parse(precedent.observedAt) > Date.parse(observedAt)) return;
+    const source = ev.rateLimits ? 'codex app-server' : 'codex exec';
+    const fenetres = fenetresDepuisCodex(rl, source, observedAt, 'mesure');
+    for (const f of precedent?.fenetres || []) {
+      if (!(f.id in rl)) fenetres.push(f);
+    }
+    evenementsCodex.set(home, { fenetres, source, plan: rl.planType || rl.plan_type || precedent?.plan || null, observedAt });
     return;
   }
-  if (provider !== 'claude' || !ev) return;
+  if (provider !== 'claude') return;
   const info = ev.rate_limit_info || ev;
-  const observedAt = new Date().toISOString();
   const t = info.rateLimitType || info.type;
+  if (dernierEvtClaude && Date.parse(dernierEvtClaude.observedAt) > Date.parse(observedAt)) return;
   dernierEvtClaude = { status: info.status, type: t, isUsingOverage: !!info.isUsingOverage, observedAt };
   const uw = info.unifiedWindows || {};
   for (const [id, w] of Object.entries(uw)) {
@@ -171,6 +221,15 @@ export function notePlanEvent(provider, ev) {
   if (t && info.utilization != null && !uw[t]) evenementsClaude[t] = { usedPct: borne(info.utilization * 100), resetsAt: iso(info.resetsAt), observedAt, status: info.status };
   // Refusé : la fenêtre est pleine, même sans pourcentage.
   if (t && info.status === 'rejected') evenementsClaude[t] = { usedPct: 100, resetsAt: iso(info.resetsAt), observedAt, status: 'rejected' };
+  // Accepté à nouveau (08/12 soir : un refus de 20:09 bloquait tout jusqu'à 00:40 alors que Claude répondait de nouveau) :
+  // un appel réussi efface le refus gardé pour sa fenêtre.
+  if (t && ['allowed', 'allowed_warning'].includes(info.status) && info.utilization == null && uw[t]?.utilization == null) {
+    // Conserver l'heure du succès : une statusline plus ancienne ne doit pas ressusciter le refus.
+    const precedente = evenementsClaude[t];
+    if (!precedente || precedente.usedPct === 100) {
+      evenementsClaude[t] = { usedPct: null, resetsAt: null, observedAt, status: info.status };
+    }
+  }
 }
 
 async function quotaClaude(abo, db) {
@@ -185,8 +244,12 @@ async function quotaClaude(abo, db) {
     const tCap = s ? Date.parse(cap.observedAt) : 0;
     const tEvt = e ? Date.parse(e.observedAt) : 0;
     let f = null;
-    if (s && s.used_percentage != null && tCap >= tEvt) {
+    if (s && s.used_percentage != null && (!e || tCap > tEvt)) {
       f = { id, nom: nomFenetre(id), usedPct: borne(s.used_percentage), resetsAt: iso(s.resets_at), source: 'statusline', observedAt: cap.observedAt, confiance: 'mesure' };
+    } else if (e && refusPerime(e)) {
+      // Refus vieux de plus de REFUS_A_REVERIFIER_MS : plus tenu pour sûr (une limite peut être levée avant l'heure annoncée,
+      // et un abonnement retiré ne fait plus d'appel qui l'effacerait). Le prochain appel réel le confirme ou l'efface.
+      f = { id, nom: nomFenetre(id), usedPct: null, resetsAt: e.resetsAt, source: 'rate_limit_event', observedAt: e.observedAt, confiance: 'a_reverifier' };
     } else if (e) {
       f = { id, nom: nomFenetre(id), usedPct: e.usedPct, resetsAt: e.resetsAt, source: 'rate_limit_event', observedAt: e.observedAt, confiance: 'mesure' };
     }
@@ -340,13 +403,13 @@ export async function lireQuotas({ db, fournisseurs, abonnements } = {}, opts = 
       if (f.local || f.type === 'openai-local') return { provider: id, plan: 'local', fenetres: [] };
       const abo = abos[id] || {};
       let r;
-      if (f.type === 'codex-cli') r = await quotaCodex(abo);
+      if (f.type === 'codex-cli') r = await quotaCodex(f, opts.codex);
       else if (f.type === 'claude-cli') r = await quotaClaude(abo, db);
       else if (f.type === 'agy-cli') r = await quotaAntigravity(abo, f, opts.agy);
       else r = { plan: abo.plan || null, fenetres: [] };
       return { provider: id, ...r };
     } catch (e) {
-      return { provider: id, plan: abos[id]?.plan || null, fenetres: [], erreur: e.message };
+      return { provider: id, plan: f.type === 'codex-cli' ? null : abos[id]?.plan || null, fenetres: [], erreur: e.message };
     }
   }));
 }

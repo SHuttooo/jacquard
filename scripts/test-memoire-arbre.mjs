@@ -17,8 +17,9 @@ let ok = 0, ko = 0;
 const vrai = (c, m, d = '') => { if (c) { ok++; console.log('  ok  ', m); } else { ko++; console.log('  ÉCHEC', m, d ? `\n         → ${String(d).slice(0, 600)}` : ''); } };
 const dir = mkdtempSync(join(tmpdir(), 'jacquard-memoire-arbre-'));
 const ROOT = join(import.meta.dirname, '..');
+let db;
 try {
-  const db = openDb(join(dir, 'j.db'));
+  db = openDb(join(dir, 'j.db'));
   const projectDir = id => join(dir, 'projets', id);
   const fil = (title, parent = null, o = {}) => { const t = db.createThread({ project_id: o.projet || 'jacquard', title, incognito: o.incognito ? 1 : 0 }); if (parent) db.raw.prepare('UPDATE threads SET parent_thread_id = ? WHERE id = ?').run(parent.id, t.id); return db.getThread(t.id); };
 
@@ -118,7 +119,26 @@ try {
   const r2 = await rg.passer();
   vrai(appels.length === n1 && r2.inchanges.length >= 3, 'nuit suivante sans changement : rien n’est relu (empreinte)', `${appels.length} appels, ${JSON.stringify(r2)}`);
   vrai((await createRangementMemoires({ db, projectDir, root: ROOT, dataDir: join(dir, 'data2'), modele, protegeYaml, reglages: () => ({ actif: false }) }).passer()).rien === true, 'coupé par réglage : rien');
+  const concurrent = db.createProject({ name: 'Rangement simultané' });
+  const initial = '# Notes\n- doublon B\n- doublon B' + pad;
+  const recent = initial + '\n- Décision prise pendant le rangement';
+  ecrireMem(concurrent.id, initial);
+  const concur = createRangementMemoires({ db: { getProject: db.getProject, listProjects: () => [concurrent] }, projectDir, root: ROOT,
+    dataDir: join(dir, 'concurrent'), modele: async demande => {
+      ecrireMem(concurrent.id, recent);
+      return modele(demande);
+    } });
+  await concur.passer({ forcer: true });
+  vrai(readFileSync(join(projectDir(concurrent.id), 'memoire.md'), 'utf8') === recent && !concur.etat().empreintes[concurrent.id], 'une décision ajoutée pendant le rangement est conservée et sera relue');
   // Fonctions pures.
+  let profond = pSens;
+  for (let i = 0; i < 12; i++) profond = db.createProject({ name: 'Sous-projet ' + i, parent_id: profond.id });
+  const profondFil = fil('Dossier interne', racine, { projet: profond.id });
+  vrai(remonterAuParent({ db, projectDir }, profondFil, cr) === null, 'la confidentialité du projet ancêtre est héritée au douzième niveau');
+  ecrireMem(profond.id, '# Dossier interne' + pad);
+  const prive = createRangementMemoires({ db: { getProject: db.getProject, listProjects: () => [profond] },
+    projectDir, root: ROOT, dataDir: join(dir, 'profond'), modele: () => { throw Error('appel inattendu'); } });
+  vrai((await prive.passer({ forcer: true })).exclus.some(x => x.projet === profond.id), 'le rangement exclut aussi ce descendant avant tout appel');
   vrai(lignesDecision('# x\n- on décide de garder A\n- note\n## Préférences\n- café le matin\n').length === 2, 'lignes de décision : mots ou rubrique Préférences/Décisions');
   vrai(gardeDecisions('- On a décidé : garder A', '# Rangé\n- on a décidé garder A !').ok && !gardeDecisions('- Jamais de mail le soir', '# Rangé\n- rien').ok, 'contrôle simple : chaque décision de l’ancien se retrouve (ponctuation et casse ignorées)');
   vrai(lireSortie('RIEN').rien && lireSortie('court') === null && /^# Mémoire rangée\n- une ligne utile qui reste vraie\n$/.test(lireSortie('```md\n# Mémoire rangée\n- une ligne utile qui reste vraie\n```').texte), 'sortie du modèle : RIEN, illisible, bloc de code');
@@ -127,6 +147,6 @@ try {
   const routines = readFileSync(join(ROOT, 'config', 'routines.yaml'), 'utf8');
   vrai(/id: ranger-memoires[\s\S]{0,120}quand: tous les jours 04:00[\s\S]{0,40}type: ranger_memoires/.test(routines) && confieeAAgent({ type: 'ranger_memoires' }) === false, 'routine « ranger-memoires » à 04:00, sans agent (petit modèle seul)');
 } catch (e) { ko++; console.log('ÉCHEC (exception)', e.stack); }
-finally { rmSync(dir, { recursive: true, force: true }); }
+finally { db?.raw.close(); rmSync(dir, { recursive: true, force: true }); }
 console.log(`\n${ok} ok, ${ko} échec(s)`);
 process.exit(ko ? 1 : 0);

@@ -17,7 +17,7 @@ vrai(prioriteDe(F('p', { priorite: '' })) === null && prioriteDe(F('p', { priori
 vrai(ficheEssai(F('i', { gravite: 'idee', priorite: 4 })), 'mode essai : une idée priorisée est prise');
 vrai(!ficheEssai(F('i', { gravite: 'idee' })), 'mode essai : une idée sans priorité reste écartée');
 vrai(!ficheEssai(F('g', { gravite: 'idee', priorite: 1, titre: 'Refus du garde sur un heredoc' })), 'mode essai : cause garde écartée même priorisée');
-vrai(!ficheEssai(F('w', { priorite: 1, constat: 'plantage de l\'appli Electron sous Windows' })), 'mode essai : cause PC / Electron écartée même priorisée');
+vrai(!ficheEssai(F('w', { priorite: 1, constat: 'corriger config/protege.yaml' })), 'mode essai : cause noyau (protege.yaml) écartée même priorisée');
 
 console.log(`\n${ok} OK, ${ko} échec(s)`);
 process.exit(ko ? 1 : 0);

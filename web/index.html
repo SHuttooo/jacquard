@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/tours.css">
   <link rel="stylesheet" href="/panneau-droit.css">
+  <link rel="stylesheet" href="/terminal-fil.css">
   <link rel="stylesheet" href="/brouillon-projet.css">
   <link rel="stylesheet" href="/mode-acces.css">
   <link rel="stylesheet" href="/themes.css">
@@ -38,6 +39,8 @@
       </div>
 
       <nav class="side-nav">
+        <!-- Bot Jacquard (13/12, docs/bot.md) : l'assistant perso, au-dessus de tout ; la conversation principale reste celle du développement. -->
+        <button class="item nav-fixe nav-bot" data-act="ouvrir-bot" title="Jacquard : ton assistant. Parle-lui simplement, à l'écrit ou au micro ; il te dit où en sont tes travaux et passe le technique à la conversation principale."><i data-i="chat"></i><span class="lbl">Jacquard</span><b class="rc-badge" id="nav-bot-n" hidden></b></button>
         <button class="item nav-fixe" data-act="new-thread" title="Nouveau fil (Ctrl+N)"><i data-i="edit"></i><span class="lbl">Nouveau fil</span><kbd class="nav-k">Ctrl N</kbd></button>
         <button class="item nav-fixe" data-act="palette" title="Rechercher un projet, un fil, une action (Ctrl+K)"><i data-i="search"></i><span class="lbl">Rechercher</span><kbd class="nav-k">Ctrl K</kbd></button>
         <button class="item rail-only rc-nav" data-nav="recents" title="Récents : tes dernières conversations, par état" aria-label="Récents"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="lbl">Récents</span><b class="rc-badge" id="nav-recents-n" hidden></b></button>
@@ -105,10 +108,12 @@
       <div class="ap-chemin muted" id="ap-chemin"></div>
       <div class="ap-b" id="ap-b"></div>
     </section>
-    <div id="ap-resize" title="Glisser pour redimensionner"></div>
+    <div id="ap-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Largeur de la conversation et de l’aperçu" title="Redimensionner l’aperçu · double-clic pour rétablir"></div>
 
     <!-- Zone centrale -->
     <main id="main">
+      <div id="side-resize" class="espace-separateur" role="separator" aria-controls="side" aria-orientation="vertical" aria-label="Largeur de la navigation" title="Redimensionner la navigation · double-clic pour rétablir" tabindex="0" hidden></div>
+      <div id="right-resize" class="espace-separateur" role="separator" aria-orientation="vertical" aria-label="Largeur du volet droit" title="Redimensionner le volet droit · double-clic pour rétablir" tabindex="0" hidden></div>
       <header id="top">
         <button class="icon-btn mobile-only rc-menu" data-act="toggle-side" aria-label="Projets et fils"><i data-i="menu"></i><b class="rc-badge" id="rc-menu-n" hidden></b></button>
         <nav id="crumbs"></nav>
@@ -116,6 +121,7 @@
         <div class="top-right">
           <span id="abs-haut" class="abs-haut"></span>
           <button class="icon-btn attente-btn" data-attente-ouvrir title="En attente de toi" aria-label="En attente de toi" aria-haspopup="dialog" aria-expanded="false" aria-controls="attente-pop"><i data-i="bell"></i><b id="attente-top" hidden></b></button>
+          <button type="button" class="icon-btn" data-terminal-ouvrir hidden aria-label="Terminal du fil" title="Terminal du fil" aria-expanded="false" aria-controls="terminal-fil"><span aria-hidden="true">&gt;_</span> Terminal</button>
           <span id="live" class="live" title="Connexion en direct"></span>
           <button class="icon-btn" data-act="toggle-right" title="Panneau de droite (Ctrl+.)"><i data-i="panel"></i></button>
         </div>
@@ -124,6 +130,7 @@
       <section id="view"></section>
 
       <form id="composer" autocomplete="off">
+        <div id="saisie-resize" role="separator" aria-controls="input" aria-orientation="horizontal" aria-label="Hauteur de la saisie" title="Redimensionner la saisie · double-clic pour rétablir" tabindex="0"></div>
         <div class="comp-box">
           <div id="pj" hidden></div>
           <textarea id="input" rows="1" placeholder="Écris à Jacquard…"></textarea>
@@ -141,9 +148,9 @@
             <button type="button" class="chip" id="incognito" title="Incognito : aucun contexte personnel (Ctrl+I)"><i data-i="eye"></i><span>Contexte perso</span></button>
             <button type="button" class="icon-btn l4-cote-chip" data-l4-cote-ouvrir title="Question à côté (/side) : l’agent répond dans un panneau, sans toucher au fil" aria-label="Question à côté"><i data-i="chat"></i></button>
             <span class="grow"></span>
-            <!-- Rond d’usage, à gauche de « Joindre » (demande de l’utilisateur, 29/11) --><button class="icon-btn quota-rond" id="quota-rond" title="Contexte du fil et quotas" aria-label="Contexte du fil et quotas" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="qr-fond" cx="10" cy="10" r="7"/><circle class="qr-arc" cx="10" cy="10" r="7"/></svg><b class="qr-ctx" hidden></b></button>
+            <!-- Rond d’usage, à gauche de « Joindre » (demande de l’utilisateur, 29/11) --><button type="button" class="icon-btn quota-rond" id="quota-rond" title="Contexte du fil et quotas" aria-label="Contexte du fil et quotas" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="qr-fond" cx="10" cy="10" r="7"/><circle class="qr-arc" cx="10" cy="10" r="7"/></svg><b class="qr-ctx" hidden></b></button>
             <button type="button" class="icon-btn" id="joindre" title="Joindre : photo, image ou fichier (aussi Ctrl+V et glisser-déposer)" aria-label="Joindre"><i data-i="clip"></i></button><input type="file" id="pj-input" multiple hidden><input type="file" id="pj-photo" accept="image/*,video/*" multiple hidden><input type="file" id="pj-camera" accept="image/*" capture="environment" hidden>
-            <button type="button" class="icon-btn" id="mic" title="Dicter (Ctrl+Espace ; Ctrl+Alt+D depuis n'importe où)"><i data-i="mic"></i></button><button type="button" class="icon-btn" id="mic-choix" title="Choisir le micro (aussi clic droit sur le micro)" aria-label="Choisir le micro" aria-haspopup="menu">▾</button>
+            <button type="button" class="icon-btn" id="mic" title="Dicter (Ctrl+Espace ; Ctrl+Alt+D depuis n'importe où)"><i data-i="mic"></i></button><button type="button" class="icon-btn" id="mains-libres" hidden aria-pressed="false" title="Mains libres : je t’écoute, j’envoie après un court silence, puis je réécoute après la réponse. Dis « stop » pour couper.">∞</button><button type="button" class="icon-btn" id="mic-choix" title="Choisir le micro (aussi clic droit sur le micro)" aria-label="Choisir le micro" aria-haspopup="menu">▾</button>
             <button type="submit" class="send" id="send" title="Envoyer (Entrée)"><i data-i="up"></i></button>
             <button type="button" class="send stop" id="stop" title="Arrêter (Échap)" hidden><i data-i="square"></i></button>
           </div>
@@ -153,7 +160,6 @@
 
     <!-- Panneau de droite : un seul flux (web/panneau-droit.js) : à toi, en cours, récent, plus ancien -->
     <aside id="right" aria-label="Panneau de droite">
-      <div id="right-resize" title="Glisser pour élargir ou rétrécir le panneau (double-clic : largeur d'origine)" aria-hidden="true"></div>
       <div class="right-h"><span class="right-titre">Fils</span><span class="grow"></span><button class="icon-btn" data-act="toggle-right" title="Fermer le panneau (Ctrl+.)" aria-label="Fermer le panneau"><i data-i="x"></i></button></div>
       <div id="right-body"></div>
     </aside>

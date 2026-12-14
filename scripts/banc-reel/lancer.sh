@@ -30,6 +30,9 @@ PHRASE=${BANC_PHRASE:-phrase du banc reel de nuit}
 JETON_BAC=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 U="1000:10"
 log() { echo "[banc $(date +%T)] $*"; }
+# Banc à la demande (demandes.sh) lancé en root par le planificateur : la copie de travail doit appartenir à $U, sinon les
+# conteneurs du banc (--user $U) ne peuvent pas y écrire (08/12 : « copie de la base impossible », lot 28). Sans effet hors root.
+droits() { [ "$(id -u)" = 0 ] && chown -R $U $RUN 2>/dev/null; return 0; }
 
 nettoyer() {
   for c in banc-robot banc-jacquard banc-bac banc-google banc-proxy; do docker rm -f $c >/dev/null 2>&1; done
@@ -43,6 +46,7 @@ log "copie de travail : $RUN (code : $CODE, scénarios : $SCEN)"
 tar -C "$CODE" -cf - server web prompts plugin scripts config package.json test | tar -C $RUN/code -xf -
 mkdir -p $RUN/code/data
 cp $J/code/config/local.yaml $RUN/code/config/local.yaml.reel 2>/dev/null
+droits
 
 # ---------- 2. Base : copie cohérente (lecture seule sur la base en service) ----------
 docker run --rm --user $U -v $J/etat:/src -v $RUN/inst:/dst --entrypoint node $IMG -e "
@@ -52,6 +56,7 @@ docker run --rm --user $U -v $RUN/code:/app -v $J/code/node_modules:/app/node_mo
 
 # ---------- 3. Dossiers : copies et dossiers fictifs ----------
 mkdir -p $RUN/mnt/Projets $RUN/mnt/Brut $RUN/mnt/Administratif $RUN/mnt/Etudes/Cours
+droits
 cp -a $H/Projets/jacquard $RUN/mnt/Projets/jacquard
 cp -a $H/Suivi $RUN/mnt/Suivi
 cp -a $H/Travail $RUN/mnt/Travail

@@ -23,11 +23,11 @@ export function installerExecuteursNas(EXECUTEURS, root) {
  * action : services_nas | docker_nas | mes_capacites. Rend [code, corps].
  * ctx : { root, from, th, proprio, accords, agentQuota, sensible }
  */
-export async function routeNas(action, b, { root, from, th, proprio, accords, agentQuota, sensible = false, db = null, journalGarde = null, incognito = false }) {
+export async function routeNas(action, b, { root, from, th, proprio, accords, agentQuota, base = null, clientNas = null, sensible = false, db = null, journalGarde = null, incognito = false }) {
   if (action === 'mes_capacites') return [200, lireCapacites(root, { domaine: String(b.domaine || '') })];
   if (sensible) return [403, { error: 'projet sensible : pas de services du NAS ni de Docker depuis ce projet (les données sortiraient du projet)' }];
   if (action === 'services_nas') {
-    const S = services(root);
+    const S = clientNas ?? services(root);
     if (!b.service) { const cles = cles_(root).etat(); return [200, cles.length ? { ...S.etat(), services_a_cle: cles } : S.etat()]; }
     if (agentQuota(from, 'services_nas', 300)) return [429, { error: 'trop d’appels aux services du NAS cette heure-ci' }];
     // Services par clé API (lot D, server/services-cles.mjs) : déclarés dans config/services-cles.yaml, lecture seule,
@@ -45,11 +45,13 @@ export async function routeNas(action, b, { root, from, th, proprio, accords, ag
     }
     try {
       const { ACTIONS } = await import('./services-nas.mjs');
-      const ecriture = !!ACTIONS[b.service]?.ecriture?.[b.action];
+      const libre = ACTIONS[b.service]?.libre?.includes(b.action);
+      const ecriture = libre || Object.hasOwn(ACTIONS[b.service]?.ecriture || {}, b.action);
       if (!ecriture) return [200, await S.lire(String(b.service), String(b.action || ''), b)];
       if (agentQuota(from, 'services_nas_ecriture', 20)) return [429, { error: 'trop de propositions cette heure-ci' }];
+      if (libre) return [200, await S.agirLibre(String(b.service), String(b.action), b, base)];
       const p = await S.preparerEcriture(String(b.service), String(b.action), b);
-      const r = accords.deposer({ proprio, from, th, outil: 'service_nas_ecrire', input: p.input, phrase: p.phrase, raison: b.raison ? `Services du NAS : ${String(b.raison).slice(0, 200)}` : 'Services du NAS : modification proposée par un agent', cible: p.phrase });
+      const r = accords.deposer({ proprio, from, th, outil: 'service_nas_ecrire', suppression: p.input.action === 'supprimer', input: p.input, phrase: p.phrase, raison: b.raison ? `Services du NAS : ${String(b.raison).slice(0, 200)}` : 'Services du NAS : modification proposée par un agent', cible: p.phrase });
       return [200, { ok: false, en_attente: true, demande: r.numero, info: r.texte }];
     } catch (e) {
       return [e instanceof ErreurService && ['argument', 'action', 'inconnu', 'deja', 'introuvable', 'ecriture'].includes(e.code) ? 400 : e instanceof ErreurService && ['cle_absente', 'coupe'].includes(e.code) ? 503 : 502, { error: e.message }];
@@ -60,7 +62,7 @@ export async function routeNas(action, b, { root, from, th, proprio, accords, ag
     try {
       const r = await docker(root).agir(String(b.action || ''), b, { projet: from, fil: th });
       if (r.carte) {
-        const d = accords.deposer({ proprio, from, th, outil: 'docker_nas_agir', input: r.carte.input, phrase: r.carte.phrase, raison: b.raison ? `Docker : ${String(b.raison).slice(0, 200)}` : 'Docker : action qui demande ton accord (classe du conteneur)', cible: r.carte.phrase });
+        const d = accords.deposer({ proprio, from, th, outil: 'docker_nas_agir', suppression: r.carte.input.action === 'supprimer', input: r.carte.input, phrase: r.carte.phrase, raison: b.raison ? `Docker : ${String(b.raison).slice(0, 200)}` : 'Docker : action qui demande ton accord (classe du conteneur)', cible: r.carte.phrase });
         return [200, { ok: false, en_attente: true, demande: d.numero, info: d.texte }];
       }
       return [200, r.resultat];

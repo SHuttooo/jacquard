@@ -85,12 +85,24 @@ export function classerLot({ fichiers = [], lignes = 0, noyau = [], reglages = R
  * quota d'Évolution dépassé → mode réduit (un seul), tracé ; sinon deux, de familles différentes. Pur.
  * → { relecteurs, secours, mode, effort, raisons }
  */
-export function choisirRelecteurs({ codeur, taille = 'important', quotaDepasse = false, reglages = REGLAGES_RELECTURE, types = {} } = {}) {
+export function choisirRelecteurs({ codeur, taille = 'important', quotaDepasse = false, reglages = REGLAGES_RELECTURE, types = {}, fournisseursActifs = null, admissible = () => true } = {}) {
   const fam = familleDe(codeur, types) || 'inconnu';
   const base = (reglages.relecteurs?.[fam] || reglages.ordre || []).map(selectionDe).filter(Boolean);
   const vus = new Set(); const liste = [];
-  for (const s of [...base, ...(reglages.ordre || []).map(selectionDe)]) { const f = familleDe(s, types); if (f === fam || vus.has(f)) continue; vus.add(f); liste.push(s); }
+  // 09/12 (L’utilisateur : « tout sur ChatGPT », Gemini sans quota) : exclus = familles jamais relectrices (réglage temporaire) ;
+  // meme_famille = un relecteur de la famille du codeur est permis s'il a un AUTRE modèle (ex. codé par Sol, relu par Astra).
+  // Sans ces réglages : inchangé (jamais la famille du codeur).
+  const exclus = new Set((reglages.exclus || []).map(x => String(x).toLowerCase()));
+  const modele = x => String(x || '').split(':').slice(1).join(':').trim();
+  const memeOk = s => !!reglages.meme_famille && !!modele(s) && modele(s) !== modele(selectionDe(codeur) || '');
+  for (const s of [...base, ...(reglages.ordre || []).map(selectionDe)]) { if (!s || (fournisseursActifs && !fournisseursActifs.includes(s.split(':')[0]))) continue; const f = familleDe(s, types); if (exclus.has(f) || !admissible(s)) continue; if (f === fam && !memeOk(s)) continue; const cle = f === fam ? s : f; if (vus.has(cle)) continue; vus.add(cle); liste.push(s); }
   const raisons = [];
+  if (fournisseursActifs?.length === 1 && familleDe(fournisseursActifs[0], types) === fam && fam === 'codex' && modele(codeur)
+      && !exclus.has(fam)) {
+    const autre = modele(codeur) === 'gpt-6.2-astra' ? 'gpt-6.2-sol' : 'gpt-6.2-astra';
+    const selection = `${fournisseursActifs[0]}:${autre}`;
+    if (admissible(selection)) return { relecteurs: [selection], secours: [], mode: 'meme_famille', effort: reglages.effort, raisons: ['relecture par le même fournisseur avec un autre modèle, sur décision de l’utilisateur'], codeur: fam };
+  }
   if (taille === 'petit') {
     const pref = liste.find(s => familleDe(s, types) === reglages.petit_relecteur) || liste[0];
     raisons.push(`petit lot : un seul relecteur (${pref}), effort ${reglages.effort_petit}`);
@@ -134,7 +146,8 @@ export function lignesParFichier(diff) {
 }
 
 // ---------------------------------------------------------------- Consignes et lecture des réponses
-export const SYSTEME_RELECTEUR = `Tu relis un lot de code de Jacquard (assistant personnel, Node 24 ESM, français partout) AVANT sa livraison. Tu n'as que la fiche et le diff : tu ne modifies rien, tu n'exécutes rien, tu n'ouvres aucun fichier. Cherche : bug, régression, écart avec la fiche (périmètre strict : rien hors du sujet), sécurité affaiblie ou action vers l'extérieur, secret ou donnée personnelle, test absent ou faux.
+import { GRILLE } from './exigences-lot.mjs';
+export const SYSTEME_RELECTEUR = `Tu relis un lot de code de Jacquard (assistant personnel, Node 24 ESM, français partout) AVANT sa livraison. Tu n'as que la fiche et le diff : tu ne modifies rien, tu n'exécutes rien, tu n'ouvres aucun fichier. ${GRILLE}
 Classe CHAQUE remarque :
 - [BLOQUANTE] : bug, régression, test faux ou qui ne prouve rien, sécurité affaiblie, secret, ou la fiche n'est PAS corrigée par ce lot.
 - [EXTENSION] : périmètre plus large que la fiche, cas voisin non demandé, amélioration, test en plus, style. Une extension ne bloque pas le lot : elle devient une fiche à part.
@@ -147,6 +160,7 @@ export function promptRelecture({ fiche = {}, morceau = '', i = 0, n = 1, tronqu
   return [`# Fiche ${fiche.id || ''} : ${String(fiche.titre || '').slice(0, 300)}`,
     fiche.constat ? `Constat : ${String(fiche.constat).slice(0, 800)}` : '', fiche.proposition ? `Piste : ${String(fiche.proposition).slice(0, 500)}` : '',
     fiche.exigences ? `# Exigences cochées par le codeur (vérifie-les sur le diff ; une exigence dite FAIT mais absente du diff est BLOQUANTE)\n${String(fiche.exigences).slice(0, 1500)}` : '',
+    ...(fiche.suiviRemarques || []).map(({ texte, preuve }, i) => `Vérifie R${i + 1} sur le diff : ${texte}\nPreuve fournie : ${preuve}`),
     `# Diff${n > 1 ? ` (morceau ${i + 1}/${n}${tronque ? ', la suite est tronquée' : ''})` : tronque ? ' (tronqué)' : ''}`, '```diff', morceau, '```',
     'Relis selon tes consignes. Termine par la ligne VERDICT.'].filter(Boolean).join('\n');
 }
@@ -329,10 +343,10 @@ export function consigneSecondePasse({ fusion = [], decision = {}, passe = 2, lo
   const L = [`Seconde passe (relecture croisée${lot ? ` du lot ${lot}` : ''}${fiche ? `, fiche ${fiche}` : ''}) : les relecteurs d'autres IA demandent des corrections${decision.raison ? ` (${String(decision.raison).slice(0, 400)})` : ''}.`,
     'Remarques fusionnées (dédoublonnées, toutes gardées) :'];
   const aCorriger = fusion.filter(x => x.classe !== 'extension'), ext = fusion.filter(x => x.classe === 'extension');
-  for (const x of aCorriger) L.push(`- ${x.commune ? `[faite par ${x.moteurs.join(' et ')}]` : `[isolée, ${x.moteurs[0]} : VÉRIFIE-LA dans le code avant de corriger ; si elle est fausse, dis pourquoi dans ton bilan]`} ${x.texte}`);
+  for (const [i, x] of aCorriger.entries()) L.push(`- R${i + 1} : ${x.commune ? `[faite par ${x.moteurs.join(' et ')}]` : `[isolée, ${x.moteurs[0]} : VÉRIFIE-LA dans le code avant de corriger ; si elle est fausse, dis pourquoi dans ton bilan]`} ${x.texte}`);
   if (!aCorriger.length) L.push('- (aucune remarque détaillée : relis la raison du verdict)');
   if (ext.length) L.push(`Extensions (NE PAS les faire dans ce lot : elles sont mises en fiche à part) : ${ext.map(x => x.texte.slice(0, 160)).join(' ; ')}`);
-  L.push('Traite les remarques UNE PAR UNE : pour chacune, un test qui la montre (rouge avant ta correction), puis la correction, puis le test vert. Puis recoche la liste des exigences de la fiche (E1 : FAIT / NON FAIT / ÉCARTÉE).');
+  L.push('Dans le bilan, écris R1, R2… suivis de deux-points, de la ligne du diff et du chemin du test pour chaque remarque. Traite les remarques UNE PAR UNE : pour chacune, un test qui la montre (rouge avant ta correction), puis la correction, puis le test vert. Puis recoche la liste des exigences de la fiche (E1 : FAIT / NON FAIT / ÉCARTÉE).');
   L.push(`Corrige ce qui est fondé dans ton chantier, relance « node scripts/tests-cibles.mjs », commite. NE LIVRE PAS. C'est la seule seconde passe (passe ${passe}) : ensuite, échec et fiche mise de côté pour l’utilisateur. Termine par un bilan : remarque par remarque, corrigée / écartée (pourquoi).`);
   L.push(REGLE_FIN_DE_TOUR);
   return L.join('\n');
@@ -396,9 +410,9 @@ export function createAppelMoteur({ db = null, getProviders, disponible = p => p
     const sel = selectionDe(selection); const [id, model = ''] = String(sel || '').split(':');
     const debut = new Date().toISOString();
     const p = getProviders?.()?.byId?.[id];
-    if (!p) return { ok: false, indisponible: true, raison: `fournisseur « ${id} » absent`, debut, fin: debut };
+    if (!p || p.actif === false) return { ok: false, avantAppel: true, indisponible: true, raison: `fournisseur « ${id} » absent`, debut, fin: debut };
     const st = await disponible(p).catch(() => ({ ok: false }));
-    if (!st?.ok) return { ok: false, indisponible: true, raison: `${p.nom || id} indisponible${st?.detail ? ` : ${String(st.detail).slice(0, 120)}` : ''}`, debut, fin: new Date().toISOString() };
+    if (!st?.ok) return { ok: false, avantAppel: true, indisponible: true, raison: `${p.nom || id} indisponible${st?.detail ? ` : ${String(st.detail).slice(0, 120)}` : ''}`, debut, fin: new Date().toISOString() };
     const vide = mkdtempSync(join(tmpdir(), 'jacquard-relecteur-'));
     const t0 = Date.now(); let texte = '', usage = null;
     try {

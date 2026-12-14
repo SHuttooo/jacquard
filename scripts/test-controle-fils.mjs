@@ -164,9 +164,20 @@ try {
   check('tâches de fond reconnues (routine, Évolution, audit), directes non', estFondTache(taches[1]) && estFondTache(taches[2]) && estFondTache(taches[5]) && !estFondTache(taches[3]) && !estFondTache(taches[4]));
   check('file des tâches : les directes d’abord, ordre d’arrivée gardé', ordreFileTaches([{ id: 1 }, { id: 3 }, { id: 2 }, { id: 4 }], gt).map(o => o.x.id).join() === '3,4,1,2');
   const act = new Map([[1, 'a'], [2, 'b']]);
-  check('2 tâches de fond au travail : une tâche de Camille passe quand même (place en plus)', placeLibreTache(taches[3], { actives: act, max: 2, getTask: gt }));
+  check('le plafond reste strict, même pour une tâche directe', !placeLibreTache(taches[3], { actives: act, max: 2, getTask: gt }));
+  const iso = { actives: new Map([[1, 'a']]), chantiers: new Map([[1, '/chantier/1']]), max: 2 };
+  check('deux chantiers distincts du même projet passent', placeLibreTache({ project_id: 'a' }, { ...iso, chantier: '/chantier/2' }));
+  check('un chantier déjà occupé reste verrouillé', !placeLibreTache({ project_id: 'a' }, { ...iso, chantier: '/chantier/1' }));
+  check('une tâche partagée peut côtoyer un chantier isolé', placeLibreTache({ project_id: 'a' }, iso));
+  check('un chantier distinct reste soumis au plafond global', !placeLibreTache({ project_id: 'a' }, { ...iso, max: 1, chantier: '/chantier/2' }));
+  check('deux tâches dans le dossier partagé restent séquentielles', !placeLibreTache({ project_id: 'a' }, { ...iso, chantiers: new Map() }));
   check('…une tâche de fond, non', !placeLibreTache(taches[5], { actives: act, max: 2, getTask: gt }));
   check('…jamais deux tâches dans le même projet', !placeLibreTache({ id: 9, project_id: 'a', origine: 'proprio' }, { actives: act, max: 2, getTask: gt }));
+  const lots = { actives: new Map([[20, 'jacquard-next']]), chantiers: new Map([[20, '/chantier/20']]), max: 2 };
+  const lotSuivant = { id: 21, project_id: 'jacquard-next', origine: 'pilote-evolution:z' };
+  check('lots Évolution : plusieurs à la fois dans le même projet (chantier à chacun)', placeLibreTache(lotSuivant, { ...lots, chantier: '/chantier/21' }));
+  check('lots Évolution : comptés dans le plafond des tâches', !placeLibreTache(taches[1], { ...lots, max: 1 }));
+  check('tâche ordinaire sans chantier : une seule dans le dossier du projet', !placeLibreTache({ id: 9, project_id: 'a', origine: 'proprio' }, { actives: new Map([[1, 'a']]), max: 2 }));
   check('…places pleines de tâches directes : pas de place en plus', !placeLibreTache(taches[4], { actives: new Map([[3, 'c'], [9, 'z']]), max: 2, getTask: id => taches[id] || { origine: 'proprio' } }));
 
   // ======================= 3. #68 Architecture : « t'attend » seulement à raison =======================
@@ -256,8 +267,14 @@ try {
     if (/TACHE-T/.test(b) && /Suite automatique : ton tour précédent a été coupé/.test(dernier)) return repondre('Reprise faite. Rapport de preuve : TACHE-T terminée.');
     // Premier tour d'une tâche, conversation « HANG », suite de TACHE-U : ne répond jamais (coupé par le délai). Le reste
     // (vérificateur, résumés) : verdict complet.
-    if (/^# Tâche #\d+ : TACHE-[TU]/.test(dernier) || /^HANG/.test(dernier)) return req.on('close', () => {});
-    if (/TACHE-U/.test(b) && /^\(Suite automatique/.test(dernier)) return req.on('close', () => {});
+    if (/^# Tâche #\d+ : TACHE-[TU]/.test(dernier) || /^HANG/.test(dernier) ||
+        (/TACHE-U/.test(b) && /^\(Suite automatique/.test(dernier))) {
+      // LM Studio ouvre le flux avant de produire le premier jeton. Laisser ce flux ouvert
+      // exerce la coupure du modèle sans dépendre de l'attente des en-têtes HTTP.
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      return;
+    }
     return repondre('{"complet": true, "manque": [], "preuves": "ok", "regles_respectees": true}');
   }).listen(P.modele, '127.0.0.1');
   const B = `http://127.0.0.1:${P.srv}`;
@@ -265,8 +282,9 @@ try {
   const bin = join(dir, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "pas de claude ici" >&2\nexit 1\n'); chmodSync(join(bin, 'claude'), 0o755);
   const sdir = join(dir, 'srv'); mkdirSync(sdir);
+  // Le faux modèle n'appelle aucun outil. Le délai testé ne doit pas dépendre du démarrage des ponts MCP.
   const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'server', 'index.mjs')], {
-    env: { ...process.env, HOME, USERPROFILE: HOME, PATH: bin + delimiter + process.env.PATH, JACQUARD_TEST_DIR: sdir, JACQUARD_PORT: String(P.srv), JACQUARD_TEST_LMSTUDIO: `http://127.0.0.1:${P.modele}/v1`, JACQUARD_TEST_DELAI_TOUR_MS: '3000', JACQUARD_ACCORDS_RELANCER: '0' },
+    env: { ...process.env, HOME, USERPROFILE: HOME, PATH: bin + delimiter + process.env.PATH, JACQUARD_TEST_DIR: sdir, JACQUARD_PORT: String(P.srv), JACQUARD_TEST_LMSTUDIO: `http://127.0.0.1:${P.modele}/v1`, JACQUARD_TEST_DELAI_TOUR_MS: '3000', JACQUARD_TEST_SANS_PONTS_LOCAUX: '1', JACQUARD_ACCORDS_RELANCER: '0' },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let errSrv = ''; srv.stderr.on('data', d => { errSrv += d; });
@@ -285,9 +303,19 @@ try {
     const iCoupe = m.findIndex(x => x.role === 'assistant' && /⏹ Arrêté : délai/.test(x.content));
     const iSuite = m.findIndex(x => /^\(Suite automatique : ton tour précédent a été coupé/.test(x.content));
     check('#74 tâche coupée par le délai : la suite automatique part toute seule dans le même fil', iCoupe >= 0 && iSuite > iCoupe && m.some((x, i) => i > iSuite && /Reprise faite/.test(x.content)), JSON.stringify(m.map(x => [x.role, x.content.slice(0, 60)])));
-    await pause(1500);
-    const tt = (await f(`/api/projects/${prj.id}`)).taches?.find(x => x.id === T1.id);
-    check('…la tâche n’est pas restée « à faire » après la coupure, essai non compté pour la reprise', tt && tt.etat !== 'a_faire' && tt.essais === 1, tt);
+    // Le vérificateur peut remettre le compteur à zéro. Lire les numéros d’essai au démarrage des deux tours.
+    const activite = await f(`/api/activity?project=${prj.id}&thread=${th}&limit=50`);
+    const essais = Object.values(activite).flatMap(a => a?.texte?.match(new RegExp(`^Tâche #${T1.id} : essai (\\d+) sur `))?.[1] || []);
+    check('…premier tour et reprise automatique comptent pour un seul essai', essais.length === 2 && essais.every(n => n === '1'), essais);
+    // La vérification garde le dossier partagé occupé. Attendre sa fin avant de chronométrer le scénario suivant.
+    let tt;
+    const finVerification = Date.now() + 45000;
+    do {
+      tt = (await f(`/api/projects/${prj.id}`)).taches?.find(x => x.id === T1.id);
+      if (tt && !['en_cours', 'verification'].includes(tt.etat)) break;
+      await pause(250);
+    } while (Date.now() < finVerification);
+    if (!tt || ['en_cours', 'verification'].includes(tt.etat)) throw new Error('La première tâche occupe encore le dossier après 45 s.');
     // Deux coupures d'affilée : une seule reprise, puis arrêt clair.
     const T2 = await f('/api/tasks', { method: 'POST', body: { project_id: prj.id, titre: 'TACHE-U', consigne: 'TACHE-U : long travail.', lancer: true, sel: 'lmstudio:faux' } });
     let t2 = null;
@@ -304,7 +332,9 @@ try {
     await pause(5000); // plus que le délai du tour (3 s) : aucune reprise automatique ne doit partir
     const apres = await f('/api/en-cours');
     const t3 = (await f('/api/projects/jacquard')).taches?.find(x => x.id === T3.id);
-    check('#70 Tout arrêter (instance réelle) : il y avait du travail, plus rien ne tourne 5 s après', avant.agents?.length >= 2 && ta.status === 200 && !apres.agents?.length, JSON.stringify({ avant: avant.agents?.map(a => a.titre), apres: apres.agents?.map(a => a.titre), ta }));
+    // Le panneau montre aussi les fils qui attendent Camille, sans travail ni tour en file.
+    const auTravail = agents => (agents || []).filter(a => a.etat === 'en_cours' || a.etat === 'file');
+    check('#70 Tout arrêter (instance réelle) : il y avait du travail, plus rien ne tourne 5 s après', auTravail(avant.agents).length >= 2 && ta.status === 200 && Array.isArray(apres.agents) && !auTravail(apres.agents).length, JSON.stringify({ avant: avant.agents, apres: apres.agents, ta }));
     check('…la tâche est annulée (pas « bloquée », pas relancée)', t3?.etat === 'annule', t3);
     const mc = await msgsDe(c.id);
     check('…la conversation arrêtée n’a pas repris seule (aucune suite automatique)', !mc.some(x => /Suite automatique/.test(x.content)) && /⏹/.test(mc.filter(x => x.role === 'assistant').at(-1)?.content || ''), JSON.stringify(mc.map(x => x.content.slice(0, 50))));

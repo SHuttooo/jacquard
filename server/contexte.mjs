@@ -1,4 +1,5 @@
 // Dossiers de projet et prompt système : qui est l’utilisateur (sauf incognito), règles, projet, niveau de sécurité.
+import { estFilCodeSolo } from './carnet.mjs';
 import { trouverInstructions, indexInstructions } from './instructions-projet.mjs';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,6 +22,9 @@ export const CONSIGNE_MEMORISER = "Quand tu dois retenir quelque chose (« garde
 // milliers de jetons de contexte, le Pilote (Opus) a écrit ses phrases entre deux outils en anglais. Rappel fixe, en DERNIER
 // bloc du prompt système (le préfixe reste stable pour le cache).
 export const RAPPEL_LANGUE = "# Langue (rappel)\nTout ce que tu écris est en français : réponses, comptes rendus, et aussi les courtes phrases entre deux outils (jamais « The build ran… », « Now fix… », « Let me… »). Garde en anglais seulement le code, les commandes, les noms propres et les citations exactes.";
+const MEMOIRE_INITIALE = `# Mémoire du projet\n\nCe que l'agent doit retenir d'une session à l'autre (préférences, décisions, pièges).\n\n`;
+const contexteInitial = (p, id) => `# ${p?.name || id}\n\n## But\n${p?.but || '(à préciser)'}\n\n## Contexte\n${p?.description || '(à compléter par Jacquard)'}\n\n## Règles propres au projet\n- (aucune pour l'instant)\n`;
+
 export function createContexte({ root, projetsDir, profilFiles = [], db, getRegles, racines = [], chemins = {}, langue = () => 'en' }) {
   // Langue des réponses (jacquard.langue) : les consignes internes restent en français, l'utilisateur est servi dans sa langue.
   const consigneLangue = () => (langue() === 'fr' ? '' : '# Language\nAlways write to the user in English (replies, cards, thread titles, deliverables), unless the user writes to you in another language: then answer in that language. These internal instructions are in French; that does not change the language you use with the user.');
@@ -45,11 +49,10 @@ export function createContexte({ root, projetsDir, profilFiles = [], db, getRegl
     if (!existsSync(join(d, 'CONTEXTE.md'))) {
       mkdirSync(join(d, 'donnees'), { recursive: true });
       const p = db.getProject(id);
-      writeFileSync(join(d, 'CONTEXTE.md'),
-        `# ${p?.name || id}\n\n## But\n${p?.but || '(à préciser)'}\n\n## Contexte\n${p?.description || '(à compléter par Jacquard)'}\n\n## Règles propres au projet\n- (aucune pour l'instant)\n`, 'utf8');
+      writeFileSync(join(d, 'CONTEXTE.md'), contexteInitial(p, id), 'utf8');
       writeFileSync(join(d, 'journal.md'), `# Journal — ${p?.name || id}\n\n`, 'utf8');
     }
-    if (!existsSync(join(d, 'memoire.md'))) writeFileSync(join(d, 'memoire.md'), `# Mémoire du projet\n\nCe que l'agent doit retenir d'une session à l'autre (préférences, décisions, pièges).\n\n`, 'utf8');
+    if (!existsSync(join(d, 'memoire.md'))) writeFileSync(join(d, 'memoire.md'), MEMOIRE_INITIALE, 'utf8');
     return d;
   }
 
@@ -161,14 +164,22 @@ Tu es tout en haut : tu fais faire, et tu suis.
       if (!proj.parent_id) {} else if (false) parts.push('# Ton rôle : Jacquard\nTu es Jacquard, tout en haut. Tu reçois les demandes de l’utilisateur, tu les ranges dans le bon projet ou tu en crées un (creer_projet, avec une architecture adaptée), et tu l\'y emmènes (ouvrir_projet). Sous toi, chaque projet a un Pilote. Tu peux changer l\'architecture d\'un projet (changer_architecture) quand l’utilisateur le demande.');
       else {
         const a = getRegles().architectures?.[proj.architecture || 'pilote'];
-        parts.push(`# Ton rôle : Pilote du projet « ${proj.name} »\nTu es le Pilote : le Jacquard de ce projet, sous Jacquard. Architecture : ${a?.nom || proj.architecture}. ${a?.consigne || ''}\nTu peux créer des sous-projets (creer_projet) quand un sujet le mérite, et changer l'architecture (changer_architecture) si l’utilisateur le demande.`);
+        parts.push(`# Ton rôle : Pilote du projet « ${proj.name} »\nTu es le Pilote : le Jacquard de ce projet, sous Jacquard. Architecture : ${a?.nom || proj.architecture}. ${a?.consigne || ''}\nTu peux créer des sous-projets (creer_projet) quand un sujet le mérite, et changer l'architecture (changer_architecture) si l’utilisateur le demande.\nBoucle : tant que ton plan n'est pas fini, ne finis jamais un tour avec zéro fil au travail. Un rappel n'est pas du travail : si tes fils attendent (poste, images, réponse de l’utilisateur), lance une autre étape du plan qui n'attend rien ; s'il n'en reste aucune, programme un rappel. Marque les étapes qui attendent (plan_du_fil, attend: poste | images | proprio). Jacquard te réveille de toute façon sur l'étape suivante si tu t'arrêtes.`);
       }
     }
     // Fiche d'environnement du projet (Windows ↔ Ubuntu, ROS…) : montrée à l'agent au début de chaque fil (A13).
     { const env = resumeEnvironnement(lireEnvironnement(projectDir(project_id))); if (env) parts.push(env); }
     // Catalogue des capacités de l'atelier (30/11) : une ligne par capacité → outil ; mode d'emploi à la demande (chercher_outil, skill).
-    { const at = blocCatalogue(root, { coordinateur: threadKind === 'coordinateur' && !!proj && !proj.parent_id }); if (at) parts.push(at); }
-    { const ca = blocCapacites(root); if (ca) parts.push(ca); } // ce que Jacquard sait faire (docs/capacites.md, 01/12)
+    const filCode = codeSeul && threadKind !== 'coordinateur';
+    if (filCode) {
+      // Le catalogue du rôle est déjà consultable avec chercher_outil.
+      parts.push("Atelier fichiers et médias : chercher_outil liste tes outils et leur mode d'emploi. Vérifie le rendu avant de conclure.");
+    } else {
+      const at = blocCatalogue(root, { coordinateur: threadKind === 'coordinateur' && !!proj && !proj.parent_id });
+      if (at) parts.push(at);
+    }
+    const ca = blocCapacites(root, { court: filCode });
+    if (ca) parts.push(ca);
     parts.push('# Écrire des réponses cliquables\nL\'interface rend cliquable : les chemins de fichiers entre backticks, relatifs au projet (`donnees/plan.md`, avec `:ligne` si utile), les numéros de tâche (#12), les liens en URL complète (https://…), les hash de commit entre backticks et les adresses mail. Cite-les toujours sous cette forme, sans les déguiser.');
     parts.push('# Images et mise en page (réponses et fichiers .md)\nImage : `![légende](images/photo.jpg)` (chemin relatif au dossier du fichier .md ; dans une réponse, relatif au dossier du projet). Mise en page, HTML limité à : `<figure class="cote"><img src="…" alt="…" width="240"><figcaption>légende</figcaption></figure>` (légende à côté ; sans classe : légende dessous ; `centre` : centrée), `<div class="img-g">` ou `<div class="img-d">` (image à gauche ou à droite, texte qui l\'entoure, fermer par `</div>`), `<div class="galerie">` (vignettes côte à côte). Tableau avec images : une image par cellule. Graphe : bloc ```mermaid. Tout autre HTML est affiché en texte.');
     parts.push('# Contexte chargé à la demande\nTon prompt ne contient que des index et des versions courtes (profil, CONTEXTE.md, mémoire, liste des projets et des skills). Pour le détail : lire_profil, lire_memoire, fiche_projet, lire_skill (ou la lecture du fichier). Ne charge que ce qui sert à la demande en cours.');
@@ -217,9 +228,13 @@ Tu es tout en haut : tu fais faire, et tu suis.
     const chain = db.ancestors(project_id);
     const proj = chain[chain.length - 1];
     if (!proj) return '';
+    const codeSolo = estFilCodeSolo(chain, threadKind);
     const maxCtx = R().contexte_court_car || 2500, maxMem = R().memoire_courte_car || 1500;
-    const ctx = read(join(projectDir(proj.id), 'CONTEXTE.md'));
-    const mem = read(join(projectDir(proj.id), 'memoire.md'));
+    const contexteLu = read(join(projectDir(proj.id), 'CONTEXTE.md'));
+    const memoireLue = read(join(projectDir(proj.id), 'memoire.md'));
+    // Seuls les gabarits livrés, strictement vides, peuvent être omis.
+    const ctx = codeSolo && !proj.but && !proj.description && contexteLu.replace(/\r\n/g, '\n') === contexteInitial(proj, proj.id) ? '' : contexteLu;
+    const mem = codeSolo && memoireLue.replace(/\r\n/g, '\n') === MEMOIRE_INITIALE ? '' : memoireLue;
     // Héritage (01/12, mémoire « en arbre ») : la mémoire longue des niveaux au-dessus (Jacquard, projet parent…) est redonnée,
     // en court, du plus haut au plus proche. Un modèle vide (créé avec le projet) n'est pas recopié.
     const vide = t => !t.replace(/^# Mémoire du projet\s*\n+(Ce que l'agent doit retenir[^\n]*\n*)?/, '').trim();
@@ -228,7 +243,7 @@ Tu es tout en haut : tu fais faire, et tu suis.
     if (herite.length) parts.push(`# Mémoire héritée des niveaux au-dessus (lecture ; lire_memoire avec le projet pour le texte complet)\n${herite.map(x => `## ${x.p.name} (id « ${x.p.id} »)\n${x.t.replace(/^# [^\n]*\n+/, '').slice(0, 700)}${x.t.length > 700 ? '\n(…abrégée)' : ''}`).join('\n\n')}`);
     let sujets = []; try { sujets = readdirSync(join(projectDir(proj.id), 'memoire')).filter(f => /\.md$/i.test(f)).map(f => f.replace(/\.md$/i, '')); } catch {}
     if (sujets.length) parts.push(`# Sujets de la mémoire du projet (un fichier par sujet, lire_memoire avec « sujet »)\n${sujets.slice(0, 40).join(', ')}`);
-    parts.push(`# Mémoire du projet (memoire.md)\n${mem.length > maxMem ? mem.slice(0, maxMem) + `\n(…mémoire abrégée, ${mem.length} caractères : lire_memoire donne le texte complet)` : mem}\n${CONSIGNE_MEMORISER} Un sujet qui grossit (une personne, un outil, une procédure) va dans son propre fichier memoire/<sujet>.md, et memoire.md reste une carte courte qui le cite. Ce qui vaut pour tous les projets va dans la mémoire du projet parent (ou de Jacquard), pas ici.`);
+    parts.push(`# Mémoire du projet (memoire.md)\n${mem.length > maxMem ? mem.slice(0, maxMem) + `\n(…mémoire abrégée, ${mem.length} caractères : lire_memoire donne le texte complet)` : mem}\n${codeSolo ? 'Pour mémoriser, suis la consigne memoriser du système.' : CONSIGNE_MEMORISER} Un sujet qui grossit (une personne, un outil, une procédure) va dans son propre fichier memoire/<sujet>.md, et memoire.md reste une carte courte qui le cite. Ce qui vaut pour tous les projets va dans la mémoire du projet parent (ou de Jacquard), pas ici.`);
     if (racines.length && chain[0]?.owner_id === 'proprio' && !proj.sensible && !incognito && !(threadKind === 'coordinateur' && !proj.parent_id)) parts.push(`# Dossiers de l’utilisateur (NAS)\n${racines.map(r => `- \`${r.reel}\` (${r.nom}) : ${r.droit === 'ecriture' ? 'lecture et écriture' : r.droit === 'lecture' ? 'lecture seule' : "noms des fichiers seulement ; lire un fichier demande l'accord de l’utilisateur"}`).join('\n')}\nRègles : lis d'abord le LISEZMOI.md du dossier où tu ranges. Tu ne supprimes, ne déplaces et n'écrases jamais rien (Edit pour modifier : une copie est gardée). Brut = l'archive brute (conversations, journaux) : on la lit, on n'y écrit jamais. Suivi = ce que l’utilisateur fait (journal, parcours, profil) : des faits courts avec leur source.`);
     // « Jacquard — évolution » (jacquard-next) n'est pas un sous-projet ordinaire : c'est le N-1 de Jacquard, présenté à part.
     const kids = db.children(proj.id).filter(k => k.id !== 'jacquard-next');
@@ -245,7 +260,9 @@ Tu es tout en haut : tu fais faire, et tu suis.
     // Instructions du dépôt (AGENTS.md, CLAUDE.md, GEMINI.md) : index seulement, texte avec lire_instructions (lot 2).
     if (!(threadKind === 'coordinateur' && !proj.parent_id)) { const ix = indexInstructions(trouverInstructions([projectDir(project_id), dossierTravail(project_id)])); if (ix) parts.push(ix); }
     // Plan du fil (server/plan-fil.mjs) : la liste d'étapes que l’utilisateur voit épinglée en haut de la conversation.
-    if (!(threadKind === 'coordinateur' && !proj.parent_id)) parts.push(`# Plan du fil\nTout fil de travail a un plan dès son premier tour (3 à 8 étapes, verbe + objet) : l’utilisateur le voit dans le fil et en survolant le fil depuis la barre ou le fil parent. TodoWrite si tu l'as, sinon plan_du_fil (action « definir » au début, puis « etape » : en_cours en commençant, fait dès que c'est fini ; une seule étape en cours). Le plan est copié dans PLAN.md à côté de ton CARNET.md : le carnet dit le pourquoi (but, décisions), le plan dit les étapes, ne les répète pas dans le carnet. Pour un sous-fil que tu lances, donne-lui ses premières étapes dans la demande. Seule exception : une réponse en un seul tour sans travail.`);
+    // Le carnet donne la marche à suivre si le fil n'a pas encore de plan.
+    if (codeSolo && !incognito) parts.push("Pour un travail de plusieurs tours, suis ton plan avec plan_du_fil. PLAN.md en conserve les étapes à côté du carnet.");
+    else if (!(threadKind === 'coordinateur' && !proj.parent_id)) parts.push(`# Plan du fil\nTout fil de travail a un plan dès son premier tour (3 à 8 étapes, verbe + objet) : l’utilisateur le voit dans le fil et en survolant le fil depuis la barre ou le fil parent. TodoWrite si tu l'as, sinon plan_du_fil (action « definir » au début, puis « etape » : en_cours en commençant, fait dès que c'est fini ; une seule étape en cours). Le plan est copié dans PLAN.md à côté de ton CARNET.md : le carnet dit le pourquoi (but, décisions), le plan dit les étapes, ne les répète pas dans le carnet. Pour un sous-fil que tu lances, donne-lui ses premières étapes dans la demande. Seule exception : une réponse en un seul tour sans travail.`);
     const donnes = dossiersProjet(project_id);
     parts.push(`# Tes dossiers\nDossier du projet (CONTEXTE.md, journal, mémoire) : \`${projectDir(project_id)}\`.` +
       (donnes.length ? `\nDossiers que l’utilisateur a donnés à ce projet :\n${donnes.map(d => `- \`${d.reel}\` — ${d.base ? 'dossier de travail (tu y démarres), lecture et écriture' : d.ecriture ? 'lecture et écriture' : 'lecture seule'}`).join('\n')}` : '') +

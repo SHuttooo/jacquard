@@ -85,6 +85,39 @@ export function competencesHtml(liste, { choisie = '', ouvert = false, esc = esc
     ? (ouvert ? `${autres.map(puce).join('')}<button class="sk-chip plus" data-comp-plus="0">moins</button>` : `<button class="sk-chip plus" data-comp-plus="1">+ ${autres.length} autre${autres.length > 1 ? 's' : ''}</button>`) : ''}`;
 }
 
+export function veilleSkillsHtml({ semaine = {}, quoi_de_neuf: nouveautes = [], mcp = null }, { esc = escDefaut } = {}) {
+  const { bilan, dernier, prochain, planifiee, suivi_actif, en_cours } = semaine;
+  const date = valeur => esc(new Date(valeur).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR')));
+  const source = valeur => {
+    try { return new URL(valeur).protocol === 'https:' ? esc(valeur) : ''; } catch { return ''; }
+  };
+  const etat = suivi_actif ? 'Suivi automatique actif' : planifiee ? 'Planifié, suivi automatique inactif' : planifiee === false ? 'Passage automatique désactivé' : 'État du suivi inconnu';
+  const passage = dernier ? `Dernier passage hebdomadaire le ${date(dernier)}` : 'Aucun passage hebdomadaire enregistré';
+  const resultat = bilan?.catalogues_lus > 0
+    ? `${bilan.catalogues_lus} collection(s) consultée(s) au dernier passage · ${bilan.quoi_de_neuf || 0} nouveauté(s)`
+    : 'Aucun bilan de consultation des collections disponible pour le dernier passage';
+  const suggestions = mcp?.suggestions || [];
+  return `<details class="sk-bloc" open><summary>Veille des nouveautés, skills et MCP</summary>
+    <div class="muted">${etat}${suivi_actif && prochain ? ` · prochain passage estimé le ${date(prochain)}` : ''}${en_cours ? ' · Passage en cours' : ''}</div>
+    <div class="muted">${passage} · ${resultat}</div>
+    ${bilan?.veille?.erreur ? `<p class="muted">Recherche de skills par besoin : ${esc(bilan.veille.erreur)}</p>` : ''}
+    ${bilan?.erreurs?.length ? `<p class="muted">${bilan.erreurs.map(esc).join(' · ')}</p>` : ''}
+    <div class="sk-actions"><button class="btn" id="sk-semaine" ${en_cours ? 'disabled' : ''}>Lancer le passage hebdomadaire</button><button class="btn" id="sk-veille-actualiser">Actualiser le bilan</button></div>
+    <h4>Nouveautés enregistrées</h4>
+    ${nouveautes.length ? nouveautes.map(n => {
+      const lien = source(n.url);
+      return `<div class="sk-relire"><b>${esc(n.nom)}</b> <span class="muted">· ${esc(n.depot)}${n.etoiles ? ` · ★ ${esc(n.etoiles)}` : ''}</span><div class="muted">${esc(n.description || '')}</div>
+        ${lien ? `<div class="sk-actions"><a class="btn" href="${lien}" target="_blank" rel="noopener noreferrer">Lire la source</a><button class="btn" data-importer-url="${lien}">Importer pour relecture</button></div>` : ''}</div>`;
+    }).join('') : '<p class="muted">Aucune nouveauté enregistrée.</p>'}
+    <h4>Suggestions de serveurs MCP</h4>
+    ${mcp == null ? '<p class="muted">Suggestions indisponibles.</p>' : suggestions.length ? suggestions.map(s => {
+      const lien = source(s.url);
+      return `<div class="sk-relire"><b>${esc(s.nom)}</b>${s.at ? ` <span class="muted">· ${date(s.at)}</span>` : ''}
+        <div class="muted">${esc(s.description || '')}</div>
+        ${lien ? `<a href="${lien}" target="_blank" rel="noopener noreferrer">Lire la source</a>` : ''}</div>`;
+    }).join('') : '<p class="muted">Aucune suggestion de serveur MCP enregistrée.</p>'}</details>`;
+}
+
 export async function renderSkills(v, { api, esc, toast, focus = null }) {
   style();
   const $ = s => v.querySelector(s);
@@ -105,7 +138,11 @@ export async function renderSkills(v, { api, esc, toast, focus = null }) {
 
   async function charger() {
     v.querySelectorAll('[data-onglet]').forEach(b => b.classList.toggle('on', b.dataset.onglet === E.type));
-    try { E.page = await api(`/api/skills-roles?type=${E.type}&q=${encodeURIComponent(E.q)}&competence=${encodeURIComponent(E.competence)}`); }
+    let mcp;
+    try { [E.page, mcp] = await Promise.all([
+      api(`/api/skills-roles?type=${E.type}&q=${encodeURIComponent(E.q)}&competence=${encodeURIComponent(E.competence)}`),
+      api('/api/classement').then(r => r.veille).catch(() => null),
+    ]); }
     catch (e) { $('#sk-grille').innerHTML = `<div class="muted">${esc(e.message)}</div>`; return; }
     const P = E.page;
     $('#sk-comps').innerHTML = competencesHtml(P.competences, { choisie: E.competence, ouvert: E.toutesComp, esc });
@@ -122,14 +159,7 @@ export async function renderSkills(v, { api, esc, toast, focus = null }) {
           : `${x.genre === 'revue' && !x.contenu ? '' : `<button class="btn primary" data-relire="${esc(String(x.id))}" data-decision="accepter">${x.genre === 'import' ? 'Valider et activer' : 'Appliquer'}</button>`}<button class="btn" data-relire="${esc(String(x.id))}" data-decision="refuser">${x.genre === 'import' ? 'Refuser' : 'Ignorer'}</button>${x.genre === 'revue' ? `<button class="btn" data-relire="${esc(String(x.id))}" data-decision="vu">Vu</button>` : ''}`}
           ${x.nom ? `<button class="btn" data-ouvrir="${esc(x.nom)}" data-type="${esc(x.type || 'skill')}">Voir</button>` : ''}</div></div>`).join('')}</details>` : '';
     $('#sk-revue').innerHTML = revueHtml(P.revue_semaine, { esc });
-    const nf = P.quoi_de_neuf || [], sem = P.semaine || {};
-    $('#sk-neuf').innerHTML = `<details class="sk-bloc"><summary>Quoi de neuf${nf.length ? ` (${nf.length})` : ''} · semaine</summary>
-      <div class="muted" style="font-size:13px;margin:6px 0">${sem.dernier ? `Dernier passage : ${esc(new Date(sem.dernier).toLocaleString((globalThis.JACQUARD_LOCALE || 'fr-FR')))} · prochain vers le ${esc(new Date(sem.prochain).toLocaleDateString((globalThis.JACQUARD_LOCALE || 'fr-FR')))}` : 'Pas encore de passage de la semaine.'}
-      ${sem.bilan ? ` · ${sem.bilan.revue} à revoir, ${sem.bilan.quoi_de_neuf} nouveauté(s), ${sem.bilan.mises_a_jour} mise(s) à jour proposée(s)` : ''}
-      <button class="btn" id="sk-semaine" style="margin-left:8px">Lancer maintenant</button></div>
-      ${nf.length ? nf.map(n => `<div class="sk-relire"><b>${esc(n.nom)}</b> <span class="muted">· ${esc(n.depot)}${n.etoiles ? ` · ★ ${n.etoiles}` : ''}</span><div class="muted">${esc(n.description || '')}</div>
-        <div class="sk-actions"><a class="btn" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">Lire chez eux</a><button class="btn" data-importer-url="${esc(n.url)}">Importer (réécrite, désactivée)</button></div></div>`).join('')
-        : '<div class="muted">Rien de nouveau pour l’instant : la veille lit les collections publiques une fois par semaine (lecture seule).</div>'}</details>`;
+    $('#sk-neuf').innerHTML = veilleSkillsHtml({ ...P, mcp }, { esc });
     $('#sk-grille').innerHTML = P.cartes.length ? P.cartes.map(x => `<div class="sk-carte${x.actif ? '' : ' off'}" data-ouvrir="${esc(x.nom)}" data-type="${E.type}">
         <h4><span>${esc(x.titre ? `${x.titre}` : x.nom)}</span><label class="sk-switch" title="${esc(x.verrou || (x.statut === 'a_relire' ? 'à relire : « Valider et activer » dans À relire' : 'Activée : donnée aux agents'))}" data-stop><input type="checkbox" data-actif data-type="${E.type}" data-nom="${esc(x.nom)}" ${x.actif ? 'checked' : ''} ${x.verrou ? 'disabled' : ''}>${x.actif ? 'Activée' : 'Désactivée'}</label></h4>
         ${x.titre ? `<div class="muted" style="font-size:12px">${esc(x.nom)}</div>` : ''}
@@ -259,7 +289,13 @@ export async function renderSkills(v, { api, esc, toast, focus = null }) {
     if (t.id === 'sk-nouvelle') return formNouvelle();
     if (t.id === 'sk-importer') return formImporter();
     if (t.dataset.importerUrl) return formImporter(t.dataset.importerUrl);
-    if (t.id === 'sk-semaine') { try { await api('/api/skills-roles/semaine', { method: 'POST', body: {} }); toast('Passage de la semaine lancé (quelques minutes)'); } catch (err) { toast(err.message); } return; }
+    if (t.id === 'sk-veille-actualiser') return charger();
+    if (t.id === 'sk-semaine') {
+      t.disabled = true;
+      try { await api('/api/skills-roles/semaine', { method: 'POST', body: {} }); toast('Passage de la semaine lancé (quelques minutes)'); await charger(); }
+      catch (err) { t.disabled = false; toast(err.message); }
+      return;
+    }
     if (t.dataset.ouvrir && !e.target.closest('[data-stop]')) { try { await ouvrir(t.dataset.type || E.type, t.dataset.ouvrir); } catch (err) { toast(err.message); } }
   });
   await charger();

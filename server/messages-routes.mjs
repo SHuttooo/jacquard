@@ -6,11 +6,11 @@
 //   POST   /api/boite/import?nom=&reseau=&compte=&moi=               corps = le fichier d'export (octets), glisser-déposer
 //   POST   /api/boite/synchroniser { reseau: 'gmail', compte }       Gmail → boîte (lecture seule chez Google)
 //   POST   /api/boite/brouillon { conv, texte, citer }               réponse → ligne « envois » EN ATTENTE (carte)
-//   POST   /api/boite/jacquard { conv, consigne, prive_ok }            texte ENCADRÉ à donner à Jacquard (geste de l’utilisateur)
+//   POST   /api/boite/jacquard { conv, consigne }                      texte encadré à donner à Jacquard, hors N3
 //   GET    /api/boite/acces-ia[?conv=]                               autorisations de l'IA (par défaut : aucune conversation)
 //   POST   /api/boite/acces-ia { conv, portee: 'fois'|'toujours' }   l’utilisateur ouvre l'accès à UNE conversation
 //   DELETE /api/boite/acces-ia/<conv>                                « Retirer l'accès »
-//   POST   /api/boite/suggestions { conv, prive_ok, consigne }       2-3 réponses courtes d'un petit modèle SANS outil ;
+//   POST   /api/boite/suggestions { conv, consigne }                 réponses courtes d'un petit modèle sans outil, hors N3
 //                                                                     403 sans autorisation ; portée 'fois' consommée
 //   POST   /api/boite/comptes/nom { cle, nom }                        nom affiché d'un compte (réseau) dans la colonne Comptes
 // Lot 2 (06/12) :
@@ -170,7 +170,7 @@ export function createRoutesBoite({ dossierArchive, fichierIndex, dossierCles, g
   });
   const piecesCarte = e => { let l = []; try { l = JSON.parse(e.pieces_jointes || '[]'); } catch {} return l.map((rel, i) => { try { return { i, ...infoPiece(e.project_id, String(rel)) }; } catch { return { i, chemin: String(rel), nom: String(rel).split('/').pop(), manquant: true }; } }); };
   const brouillonsDe = (U, conv) => db.raw.prepare(`SELECT * FROM envois WHERE reponse_a LIKE ? ORDER BY id DESC LIMIT 50`).all(`%"conv":"${conv}"%`).filter(e => owns(U, e.project_id))
-    .map(e => { if (e.statut === 'en_attente' && !e.empreinte) e.empreinte = noterEmpreinte(e.id); return { id: e.id, statut: e.statut, canal: e.canal, compte: e.compte, destinataires: e.destinataires, objet: e.objet, texte: e.texte, pieces_jointes: piecesCarte(e), empreinte: e.empreinte || null, resultat: e.resultat, created_at: e.created_at, decided_at: e.decided_at }; });
+    .map(e => { if (e.statut === 'en_attente' && !e.empreinte) e.empreinte = noterEmpreinte(e.id); return { id: e.id, statut: e.statut, canal: e.canal, compte: e.compte, destinataires: e.destinataires, cc: e.cc, objet: e.objet, texte: e.texte, pieces_jointes: piecesCarte(e), empreinte: e.empreinte || null, resultat: e.resultat, created_at: e.created_at, decided_at: e.decided_at }; });
   // ---------- Pièces jointes à ENVOYER (07/12) : rangées dans le dossier du projet, sous messagerie/pieces/ ----------
   // C'est là que l'envoi (server/index.mjs, piecesEnvoi) et l'empreinte de la carte (accords-exterieurs) les relisent :
   // si un fichier change après la carte, l'envoi est refusé. Aucun autre chemin n'est accepté depuis la messagerie.
@@ -393,9 +393,10 @@ export function createRoutesBoite({ dossierArchive, fichierIndex, dossierCles, g
       if (p === '/api/boite/jacquard' && req.method === 'POST') {
         const b = await readBody(req);
         const bx = estDemo || b.demo ? D() : B();
-        const c = bx.conversation(String(b.conv || ''), { voirPrive: true });
+        const c = bx.conversation(String(b.conv || ''));
         if (!c) { json(res, 404, { error: 'conversation introuvable' }); return true; }
         if (accesDe(bx).niveau(cleCompte(c.conversation)) === 'aucun') { json(res, 403, { error: 'IA désactivée pour ce compte (menu du compte › IA)', code: 'niveau_aucun' }); return true; }
+        // N3 : geste explicite de l’utilisateur seulement (confirmation prive_ok) ; jamais un agent seul.
         if (c.conversation.niveau === 'N3' && b.prive_ok !== true) { json(res, 409, { error: 'conversation privée (N3) : confirme que tu veux la donner à Jacquard', code: 'prive' }); return true; }
         const msgs = bx.messagesBruts(c.conversation.conv, Math.min(Number(b.nombre) || 20, 50));
         const encadre = encadrerPourAgent(msgs, { titre: `${RESEAUX[c.conversation.reseau]?.nom || ''} · ${c.conversation.titre}` });
@@ -458,7 +459,7 @@ export function createRoutesBoite({ dossierArchive, fichierIndex, dossierCles, g
       if (p === '/api/boite/suggestions' && req.method === 'POST') {
         const b = await readBody(req);
         const bx = estDemo || b.demo ? D() : B();
-        const c = bx.conversation(String(b.conv || ''), { voirPrive: true });
+        const c = bx.conversation(String(b.conv || ''));
         if (!c) { json(res, 404, { error: 'conversation introuvable' }); return true; }
         const acces = accesDe(bx);
         const cleC = cleCompte(c.conversation), niveauC = acces.niveau(cleC);
@@ -710,6 +711,30 @@ export function createRoutesBoite({ dossierArchive, fichierIndex, dossierCles, g
   routes.tourner = () => { B(); notifsDe(boite).viderAutomatiques().catch(() => {}); return taches.tourner(); };
   routes.notifs = () => notifsDe(B());
   routes.boite = B;
+  routes.acces = () => accesDe(B()); // réglages d'accès IA de la vraie boîte (bot Jacquard et veille : server/bot-messagerie.mjs)
+  // Les outils lisent les connecteurs directement. Respecter aussi les conversations classées à la main.
+  routes.pourAgent = (source, reseau = 'gmail') => {
+    const priveMail = (compte, m) => B().mailPrive(reseau, compte, m);
+    // Garder les contrôles dynamiques du connecteur (notamment la désactivation de la messagerie).
+    const verifierPiece = async (compte, id) => {
+      if (priveMail(compte, await source.lire(compte, id))) throw new Error('Mail privé (N3)');
+    };
+    return Object.assign(Object.create(source), {
+      chercher: async (compte, ...args) => (await source.chercher(compte, ...args)).filter(m => !priveMail(compte, m)),
+      lire: async (compte, id) => {
+        const m = await source.lire(compte, id);
+        return priveMail(compte, m) ? { prive_masque: true, niveau: 'N3' } : m;
+      },
+      piecesJointes: async (compte, id) => {
+        await verifierPiece(compte, id);
+        return source.piecesJointes(compte, id);
+      },
+      piece: async (compte, id, piece) => {
+        await verifierPiece(compte, id);
+        return source.piece(compte, id, piece);
+      },
+    });
+  };
   routes.demarrerDiscord = demarrerDiscord;
   routes.arreterDiscord = () => { try { passerelle?.arreter(); } catch {} passerelle = null; };
   // Toutes les ~10 min (minuterie de index.mjs) : Instagram (jeton rafraîchi avant échéance) et comptes mail IMAP.

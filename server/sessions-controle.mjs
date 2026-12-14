@@ -301,7 +301,8 @@ export function createSessionsControle({ db, securite = { audit() {} }, json, re
   // Barre du panneau, par l’utilisateur seulement (routes) : précédent, suivant, recharger, adresse, onglets. Ne prend pas la
   // main (l'agent continue) : comme le navigateur intégré de Claude, où l'on navigue à côté de l'agent.
   async function nav(b = {}) {
-    if (!active()) return { code: 404, error: 'aucun navigateur partagé ouvert' };
+    const session = active();
+    if (!session) return { code: 404, error: 'aucun navigateur partagé ouvert' };
     const a = b.action;
     let url = null;
     if (a === 'aller') {
@@ -328,9 +329,13 @@ export function createSessionsControle({ db, securite = { audit() {} }, json, re
     else if (a === 'fermer') {
       const pages = await lister(); const p = pages.find(x => x.id === String(b.id || ''));
       if (!p) return { code: 404, error: 'onglet introuvable' };
-      if (pages.length === 1) await nouvel();
-      else if (p.id === E.id) brancherEcran(pages.find(x => x.id !== p.id));
-      await fetch(`${cdp()}/json/close/${p.id}`).catch(() => {});
+      if (pages.length === 1) {
+        if (active()?.id !== session.id) return { code: 409, error: 'la session a changé' };
+        return { ...fermer(session.id, 'dernier onglet fermé'), session: etat() };
+      }
+      const fermeture = await fetch(`${cdp()}/json/close/${p.id}`);
+      if (!fermeture.ok) return { code: 409, error: 'impossible de fermer cet onglet' };
+      if (p.id === E.id) brancherEcran(pages.find(x => x.id !== p.id));
     }
     setTimeout(() => majOnglets(true), 400);
     return { code: 200, ok: true };

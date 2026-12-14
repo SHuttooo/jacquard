@@ -9,6 +9,7 @@ import YAML from 'yaml';
 import { genreTravail, choisirAuto, allegerChaine, PLAFOND_GENRE } from '../server/difficulte.mjs';
 import { modeleParType, typeDuBrief, MODELES_PAR_TYPE, opusEconome } from '../server/delegation.mjs';
 import { chargerRoles, choisirModele } from '../server/roles.mjs';
+import { ROLES_DIRECTEURS } from '../server/veille-pilote.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
 let ok = 0, ko = 0;
@@ -90,7 +91,7 @@ check('lancer_fil : les types légers sont dans l’énumération du schéma', /
 // 5. Rôles : Opus conseillé en premier seulement pour coordonner, concevoir ou déboguer (code difficile).
 const { roles } = chargerRoles(ROOT);
 // Coordination (principal, pilotes, orchestrateur), conception, débogage et audit de sécurité : travail difficile.
-const OPUS_PERMIS = new Set(['jacquard-principal', 'principal-econome', 'orchestrateur', 'pilote-projet', 'pilote-etudes', 'architecte', 'debogueur', 'auditeur']);
+const OPUS_PERMIS = new Set(['jacquard-principal', 'principal-econome', ...ROLES_DIRECTEURS, 'architecte', 'debogueur', 'auditeur']);
 for (const d of roles.filter(x => x.modele?.conseille?.length)) {
   const premier = d.modele.conseille[0];
   if (/opus/.test(premier)) check(`Rôle ${d.id} : Opus en premier seulement si coordination ou code difficile`, OPUS_PERMIS.has(d.id), premier);

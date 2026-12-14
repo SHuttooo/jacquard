@@ -52,7 +52,8 @@ check('Rangement : à relire < 48 h en vue, > 48 h rangé ; fini toujours rangé
 // ======================= 2. Flux du panneau (N-1, trois groupes) =======================
 const src = readFileSync(join(ROOT, 'web', 'panneau-droit.js'), 'utf8')
   .replace("import { enCours, chargerEnCours } from '/en-cours.js';", 'const enCours = () => globalThis.__E; const chargerEnCours = async () => {};')
-  .replace("from '/statut-fil.js';", `from '${pathToFileURL(join(ROOT, 'web', 'statut-fil.js')).href}';`);
+  .replace("from '/statut-fil.js';", `from '${pathToFileURL(join(ROOT, 'web', 'statut-fil.js')).href}';`)
+  .replace("from '/fils-roles.js';", `from '${pathToFileURL(join(ROOT, 'web', 'fils-roles.js')).href}';`);
 const f = join(tmp, 'panneau.mjs'); writeFileSync(f, src);
 globalThis.document = { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, hidden: true };
 globalThis.CSS = { escape: s => s };
@@ -86,14 +87,16 @@ const html = h.html + h.attention;
 const zone = cle => { const i = h.html.indexOf(`class="pd-sec pd-sec-${cle}"`); if (i < 0) return ''; const j = h.html.indexOf('class="pd-sec pd-sec-', i + 10); return h.html.slice(i, j < 0 ? undefined : j); };
 const ids = re => [...re.matchAll(/data-pd-k="f:([^"]+)"/g)].map(x => x[1]);
 check('N-1 : dans le Pilote, seulement les fils lancés directement depuis lui (aucun N-2 ni N-3)', !/Fil b1|Fil b2|Fil c1/.test(html) && ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8'].every(x => html.includes('Fil ' + x)), ids(html));
-check('En cours : le fil au travail et le fil dont un sous-fil travaille (« Un sous-fil travaille »)', ids(zone('encours')).sort().join() === 'a5,a6' && /Un sous-fil travaille/.test(zone('encours')), ids(zone('encours')));
+check('En cours : seul le fil qui travaille ; À suivre : le parent dont un sous-fil travaille',
+  ids(zone('encours')).join() === 'a5' && ids(zone('asuivre')).includes('a6') && /Un sous-fil travaille/.test(zone('asuivre')), ids(html));
 check('En cours : la tâche qui tourne vraiment (#40), pas la tâche « à faire » #30, pas celle d’un autre fil (#41)', /data-pd-k="t:40"/.test(zone('encours')) && !/t:30|#30/.test(html) && !/t:41/.test(html));
-check('Processus du N-2 : absent du panneau (fiche 66e3ee079907, il est dans « Agents en cours »)', !/data-pd-k="p:4242"|arrière-plan|5173/.test(html) && /data-pd-k="f:a6"/.test(zone('encours')));
+check('Processus du N-2 : absent du panneau (fiche 66e3ee079907, il est dans « Agents en cours »)', !/data-pd-k="p:4242"|arrière-plan|5173/.test(html) && /data-pd-k="f:a6"/.test(zone('asuivre')));
 check('T’attend : le fil qui attend (a7), hors des autres groupes', ids(h.attention).join() === 'a7' && !ids(h.html).includes('a7'));
 const inac = zone('inactifs');
 // 01/12 soir (comme « Idle » chez Claude) : tous les fils au repos en vue dans Inactifs, plus de « Terminés » caché.
-check('Inactifs : tous les fils au repos en vue (a1, a2, a3, a4, a8), plus de Terminés', ids(inac).sort().join() === 'a1,a2,a3,a4,a8' && !/pd-termines/.test(inac), ids(inac));
-check('Inactifs : le compteur compte tout (5)', /<span>Inactifs<\/span><span class="pd-n">5<\/span>/.test(inac));
+check('Inactifs : les fils au repos, sans section Terminés ; À suivre : le fil à relire',
+  ids(inac).sort().join() === 'a1,a3,a4,a8' && !/pd-termines/.test(inac) && ids(zone('asuivre')).includes('a2'), ids(inac));
+check('Inactifs : le compteur correspond aux quatre fils au repos', /<span>Inactifs<\/span><span class="pd-n">4<\/span>/.test(inac));
 check('Échec récent : bouton Relancer visible ; échec ancien : discret, sans rouge ni Relancer', /data-pd-k="f:a4"[^]*?data-ag-relancer="a4"/.test(inac) && /pd-l e-echec-range[^"]*" data-pd-k="f:a3"/.test(inac) && !/data-ag-relancer="a3"/.test(html));
 check('Échec ancien : « Échoué : Claude indisponible »', /data-pd-k="f:a3"[^]*?Échoué : Claude indisponible/.test(inac));
 const visible = html.replace(/<div class="pd-det"[^>]*>[\s\S]*?<\/div><\/div>/g, '').replace(/<[^>]+>/g, ' ');

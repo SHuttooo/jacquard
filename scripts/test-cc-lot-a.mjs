@@ -3,7 +3,7 @@
 //      racines), même rangé sous Jacquard ; pages qui refusent les robots relues par telecharger (texte, navigateur sans tête
 //      en GET seulement, relais qui refuse le réseau local) ;
 //   2. lire_fil : compte rendu d'un sous-fil rendu entier (15 000 car.), message coupé lisible par morceaux, total borné ;
-//   3. Jacquard Évolution au-delà du plafond de 30 fiches / 24 h : regroupement par cause, sinon file d'attente ; rien de perdu.
+//   3. (retiré le 09/12 : plus de plafond de fiches, voir scripts/test-evolution-sans-plafond.mjs).
 // Lancer : node --no-warnings scripts/test-cc-lot-a.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -197,55 +197,6 @@ try {
     } finally { mp.kill(); }
   } finally { srv.kill(); await pause(500); }
 
-  // ============================================================ 3. Jacquard Évolution au-delà du plafond
-  console.log('3. Plafond des fiches Évolution');
-  const { createAutoAmelioration, PLAFONDS, FICHIER_FILE } = await imp('auto-amelioration.mjs');
-  const { createCompetences } = await imp('competences.mjs');
-  const fabriquer = nom => {
-    const d = openDb(join(dir, `${nom}.db`));
-    d.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution', kind: 'code', niveau: 'edition' });
-    const p = d.createProject({ name: 'Projet essai', niveau: 'edition' });
-    const fil = d.createThread({ project_id: p.id, title: 'Fil' });
-    const bus = new EventEmitter();
-    let maintenant = Date.parse('2026-11-30T08:00:00Z');
-    const evo = join(dir, nom, 'evolution');
-    const A = createAutoAmelioration({ db: d, competences: createCompetences({ root: ROOT, dataDir: join(dir, nom, 'data'), db: d }), runner: { bus, emit: ev => bus.emit('ev', ev) }, dossierEvolution: () => evo, maintenant: () => maintenant });
-    return { A, d, p, fil, evo, avancer: h => { maintenant += h * 3600e3; } };
-  };
-  const X = fabriquer('evo1');
-  const MOTS = ['ananas', 'baobab', 'cactus', 'dahlia', 'erable', 'figuier', 'glycine', 'hibiscus', 'iris', 'jasmin', 'kiwi', 'lilas', 'mimosa', 'noisetier', 'olivier', 'pivoine', 'quetsche', 'rosier', 'sapin', 'tilleul', 'ulmaire', 'violette', 'wasabi', 'xeranthe', 'yucca', 'zinnia', 'acacia', 'bambou', 'camelia', 'dattier'];
-  for (let i = 0; i < 30; i++) X.A.evolution({ titre: `Panne ${MOTS[i]} ${MOTS[i]}vert ${MOTS[i]}bleu observée`, constat: `constat ${i}`, outil: i === 4 ? 'lire_fil' : null, project_id: X.p.id, thread_id: X.fil.id });
-  check('30 fiches créées (plafond)', X.A.fiches().length === 30);
-  const rg = X.A.evolution({ titre: 'Coupure de texte inattendue dans les relectures', constat: 'compte rendu tronqué', outil: 'lire_fil', project_id: X.p.id, thread_id: X.fil.id });
-  const f4 = X.A.fiches().find(x => x.outil === 'lire_fil');
-  check('31e remontée de même cause (même outil) : REGROUPÉE dans la fiche existante, pas refusée', rg.ok && rg.regroupe && rg.fiche === f4.id && f4.occurrences === 2 && f4.regroupees?.includes('Coupure de texte inattendue dans les relectures') && X.A.fiches().length === 30, rg);
-  const q1 = X.A.evolution({ titre: 'Le widget zorglub disparaît au survol', constat: 'premier constat', gravite: 'bloquant', project_id: X.p.id, thread_id: X.fil.id });
-  const q2 = X.A.evolution({ titre: 'Le widget zorglub disparaît au survol', constat: 'second constat', project_id: X.p.id, thread_id: X.fil.id });
-  const file = X.A.fileAttente();
-  check('remontée sans fiche de même cause : gardée EN FILE (ok, pas d’erreur)', q1.ok && q1.en_file && !q1.error, q1);
-  check('…la même remontée redite : dédoublonnée en file (1 entrée, 2 occurrences, 2 constats)', file.length === 1 && file[0].occurrences === 2 && file[0].constats.length === 1 && q2.en_file, file);
-  check('…aucune fiche en plus (plafond tenu, anti-emballement)', X.A.fiches().length === 30);
-  check('…tracée dans la liste des améliorations (en_file)', X.d.raw.prepare(`SELECT COUNT(*) n FROM auto_ameliorations WHERE action = 'en_file'`).get().n === 2);
-  X.avancer(25);
-  const apres = X.A.evolution({ titre: 'Le sélecteur de thème oublie le choix', project_id: X.p.id, thread_id: X.fil.id });
-  const zorg = X.A.fiches().find(x => /zorglub/.test(x.titre));
-  check('24 h plus tard : la file se vide en fiche d’abord (occurrences et gravité gardées)', !!zorg && zorg.occurrences === 2 && zorg.gravite === 'bloquant' && X.A.fileAttente().length === 0, zorg);
-  check('…puis la nouvelle remontée devient une fiche', apres.ok && !apres.en_file && X.A.fiches().length === 32);
-  // File pleine : fusion dans l'entrée la plus proche, titre gardé ; passage() vide la file.
-  const Y = fabriquer('evo2');
-  const avant = { ...PLAFONDS };
-  try {
-    PLAFONDS.fiches_par_jour = 0; PLAFONDS.file_max = 3;
-    const titres = ['Erreur alpha au démarrage du moteur', 'Erreur bravo pendant la dictée', 'Erreur charlie sur le panneau', 'Erreur delta lors de l’export', 'Erreur echo du calendrier'];
-    for (const t of titres) Y.A.evolution({ titre: t, constat: t, project_id: Y.p.id, thread_id: Y.fil.id });
-    const fl = Y.A.fileAttente();
-    const occ = fl.reduce((n, x) => n + x.occurrences, 0);
-    const vus = new Set([...fl.map(x => x.titre), ...fl.flatMap(x => x.titres_regroupes || [])]);
-    check('file pleine (3) : 5 remontées → 3 entrées, 5 occurrences, les 5 titres gardés', fl.length === 3 && occ === 5 && titres.every(t => vus.has(t)), fl);
-    PLAFONDS.fiches_par_jour = avant.fiches_par_jour;
-    await Y.A.passage();
-    check('passage quotidien : la file devient 3 fiches, titres regroupés gardés', Y.A.fileAttente().length === 0 && Y.A.fiches().length === 3 && Y.A.fiches().some(x => x.regroupees?.length), Y.A.fiches().map(x => [x.titre, x.regroupees]));
-    check('fichier de file dans le dossier Évolution', existsSync(join(Y.evo, FICHIER_FILE)));
-  } finally { Object.assign(PLAFONDS, avant); }
+  // 3. (Évolution au-delà du plafond) : remplacé le 09/12 par scripts/test-evolution-sans-plafond.mjs (plus de plafond).
 } catch (e) { ko++; console.log('ERREUR', e.stack || e.message); }
 finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} console.log(`\n${ok} réussis, ${ko} échecs`); process.exit(ko ? 1 : 0); }

@@ -20,7 +20,7 @@
 //      borné à 1 500 caractères, les ancêtres les plus proches gardés en priorité ; en fin de message comme le carnet.
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sansN3, citeN3 } from './prive.mjs';
+import { sansN3, citeN3, sensibleProjet } from './prive.mjs';
 
 export const CARNET = 'CARNET.md';
 export const CARNET_MAX_CAR = 3000;   // carnet du fil redonné à chaque tour (au-delà : coupé, l'agent le resserre)
@@ -62,6 +62,10 @@ const AVEC_PLAN = new Set(['fil', 'tache']);
 const lire = f => { try { return existsSync(f) ? readFileSync(f, 'utf8') : ''; } catch { return ''; } };
 const coupe = (s, n, suite) => (s.length > n ? `${s.slice(0, n)}\n(…${suite})` : s);
 
+export function estFilCodeSolo(ancetres, typeFil) {
+  return typeFil === 'fil' && ancetres.at(-1)?.architecture === 'solo' && ancetres.some(p => p.kind === 'code');
+}
+
 /**
  * Bloc donné à l'agent en fin de message : le chemin de son carnet, son contenu (ou la consigne de le créer) et, pour un
  * sous-fil, le début du carnet du fil parent. Rend '' pour un fil incognito ou sans projet.
@@ -85,7 +89,8 @@ export function blocCarnet({ db, projectDir, planDe = null, running = new Set() 
   if (planDe) {
     const lp = s => { try { return planDe(s); } catch { return null; } };
     const moi = lp(thread.id);
-    if (!moi && AVEC_PLAN.has(thread.kind || 'fil')) parts.push(`<plan_du_fil>(aucun) Si ce travail prend plus d'un tour ou plus de deux gestes, définis ton plan maintenant (plan_du_fil action « definir », ou TodoWrite) : 3 à 8 étapes, verbe + objet. L’utilisateur le voit en survolant ce fil.</plan_du_fil>`);
+    const typeFil = thread.kind || 'fil';
+    if (!moi && AVEC_PLAN.has(typeFil) && !estFilCodeSolo(db.ancestors?.(thread.project_id) || [], typeFil)) parts.push(`<plan_du_fil>(aucun) Si ce travail prend plus d'un tour ou plus de deux gestes, définis ton plan maintenant (plan_du_fil action « definir », ou TodoWrite) : 3 à 8 étapes, verbe + objet. L’utilisateur le voit en survolant ce fil.</plan_du_fil>`);
     const lpa = parent && parent.project_id === thread.project_id ? ligne(lp(parent.id)) : '';
     if (lpa) parts.push(`<plan_du_fil_parent>${lpa}</plan_du_fil_parent>`);
     let enfants = []; try { enfants = (db.raw?.prepare?.(`SELECT id, title FROM threads WHERE parent_thread_id = ? ORDER BY rowid DESC LIMIT 12`).all(thread.id)) || []; } catch {}
@@ -145,10 +150,6 @@ export function ajouterAppris(texte, entree, max = APPRIS_MAX) {
   const gardees = [...entrees.filter(e => !cle || !e.includes(`(fil ${cle})`)), entree].slice(-max);
   return `${principal ? `${principal}\n\n` : ''}${APPRIS_TITRE}\n${gardees.join('\n')}\n`;
 }
-const sensibleProjet = (db, pid) => {
-  for (let i = 0, p = pid; p && i < 10; i++) { const x = db.getProject?.(p); if (!x) return false; if (x.sensible) return true; p = x.parent_id; }
-  return false;
-};
 /**
  * M1 : le compte rendu d'un sous-fil arrive à son parent → l'entrée va dans le CARNET.md du parent. Rend le chemin écrit,
  * ou null (incognito, projet sensible, privé, rien d'utile, pas de parent).

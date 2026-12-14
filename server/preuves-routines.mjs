@@ -15,7 +15,12 @@ export function attendus(consigne) {
   const out = [];
   for (const l of String(consigne || '').split('\n')) {
     const f = l.match(/fil « ([^»]+?) »/);
-    if (f) { out.push({ type: 'fil', cle: f[1].trim(), titre: l.replace(/^-\s*/, '').split(' · ')[0].slice(0, 80) }); continue; }
+    if (f) {
+      const suite = l.slice(f.index + f[0].length);
+      const apres = suite.match(/nouveaux messages après (\S+) seulement/)?.[1] || null;
+      out.push({ type: 'fil', cle: f[1].trim(), auteur: 'proprio', apres, titre: l.replace(/^-\s*/, '').split(' · ')[0].slice(0, 80) });
+      continue;
+    }
     const b = l.match(/^-\s+(.+?)\s+lignes\s+(\d+)\s+à\s+(\d+)\s*$/);
     if (b) out.push({ type: 'fichier', cle: b[1], de: Number(b[2]), a: Number(b[3]), titre: b[1].split('/').pop() });
   }
@@ -31,29 +36,33 @@ export function fusionner(iv) {
 }
 const couvert = (iv, a, b) => fusionner(iv).some(([x, y]) => x <= a && y >= b);
 const compte = iv => fusionner(iv).reduce((n, [a, b]) => n + b - a + 1, 0);
+const cleLecture = (cle, auteur, apres) => JSON.stringify([String(cle).trim(), auteur || null, apres || null]);
 
 export function createPreuvesRoutines({ dataDir }) {
   const dossier = join(dataDir, 'preuves-routines');
   const f = id => join(dossier, `${Number(id)}.json`);
-  const lire = id => { try { return JSON.parse(readFileSync(f(id), 'utf8')); } catch { return { fils: {}, fichiers: {}, n3: 0 }; } };
+  const lire = id => { try { return JSON.parse(readFileSync(f(id), 'utf8')); } catch { return { n3: 0 }; } };
   const ecrire = (id, e) => { mkdirSync(dossier, { recursive: true }); writeFileSync(f(id), JSON.stringify(e)); };
 
   /** Lecture d'un fil : messages [decalage, decalage+n-1] sur total (pour le filtre auteur/apres utilisé). */
   function lectureFil(id, cle, { decalage = 0, n = 0, total = 0, auteur = null, apres = null } = {}) {
-    const e = lire(id); const k = String(cle).trim();
-    const x = e.fils[k] || { lus: [], total: 0 };
+    const e = lire(id);
+    // Chaque filtre définit son propre espace de pagination. Les anciens intervalles mélangés ne constituent pas une preuve.
+    const preuves = e.filsParFiltre ||= {};
+    const k = cleLecture(cle, auteur, apres);
+    const x = preuves[k] || { lus: [], total: 0 };
     if (n > 0) x.lus = fusionner([...x.lus, [Number(decalage) || 0, (Number(decalage) || 0) + n - 1]]);
-    x.total = Math.max(x.total || 0, Number(total) || 0);
-    if (auteur) x.auteur = auteur; if (apres) x.apres = apres;
-    if (!n && !total) x.vide = true;
-    e.fils[k] = x; ecrire(id, e);
+    x.total = Math.max(x.total, Number(total) || 0);
+    preuves[k] = x;
+    ecrire(id, e);
   }
   /** Lecture de lignes d'un fichier de Brut [de, a]. */
   function lectureFichier(id, chemin, { de, a } = {}) {
     const e = lire(id); const k = String(chemin).trim();
-    const x = e.fichiers[k] || { lus: [] };
+    const preuves = e.fichiersToutVoir ||= {};
+    const x = preuves[k] || { lus: [] };
     if (Number(a) >= Number(de)) x.lus = fusionner([...x.lus, [Number(de), Number(a)]]);
-    e.fichiers[k] = x; ecrire(id, e);
+    preuves[k] = x; ecrire(id, e);
   }
   function faitPrive(id) { const e = lire(id); e.n3 = (e.n3 || 0) + 1; ecrire(id, e); }
   const taille = f => { try { return readFileSync(f, 'utf8').length; } catch { return 0; } };  // instantané = taille en caractères
@@ -85,11 +94,11 @@ export function createPreuvesRoutines({ dataDir }) {
     const lus = [], manquants = [];
     for (const x of att) {
       if (x.type === 'fil') {
-        const v = e.fils[x.cle];
-        if (v && (v.vide || (v.total === 0) || couvert(v.lus, 0, v.total - 1))) lus.push({ ...x, detail: v.total ? `${v.total}/${v.total} messages${v.auteur ? ` (${v.auteur})` : ''}` : 'aucun message nouveau' });
+        const v = e.filsParFiltre?.[cleLecture(x.cle, x.auteur, x.apres)];
+        if (v && (v.total === 0 || couvert(v.lus, 0, v.total - 1))) lus.push({ ...x, detail: v.total ? `${v.total}/${v.total} messages (${x.auteur})` : 'aucun message nouveau' });
         else manquants.push({ ...x, reste: v ? `${compte(v.lus)}/${v.total} messages lus : reprendre avec decalage = ${(fusionner(v.lus).find(([a]) => a === 0)?.[1] ?? -1) + 1}` : 'pas ouverte' });
       } else {
-        const v = e.fichiers[x.cle];
+        const v = e.fichiersToutVoir?.[x.cle];
         if (v && couvert(v.lus, x.de, x.a)) lus.push({ ...x, detail: `lignes ${x.de} à ${x.a}` });
         else { const deja = v ? fusionner(v.lus).find(([a, b]) => a <= x.de && b >= x.de) : null; manquants.push({ ...x, reste: deja ? `lu jusqu'à la ligne ${deja[1]} : reprendre avec de_ligne = ${deja[1] + 1}` : 'pas ouvert' }); }
       }
@@ -116,7 +125,7 @@ export function createPreuvesRoutines({ dataDir }) {
     const b = bilan(task);
     if (!b.manquants.length) return null;
     return `(Jacquard, avant la vérification) Le serveur ne voit pas ces sources lues en entier avec chercher_conversations :\n` +
-      b.manquants.map(x => `- ${x.titre} (${x.type === 'fil' ? `fil « ${x.cle} »` : `fichier ${x.cle} lignes ${x.de} à ${x.a}`}) : ${x.reste}`).join('\n') +
+      b.manquants.map(x => `- ${x.titre} (${x.type === 'fil' ? `fil « ${x.cle} » · auteur : ${x.auteur}${x.apres ? ` · après : ${x.apres}` : ''}` : `fichier ${x.cle} lignes ${x.de} à ${x.a}`}) : ${x.reste}`).join('\n') +
       `\nLis-les avec chercher_conversations (pas de script, pas de Read : seules ces lectures comptent), ajoute les faits qui manquent (N3 : ranger_fait_prive), puis refais ta ligne finale. Ne relis pas les autres.`;
   }
 

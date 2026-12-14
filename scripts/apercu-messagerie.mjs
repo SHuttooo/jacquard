@@ -72,7 +72,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const ennuis = verifierExemple(d);
   if (ennuis.length) { console.error('Refus : ' + ennuis.join(' ; ')); process.exit(1); }
   mkdirSync(SORTIE, { recursive: true });
-  for (const f of ['boite.js', 'notifs-messages.js', 'style.css', 'themes.css']) copyFileSync(join(RACINE, 'web', f), join(SORTIE, f));
+  for (const f of ['boite.js', 'relire-mail.js', 'notifs-messages.js', 'style.css', 'themes.css']) copyFileSync(join(RACINE, 'web', f), join(SORTIE, f));
   // Médias d'exemple (fabriqués, aucun vrai fichier). Le PDF s'ouvre dans la visionneuse du navigateur (Jacquard : pdf.js).
   mkdirSync(join(SORTIE, 'medias'), { recursive: true });
   for (const [chemin, o] of Object.entries(fichiers)) writeFileSync(join(SORTIE, chemin), o);

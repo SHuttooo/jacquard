@@ -10,7 +10,7 @@
 .pd-sec-attention > .pd-h .pd-n { color: var(--o-attn, var(--warn)); font-weight: 700; }
 details.pd-sec > summary.pd-h { cursor: pointer; list-style: none; }
 details.pd-sec > summary.pd-h::-webkit-details-marker, .pd-plus > summary::-webkit-details-marker, .pd-menu > summary::-webkit-details-marker { display: none; }
-details.pd-sec > summary.pd-h::before, .pd-plus > summary::before { content: "›"; display: inline-block; width: 10px; transition: transform .15s; }
+details.pd-sec > summary.pd-h::before, .pd-plus > summary::before { content: "›"; display: inline-block; width: 10px; transition: transform var(--o-t-base) var(--o-ease); }
 details.pd-sec[open] > summary.pd-h::before, .pd-plus[open] > summary::before { transform: rotate(90deg); }
 .pd-plus > summary { cursor: pointer; list-style: none; font-size: calc(12px * var(--ech, 1)); color: var(--muted); padding: 3px 4px; }
 .pd-plus > summary:hover, details.pd-sec > summary.pd-h:hover { color: var(--text); }
@@ -27,15 +27,16 @@ button.pd-o { cursor: pointer; }
 .pd-l.e-en_cours .pd-pt, .pd-l.e-verification .pd-pt { background: var(--o-encours, var(--accent)); animation: pulse 1.4s ease-in-out infinite; }
 .pd-l.e-file .pd-pt { background: transparent; border: 1.5px dashed var(--o-encours, var(--accent)); width: 9px; height: 9px; }
 .pd-l.e-attend .pd-pt { background: var(--o-attn, var(--warn)); animation: pulse 1.4s ease-in-out infinite; }
-.pd-l.e-a_relire .pd-pt { background: transparent; border: 2px solid var(--o-attn, var(--warn)); }
-.pd-l.e-fini .pd-pt { background: var(--o-ok, var(--ok)); }
+/* Inactif ou fini = gris, comme éteint : « à relire » garde un anneau, gris lui aussi. */
+.pd-l.e-a_relire .pd-pt { background: transparent; border: 2px solid var(--o-muted, var(--muted)); }
+.pd-l.e-fini .pd-pt { background: var(--o-muted, var(--muted)); opacity: .55; }
 .pd-l.e-arrete .pd-pt { background: var(--muted); }
 .pd-l.e-echec .pd-pt { background: var(--o-bad, var(--bad)); }
 .pd-l.e-echec .pd-t, .pd-l.e-echec .pd-e { color: var(--o-bad, var(--bad)); }
 .pd-l.e-attend .pd-e, .pd-l.orphelin .pd-e { color: var(--o-attn, var(--warn)); }
 .pd-l.inconnu { opacity: .7; }
 .pd-l .ec-stop { flex: none; width: 24px; height: 24px; }
-.pd-i { flex: none; width: 22px; height: 22px; border-radius: 50%; font: italic 600 calc(11.5px * var(--ech, 1))/1 Georgia, serif; color: var(--muted); background: none; border: 1px solid transparent; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.pd-i { flex: none; width: 22px; height: 22px; border-radius: 50%; font: italic 600 calc(11.5px * var(--ech, 1))/1 Georgia, serif; color: var(--muted); background: none; border: 1px solid transparent; cursor: pointer; opacity: 0; transition: opacity var(--o-t-fast) var(--o-ease); }
 .pd-l:hover .pd-i, .pd-l.ouvert .pd-i, .pd-i:focus-visible { opacity: 1; border-color: var(--border); }
 .pd-i:hover { color: var(--text); }
 @media (hover: none) { .pd-i { opacity: .8; } }
@@ -43,7 +44,7 @@ button.pd-o { cursor: pointer; }
 /* Détail : au survol (après un court temps) ou sur « i ». Jamais affiché d'emblée. */
 .pd-det { position: absolute; z-index: 6; left: 18px; right: 4px; top: calc(100% - 2px); padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border-2); background: var(--o-surface-2, var(--surface-2)); box-shadow: 0 8px 24px rgba(0,0,0,.28);
   font-size: calc(12px * var(--ech, 1)); color: var(--text-2); line-height: 1.45; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere;
-  visibility: hidden; opacity: 0; pointer-events: none; transition: opacity .12s, visibility 0s linear .12s; }
+  visibility: hidden; opacity: 0; pointer-events: none; transition: opacity var(--o-t-fast) var(--o-ease), visibility 0s linear .12s; }
 .pd-det b { color: var(--text); font-weight: 600; }
 .pd-det code { font-size: calc(11px * var(--ech, 1)); }
 @media (hover: hover) { .pd-l:hover > .pd-det { visibility: visible; opacity: 1; transition-delay: .35s; } }
@@ -83,7 +84,7 @@ button.pd-o { cursor: pointer; }
 .pd-arbre { margin: 0 0 2px 14px; padding-left: 8px; border-left: 1px solid var(--border); }
 .pd-arbre > summary { cursor: pointer; list-style: none; font-size: calc(11.5px * var(--ech, 1)); color: var(--muted); padding: 2px 4px; }
 .pd-arbre > summary::-webkit-details-marker { display: none; }
-.pd-arbre > summary::before { content: "›"; display: inline-block; width: 10px; transition: transform .15s; }
+.pd-arbre > summary::before { content: "›"; display: inline-block; width: 10px; transition: transform var(--o-t-base) var(--o-ease); }
 .pd-arbre[open] > summary::before { transform: rotate(90deg); }
 .pd-arbre > summary:hover { color: var(--text); }
 .pd-liv { margin: 2px 0 8px; }
@@ -122,7 +123,7 @@ button.pd-o { cursor: pointer; }
 .pd-termines .pd-l { opacity: .85; }
 .pd-mineures { margin: -4px 0 8px; }
 .pd-sec-attention .pd-rien { padding: 2px 6px 4px; }
-.pd-termines .pd-l.e-a_relire .pd-pt { border: none; background: var(--o-ok, var(--ok)); width: 8px; height: 8px; }
+.pd-termines .pd-l.e-a_relire .pd-pt { border: none; background: var(--o-muted, var(--muted)); opacity: .55; width: 8px; height: 8px; }
 
 /* Livrables en haut, comme « Artifacts » chez Claude (01/12 soir) : une rangée qui défile de côté, repliable. */
 .pd-liv > summary.tl-lt { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 4px; user-select: none; }

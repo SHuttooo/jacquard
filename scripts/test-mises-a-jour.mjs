@@ -27,6 +27,14 @@ try {
   check('jacquard.yaml, clé relue à chaud : à chaud', c.decision === 'chaud');
   c = classerChangements(['config/jacquard.yaml'], { jacquardAvant: 'port: 1\n', jacquardApres: 'port: 2\n' });
   check('jacquard.yaml, clé de démarrage : redémarrage', c.decision === 'redemarrage' && /port/.test(c.raisons[0]));
+  for (const cle of ['preuve', 'compaction', 'fin', 'relances_auto', 'modele_fond', 'quota_seuils']) {
+    const avant = { [cle]: { actif: true }, port: 7777 };
+    const apres = { [cle]: { actif: false }, port: 7777 };
+    const classer = (a, b) => classerChangements(['config/jacquard.yaml'], { jacquardAvant: a, jacquardApres: b }).decision;
+    check(cle + ' : ajout, modification et retrait à chaud', [classer({ port: 7777 }, avant), classer(avant, apres),
+      classer(apres, { port: 7777 })].every(d => d === 'chaud'));
+    check(cle + ' avec changement de port : redémarrage', classer(avant, { ...apres, port: 7778 }) === 'redemarrage');
+  }
   c = classerChangements(['config/regles.yaml', 'deploy/nas/Dockerfile']);
   check('Règles à chaud, image signalée pour l\'hôte', c.decision === 'chaud' && c.hote.includes('deploy/nas/Dockerfile'));
   check('Thème par préfixe', themeDe('Orchestration : un compte rendu n\'attend plus') === 'Orchestration des agents');

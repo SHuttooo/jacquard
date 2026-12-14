@@ -17,7 +17,7 @@ export function analyserSuiteTour(msgs = []) {
   for (const m of msgs) {
     const x = meta(m);
     if (m.role === 'assistant') {
-      if (x.debut_de_reponse) continue;
+      if (x.debut_de_reponse || x.echec || x.interrompu) continue;
       if (String(m.content || '').trim()) reponse = true;
     } else if (m.role === 'user') {
       if (x.lu_en_route || x.en_cours_de_tour || x.avec_reprise) continue;

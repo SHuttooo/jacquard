@@ -15,7 +15,7 @@ const sansAccents = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, ''
 /** Sections « ## Titre » du document → [{ titre, texte }]. Pur. */
 export function sections(md) {
   const out = []; let cur = null;
-  for (const l of String(md || '').split('\n')) {
+  for (const l of String(md || '').split(/\r?\n/)) {
     const m = /^## (.+)$/.exec(l);
     if (m) { cur = { titre: m[1].trim(), texte: '' }; out.push(cur); continue; }
     if (cur) cur.texte += `${l}\n`;

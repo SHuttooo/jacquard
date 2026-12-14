@@ -4,14 +4,24 @@
 import { createReadStream } from 'node:fs';
 import { extname, basename } from 'node:path';
 
-export function createRoutesImages({ images, referencesImages, json, readBody }) {
+export function createRoutesImages({ images, referencesImages, json, readBody, copieLocalePermise }) {
   /** Rend true si la route a répondu (la réponse est partie), false sinon (route suivante dans server/index.mjs). */
   return async function routesImages(req, res, { p, q, U }) {
     let m;
     await (async () => {
     // ----- Images : génération par abonnement (Gemini via Antigravity, ChatGPT via Codex) et bibliothèque -----
+    if (p === '/api/images/reglages') {
+      if (req.method === 'GET') return json(res, 200, images.reglagesAgents());
+      if (req.method === 'POST') {
+        if (U.role !== 'admin') return json(res, 403, { error: 'réglage réservé à l’administrateur' });
+        return json(res, 200, images.reglerAgents(await readBody(req)));
+      }
+    }
     if (p === '/api/images/fournisseurs') return json(res, 200, { fournisseurs: await images.disponibles(), dossier: images.dossier });
-    if (p === '/api/images' && req.method === 'GET') return json(res, 200, { images: images.lister({ owner: U.id, q: q('q') || '', favoris: q('favoris') === '1', limite: q('limite'), avant: q('avant') || null, project_id: q('projet') || null }) });
+    if (p === '/api/images' && req.method === 'GET') {
+      const liste = images.lister({ owner: U.id, q: q('q') || '', favoris: q('favoris') === '1', limite: q('limite'), avant: q('avant') || null, project_id: q('projet') || null });
+      return json(res, 200, { images: liste, copie_locale: liste.every(copieLocalePermise) });
+    }
     if (p === '/api/images' && req.method === 'POST') {
       const b = await readBody(req);
       try {
@@ -24,7 +34,7 @@ export function createRoutesImages({ images, referencesImages, json, readBody })
       const f = images.fichier(m[1], U.id);
       if (!f) return json(res, 404, { error: 'image introuvable' });
       const types = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-      res.writeHead(200, { 'content-type': types[extname(f).toLowerCase()] || 'application/octet-stream', 'cache-control': 'private, max-age=86400', ...(q('telecharger') === '1' ? { 'content-disposition': `attachment; filename="${basename(f)}"` } : {}) });
+      res.writeHead(200, { 'content-type': types[extname(f).toLowerCase()] || 'application/octet-stream', 'cache-control': 'private, no-store', ...(q('telecharger') === '1' ? { 'content-disposition': `attachment; filename="${basename(f)}"` } : {}) });
       return createReadStream(f).pipe(res);
     }
     if ((m = p.match(/^\/api\/images\/([\w-]+)$/)) && req.method === 'PATCH') {

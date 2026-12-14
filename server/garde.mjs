@@ -35,7 +35,9 @@ try {
   rules = YAML.parse(readFileSync(process.env.JACQUARD_RULES, 'utf8')).garde;
   if (!rules) throw new Error('règles absentes');
 } catch (e) {
-  deny(`garde indisponible (${e.message}), action refusée par prudence`);
+  // node_modules vidé (14/12) : on dit quoi faire au lieu de « Cannot find package 'yaml' » (server/modules-manquants.cjs).
+  let mm = null; try { mm = (await import('./modules-manquants.cjs')).default.messageModulesManquants(e, resolve(import.meta.dirname || '.', '..')); } catch {}
+  deny(`garde indisponible (${mm || e.message}), action refusée par prudence`);
 }
 
 const dirs = (process.env.JACQUARD_DIRS || '').split(';').filter(Boolean).map(d => resolve(d));
@@ -786,6 +788,33 @@ function garderCopie(chemins, motif = 'suppression') {
   return true;
 }
 
+// Noyau garde 08/12-c (phrase de l’utilisateur du 08/12 : « python -I, node -e et rm -rf dans le projet passent sans carte avec
+// copie gardée ») : l'interdit « rm -r » ne joue plus quand la commande est lue mot à mot (Bash), que le garde connaît
+// TOUTES les cibles (sans variable inconnue ni sous-commande), qu'elles sont DANS un dossier du projet (jamais le dossier
+// lui-même, ni un .git) ou dans le dossier temporaire, et qu'une copie en est gardée (corbeille du garde) AVANT. Sinon
+// l'interdit reste : « rm -rf / », « rm -rf ~ », « rm -rf $X », hors projet, plus de 100 Mo… sont toujours refusés.
+var _rmRec;
+function rmRecPermis() {
+  if (_rmRec !== undefined) return _rmRec;
+  return (_rmRec = (() => {
+    if (tool !== 'Bash') return false;
+    const m = parcourir(String(ti.command || '')); if (!m) return false;
+    const cs = ciblesSuppression(m); if (!cs || !cs.length) return false;
+    for (const f of cs) {
+      const a = real(f);
+      if (forbiddenPath(a) || forbiddenPath(String(f))) return false;
+      if (inside(a)) {
+        const racine = realDirs.find(d => dedans(a, [d])); if (!racine) return false;
+        const rel = relative(racine, a);
+        if (!rel || /(^|[\\/])\.git([\\/]|$)/.test(rel)) return false;
+        continue;
+      }
+      if (!(dansTmp(a) || tmpSys(a))) return false;
+    }
+    return garderCopie(cs.filter(f => inside(f) || !(dansTmp(f) || tmpSys(f))), 'suppression');
+  })());
+}
+
 // Dossier de départ d'un motif Glob (partie sans joker) : « /mnt/nas/Cours/**/*.py » → /mnt/nas/Cours.
 const baseGlob = (motif, p) => {
   const m = String(motif).replace(/^~(?=[\\/]|$)/, homedir());
@@ -1137,6 +1166,7 @@ function analyserCommande(texte, { prof = 0, base: base0 = cwd, vus = new Set() 
       if (/^(filter-branch|filter-repo)$/.test(sc)) { noir('réécriture de l\'historique git'); continue; }
       if (sc === 'push' && reste.some(v => /^(-f|--force|--force-with-lease|--force-if-includes|--mirror|-d|--delete|--prune)$|^--force-with-lease=|^\+|^:/.test(v))) { noir('git push forcé, miroir ou suppression de branche distante'); continue; }
       if (gopt) { doute('git -c : réglage ponctuel qui peut lancer une commande (core.sshCommand, alias…)'); }
+      if (sc === 'push' && prof === 0 && pushForgePermis()) continue; // noyau 08/12-c : branche de travail vers la forge
       if (/^(push|send-email|imap-send|http-push|send-pack|svn|p4|daemon|request-pull)$/.test(sc) || (sc === 'lfs' && reste[0] === 'push')) { ext(`git ${sc} : envoie vers un dépôt ou une adresse extérieure`); continue; }
       if (sc === 'remote' && /^(add|set-url|rename|remove|rm)$/.test(reste[0] || '')) { ext(`git remote ${reste[0]} : change où git envoie`); continue; }
       // Garde v2 (fiche n° 6, propositions du 30/11-b) : lire UNE clé (« git config user.name ») est une lecture.
@@ -1274,6 +1304,81 @@ function analyserCommande(texte, { prof = 0, base: base0 = cwd, vus = new Set() 
   }
   return out;
 }
+// ====================== Noyau garde 08/12-c : pousser une branche de travail vers la forge ======================
+// Phrases de l’utilisateur : 07/12 soir « mes agents poussent librement sur les branches de travail de ma forge Forgejo ; main,
+// push forcé et suppression de branche restent une carte » ; 08/12 « le garde ne juge plus que les sorties (réseau hors
+// forge, envois, PC hors projet, push sur main ou forcé, secrets) ». Carte Q282 (Astrolab, PC) : « git push origin lot/75
+// lot/78 2>&1 | Out-String; git ls-remote --heads origin "lot/*" » demandait encore un accord.
+// Désormais, une commande dont CHAQUE « git push » vise la forge (adresse écrite, ou remote du dépôt dont toutes les
+// adresses sont la forge) sur des branches de travail nommées (ni main, master, HEAD, refs/, +, :, ..) n'est plus une
+// sortie. Garde-fous : la commande ne contient que ces push et des lectures simples (git status/log/ls-remote/rev-parse/
+// show/diff/fetch, git branch --show-current, Out-String, echo, head, tail…), sans variable, sous-commande, bloc ni
+// redirection vers un fichier, sans cd ni -C hors du projet ; le dépôt et la config git globale ne réécrivent aucune
+// adresse vers ailleurs que la forge (url.*.insteadOf), n'incluent pas d'autre config, et l'adresse LFS est la forge.
+// Tout autre push garde sa carte ; push forcé, miroir ou suppression restent en liste noire. « git stash push » ne
+// pousse rien hors de la machine : il n'est plus lu comme un push par l'interdit « git … push ».
+const URL_FORGE_RX = /^https?:\/\/(?:[^\/@\s]+@)?(?:100\.64\.0\.10:3030|git\.exemple\.fr)(\/|$)/i;
+const depotForge = u => URL_FORGE_RX.test(u) && /^https?:\/\/[^\/]+\/[\w.-]+\/[\w.-]+\/?$/i.test(u);
+const brancheTravail = b => !!b && b.length <= 120 && /^[A-Za-z0-9_][\w.\/-]*$/.test(b) && !/\.\.|\/\/|\/$|\.lock$|\.$|^refs\//i.test(b)
+  && !b.split('/').some(p => !p || p.startsWith('.')) && !/(^|\/)(main|master|head)$/i.test(b);
+function depotGit(dir) { // { config, racine } du dépôt qui contient dir (worktree compris), ou null
+  let g = dir, dg = null;
+  for (let n = 0; n < 30 && !dg; n++) { const c = resolve(g, '.git'); if (existsSync(c)) dg = c; else { const up = dirname(g); if (up === g) break; g = up; } }
+  try {
+    if (dg && statSync(dg).isFile()) { const m = readFileSync(dg, 'utf8').match(/gitdir:\s*(.+)/); dg = m ? resolve(g, m[1].trim()) : null; if (dg && existsSync(resolve(dg, 'commondir'))) dg = resolve(dg, readFileSync(resolve(dg, 'commondir'), 'utf8').trim()); }
+    return dg ? { config: readFileSync(resolve(dg, 'config'), 'utf8'), racine: g } : null;
+  } catch { return null; }
+}
+// Sections d'un fichier de config git : [{ nom: 'remote "origin"', lignes: [[cle, valeur]…] }].
+const sectionsGit = t => String(t || '').split(/^\s*\[/m).slice(1).map(s => { const f = s.indexOf(']'); return { nom: s.slice(0, f).trim().toLowerCase(), lignes: s.slice(f + 1).split(/\r?\n/).map(l => l.replace(/[#;].*$/, '').match(/^\s*([\w.-]+)\s*=\s*(.*?)\s*$/)).filter(Boolean).map(m => [m[1].toLowerCase(), m[2].replace(/^"|"$/g, '')]) }; });
+function configSure(t) { // aucune réécriture d'adresse hors forge, aucune inclusion, aucune commande distante
+  for (const s of sectionsGit(t)) {
+    if (/^include/.test(s.nom)) return false;
+    if (/^url\s/.test(s.nom) && s.lignes.some(([k]) => /insteadof$/.test(k)) && !URL_FORGE_RX.test(s.nom.replace(/^url\s+"?|"$/g, ''))) return false;
+    if (s.lignes.some(([k]) => /^(receivepack|uploadpack|vcs|proxy|gitproxy|sshcommand)$/.test(k))) return false;
+    if (/^lfs\b/.test(s.nom) && s.lignes.some(([k, v]) => /url$/.test(k) && !URL_FORGE_RX.test(v))) return false;
+    if (/^remote\s/.test(s.nom) && s.lignes.some(([k, v]) => k === 'lfsurl' || k === 'lfspushurl' ? !URL_FORGE_RX.test(v) : false)) return false;
+  }
+  return true;
+}
+function remoteForge(nom, dir) {
+  if (/^https?:/i.test(nom)) return depotForge(nom);
+  if (!/^[A-Za-z][\w.-]*$/.test(nom)) return false;
+  const d = depotGit(dir); if (!d) return false;
+  let glob = ''; for (const f of [resolve(homedir(), '.gitconfig'), resolve(homedir(), '.config', 'git', 'config')]) { try { glob += '\n' + readFileSync(f, 'utf8'); } catch {} }
+  let lfs = ''; try { lfs = readFileSync(resolve(d.racine, '.lfsconfig'), 'utf8'); } catch {}
+  if (!configSure(d.config) || !configSure(glob) || sectionsGit(lfs).some(s => s.lignes.some(([k, v]) => /url$/.test(k) && !URL_FORGE_RX.test(v)))) return false;
+  const sec = sectionsGit(d.config).find(s => s.nom === `remote "${nom.toLowerCase()}"`); if (!sec) return false;
+  const urls = sec.lignes.filter(([k]) => k === 'url' || k === 'pushurl').map(([, v]) => v);
+  return urls.length > 0 && urls.every(depotForge);
+}
+var _pushForge; // calculé une fois par appel du garde (var : lu par analyserCommande, appelée plus haut dans le fichier)
+function pushForgePermis() {
+  if (_pushForge !== undefined) return _pushForge;
+  const c0 = String(ti.command || ti.commande || '');
+  return (_pushForge = (() => {
+    const c = c0.replace(/\s\d?>&\d\b/g, ' ').replace(/\s2>\s*(\$null|\/dev\/null)/gi, ' ');
+    if (!/\bpush\b/i.test(c) || /[`$<>{}()@\\]/.test(c)) return false;
+    if (!inside(cwd)) return false;
+    let pushes = 0;
+    for (const s of c.split(/;|&&|\|\||\||\r?\n/).map(x => x.trim()).filter(Boolean)) {
+      const m = s.match(/^git(?:\.exe)?(?:\s+-C\s+("[^"]+"|'[^']+'|[^\s"']+))?\s+([\w-]+)(.*)$/i);
+      if (m && m[2].toLowerCase() === 'push') {
+        const dir = m[1] ? resolve(cwd, m[1].replace(/^["']|["']$/g, '')) : cwd;
+        if (!inside(dir) || /["']/.test(m[3])) return false;
+        const args = m[3].trim().split(/\s+/).filter(Boolean), pos = args.filter(a => !a.startsWith('-'));
+        if (args.some(a => a.startsWith('-') && !/^(-u|--set-upstream|-q|--quiet|-v|--verbose|--porcelain|--progress|--no-progress)$/.test(a))) return false;
+        if (pos.length < 2 || !pos.slice(1).every(brancheTravail) || !remoteForge(pos[0], dir)) return false;
+        pushes++; continue;
+      }
+      if (m && /^(status|log|ls-remote|rev-parse|show|diff|fetch)$/i.test(m[2]) && !/\s(-c|--config|--upload-pack|--receive-pack|--exec|-o|--output)(=|\s|$)|ext::|\s--(ext-)?diff\b/i.test(m[3] + ' ')) { if (m[1] && !inside(resolve(cwd, m[1].replace(/^["']|["']$/g, '')))) return false; continue; }
+      if (m && m[2].toLowerCase() === 'branch' && /^\s*(--show-current|-a|-r|-v|-vv|--list)?\s*$/.test(m[3])) continue;
+      if (/^(Out-String|Write-Output|echo|head|tail|Select-Object|sort|wc)(\s+[\w"' .:\/*=-]*)?$/i.test(s)) continue;
+      return false;
+    }
+    return pushes > 0;
+  })());
+}
 // PowerShell (PC, Windows) : pas de lecteur mot à mot, mais les mêmes familles de constats.
 function analyserPS(c) {
   const out = [], plat = String(c).replace(/[`'"]/g, '');
@@ -1282,7 +1387,7 @@ function analyserPS(c) {
   if (/\b(schtasks|Register-ScheduledTask|New-ScheduledTask(Action|Trigger)?|cmdkey|gh\s+auth|git\s+credential)\b/i.test(plat)) out.push({ type: 'noir', raison: 'tâche planifiée ou identifiants' });
   if (/\bgit\s+push\b[^;|&\n]*(\s(-f|--force\S*|--mirror|-d|--delete)\b|\s\+)/i.test(plat)) out.push({ type: 'noir', raison: 'git push forcé ou suppression distante' });
   for (const h of hotesDe(c)) for (const rx of rules.domaines_interdits || []) if (new RegExp(rx, 'i').test(h)) out.push({ type: 'noir', raison: `domaine interdit (${h})` });
-  const net = plat.match(/(?<![\w-])(Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Send-MailMessage|Start-BitsTransfer|bitsadmin|certutil|curl(\.exe)?|wget(\.exe)?|ssh|scp|sftp|ftp|Test-NetConnection|tnc|Resolve-DnsName|nslookup|ping|gh|Net\.WebClient|Net\.Http\w*|Net\.Sockets\w*|WebRequest|HttpClient|TcpClient|UdpClient|SmtpClient|Net\.Mail\w*|git\s+push|npm\s+publish|Invoke-WebRequest)(?![\w-])/i);
+  const net = (pushForgePermis() ? plat.replace(/\bgit\s+push\b/gi, 'git envoi-forge') : plat).match(/(?<![\w-])(Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Send-MailMessage|Start-BitsTransfer|bitsadmin|certutil|curl(\.exe)?|wget(\.exe)?|ssh|scp|sftp|ftp|Test-NetConnection|tnc|Resolve-DnsName|nslookup|ping|gh|Net\.WebClient|Net\.Http\w*|Net\.Sockets\w*|WebRequest|HttpClient|TcpClient|UdpClient|SmtpClient|Net\.Mail\w*|git\s+push|npm\s+publish|Invoke-WebRequest)(?![\w-])/i);
   if (net) out.push({ type: 'ext', raison: `« ${net[0]} » : commande qui communique par le réseau` });
   const m = plat.match(/\b(Invoke-Expression|iex|Invoke-Command|Invoke-Item|New-PSSession|Enter-PSSession|Add-Type|ScriptBlock|FromBase64String|Reflection\.Assembly|Start-Process|-EncodedCommand|-enc)\b|\[char\]|\.Invoke\(|&\s*\$|-join\b/i);
   if (m) out.push({ type: 'doute', raison: `construction que le garde ne peut pas suivre (« ${m[0]} »)` });
@@ -1737,6 +1842,10 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   const cmdI = sansHeredoc(sansTextesInertes(sansCorpsCite(String(ti.command || ''))));
   for (const rx of rules.commandes_interdites || []) {
     if (ISOLE && rx.startsWith('\\b(node|deno|bun)')) continue;
+    // Noyau 08/12-c : « git … push » ne vise plus « git stash push » (local) ni un push de branche de travail vers la forge ;
+    // « rm -r » dans le projet passe quand le garde lit toutes les cibles et en a gardé une copie (rmRecPermis).
+    if (rx === '\\bgit\\b.*\\bpush\\b') { if (pushForgePermis() || !new RegExp(rx, 'i').test(cmdI.replace(/\bgit(\s+-C\s+\S+)?\s+stash\s+push\b/gi, 'git stash enregistrer'))) continue; }
+    if (rx === '\\brm\\s+-[a-z]*r' && new RegExp(rx, 'i').test(cmdI) && rmRecPermis()) continue;
     if ((rx.startsWith('(?c)') ? new RegExp(rx.slice(4)) : new RegExp(rx, 'i')).test(cmdI)) no(`commande interdite (${rx.replace(/^\(\?c\)/, '')})`);
   }
   // Hors projets de code : liste blanche stricte, une seule commande, sans enchaînement ni redirection.
@@ -1953,7 +2062,7 @@ function risquesPatron(cmd, cmdSansMessages = cmd) {
     for (const s of segs) {
       const n = s.nom, a = s.args.map(x => x.val), sous = sc(s);
       // git : publier (push) = action vers l'extérieur (déjà une carte EXTÉRIEUR) ; reset --hard / clean = suppression.
-      if (n === 'git' && sous === 'push') no('git : publie hors de la machine (push)');
+      if (n === 'git' && sous === 'push') { if (pushForgePermis()) libres.push('git push d\'une branche de travail vers la forge'); else no('git : publie hors de la machine (push)'); }
       // Système et services (arrêt, redémarrage, tâche planifiée, conteneurs) : ACCORD.
       if (SYSTEME_NOMS.test(n)) no(`système ou service (${n} : arrêt, redémarrage, tâche planifiée, conteneur)`);
       // Installation : dans le projet ou $TMPDIR (paquets locaux, --target, venv) LIBRE ; globale ou système ACCORD.
@@ -1977,7 +2086,7 @@ function risquesPatron(cmd, cmdSansMessages = cmd) {
     }
   } else {
     const R = [
-      [/\bgit\s+push\b/i, 'git : publie hors de la machine (push)'],
+      [/\bgit\s+push\b/i, 'git : publie hors de la machine (push)', () => pushForgePermis()],
       [/\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|ssh|scp|sftp|nc|ncat|telnet|ftp)\b/i, 'réseau sortant'],
       [/\b(docker|systemctl|service|kill|pkill|killall|taskkill|shutdown|reboot|Stop-Process|Restart-Computer|Stop-Service|crontab|schtasks|reg\s+(add|delete|import))\b/i, 'système ou service (arrêt, redémarrage, tâche planifiée)'],
       [/\b(npm\s+(i|install|uninstall|update)|pnpm\s+(add|install)|yarn\s+add|pip3?\s+install|apt(-get)?\s|winget|choco)\b/i, 'installation de logiciel', () => !/\b(npm|pnpm|yarn)\b[^;&|]*\s(-g|--global)\b|\bsudo\b|--user\b|\b(apt(-get)?|winget|choco|brew|snap|dnf|yum)\s/i.test(c) && (!/\bpip3?\s+install\b/i.test(c) || /(--target|-t)\s|(\.?venv|env)[\\/](bin|Scripts)[\\/]pip/i.test(c)) && toutDedans],

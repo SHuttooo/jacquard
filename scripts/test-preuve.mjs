@@ -102,7 +102,8 @@ try {
   const prov = { faux };
   let reglages = { preuve: { modeles: ['faux:m'] } };
   const contexte = createContexte({ root: ROOT, projetsDir: join(process.env.JACQUARD_TEST_DIR, 'projets'), db, getRegles: () => regles });
-  const runner = createRunner({ db, archive: createArchive({ localDir: join(process.env.JACQUARD_TEST_DIR, 'archive') }), contexte, getRegles: () => regles, getProviders: () => ({ list: Object.values(prov), byId: prov }), root: ROOT, token: 'x', port: 1, reglages: () => reglages });
+  let filEnPause = null;
+  const runner = createRunner({ repriseSuspendue: t => !!t && t.id === filEnPause, db, archive: createArchive({ localDir: join(process.env.JACQUARD_TEST_DIR, 'archive') }), contexte, getRegles: () => regles, getProviders: () => ({ list: Object.values(prov), byId: prov }), root: ROOT, token: 'x', port: 1, reglages: () => reglages });
   const proj = db.createProject({ name: 'Essai preuve', niveau: 'edition' });
   const parent = db.createThread({ project_id: proj.id, title: 'Parent' });
   const notes = [];
@@ -136,6 +137,41 @@ try {
     check('Pas de boucle : une seule relance même si la réponse suivante reste non prouvée', r2.filter(m => m.content.startsWith(MARQUEUR_RELANCE)).length === 1 && r2.filter(m => m.role === 'assistant').length === 2 && appels.verif - avantV === 2, JSON.stringify(r2.map(m => [m.role, m.author, m.content.slice(0, 50)])));
     check('Le 2e « non vérifié » ne relance pas (relance: false, apres_relance: true)', meta(r2.filter(m => m.role === 'assistant')[1]).preuve?.relance === false && meta(r2.filter(m => m.role === 'assistant')[1]).preuve?.apres_relance === true);
     prov.faux = faux;
+  }
+  // Deux tours du même lot : le manque établi du bac ne programme aucune relance de preuve.
+  {
+    const fil = db.createThread({ project_id: proj.id, title: 'Vérifier hors bac' });
+    db.raw.prepare('UPDATE threads SET parent_thread_id = ? WHERE id = ?').run(parent.id, fil.id);
+    db.raw.exec('CREATE TABLE IF NOT EXISTS evolution_lots(task_id INTEGER, thread_id TEXT, etat TEXT)');
+    db.raw.prepare("INSERT INTO evolution_lots VALUES (1, ?, 'travail')").run(fil.id);
+    prov.faux = { ...faux, async *chat(o) {
+      if (/Tu contrôles une annonce/.test(o.systemPrompt || '')) {
+        yield { type: 'text', text: 'NON VÉRIFIÉ\nManque : Docker indisponible dans le bac' };
+        yield { type: 'done', usage: {} };
+      } else yield* faux.chat(o);
+    } };
+    for (let passage = 1; passage <= 2; passage++) {
+      await runner.runTurn({ thread: db.getThread(fil.id), sel: 'faux:m', text: 'Relis le travail', author: 'jacquard' });
+      await attendre(() => meta(db.listMessages(fil.id).filter(m => m.role === 'assistant').at(-1)).preuve?.en_cours !== true, 5);
+      const messages = db.listMessages(fil.id);
+      const preuve = meta(messages.filter(m => m.role === 'assistant').at(-1)).preuve;
+      check('Contrôle de preuve à la porte au passage ' + passage, preuve?.a_la_porte && preuve.relance === false && !messages.some(m => m.content.startsWith(MARQUEUR_RELANCE)), preuve);
+    }
+    prov.faux = faux;
+  }
+  // La décision de pause peut arriver après le verdict, pendant le délai avant la relance.
+  {
+    const f = db.createThread({ project_id: proj.id, title: 'Pause de la reprise' });
+    db.raw.prepare('UPDATE threads SET parent_thread_id = ? WHERE id = ?').run(parent.id, f.id);
+    const avant = appels.agent;
+    const suspendre = ev => { if (ev.type === 'preuve_fin' && ev.thread_id === f.id) filEnPause = f.id; };
+    runner.bus.on('ev', suspendre);
+    await runner.runTurn({ thread: db.getThread(f.id), sel: 'faux:m', text: 'Corrige le bug', author: 'jacquard' });
+    await attendre(() => filEnPause === f.id, 5);
+    await pause(1800);
+    check('La pause du fil suspend la relance du contrôleur de preuve', filEnPause === f.id && appels.agent === avant + 1);
+    runner.bus.off('ev', suspendre); filEnPause = null;
+
   }
   // Simple question/réponse dans un fil délégué : aucun contrôle.
   {

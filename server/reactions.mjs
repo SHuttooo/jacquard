@@ -1,6 +1,7 @@
 // Réactions sur les messages (1/12, « imiter le coordinateur Claude Code ») : au lieu d'un message « reçu, je regarde »,
 // Jacquard pose 👀 sur le message de l’utilisateur dès qu'un travail prend plus de quelques secondes, et le retire quand la
 // réponse est là. Aucun outil, aucun droit : le serveur le fait seul (rien vers l'extérieur, rien d'écrit hors de la base).
+import { statutFinTour } from './statut-tour.mjs';
 export const EMOJI_TRAVAIL = '👀', EMOJI_FINI = '✅';
 // Réactions que Jacquard peut choisir (outil reagir) : courtes, sympathiques, jamais de texte.
 export const EMOJIS_PERMIS = ['👀', '👍', '✅', '🎉', '🙏', '😄', '👌', '🤔', '⚠️', '🔧', '⏳', '❤️', '🚀', '💡'];
@@ -51,7 +52,14 @@ export function brancherReactions({ db, bus, emit, delaiMs = 0 }) {
       const id = poses.get(th); poses.delete(th);
       if (!id) return;
       // Tour fini sans erreur ni arrêt : 👀 devient ✅ (comme une réaction « c'est fait »). Sinon 👀 est seulement retirée.
-      let fini = false; try { fini = db.raw.prepare(`SELECT etat FROM tours WHERE thread_id = ? ORDER BY id DESC LIMIT 1`).get(th)?.etat === 'fini'; } catch {}
+      // Le tour technique se clôt avant le contrôle de preuve. Relire le résultat du même échange.
+      let fini = false;
+      try {
+        const tour = db.raw.prepare('SELECT etat FROM tours WHERE thread_id = ? ORDER BY id DESC LIMIT 1').get(th);
+        const reponse = db.raw.prepare("SELECT content, meta FROM messages WHERE thread_id = ? AND role = 'assistant' AND id > ? ORDER BY id DESC LIMIT 1").get(th, id);
+        const fin = statutFinTour(reponse);
+        fini = tour?.etat === 'fini' && fin.statut === 'termine' && !fin.suite;
+      } catch {}
       try { const m = lire(id); if (m) { let me = retirerReaction(metaDe(m), EMOJI_TRAVAIL); if (fini) me = poserReaction(me, EMOJI_FINI); ecrire(id, me); emit({ type: 'message_maj', thread_id: th, project_id: ev.project_id, id }); } } catch {}
     }
   });

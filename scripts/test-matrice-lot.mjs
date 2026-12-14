@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import * as preuves from '../server/exigences-lot.mjs';
+import { consigneSecondePasse, SYSTEME_RELECTEUR } from '../server/relecture-croisee.mjs';
+
+const remarque = { moteurs: ['audit'], texte: 'Vérifier le résultat', classe: 'bloquante' };
+assert.match(consigneSecondePasse({ fusion: [remarque] }), /R1 :/);
+const test = 'scripts/test-exemple.mjs';
+const diff = ['diff --git a/module.js b/module.js', '--- a/module.js', '+++ b/module.js', '@@ -4,0 +5 @@', '+agir();'].join('\n');
+const cas = preuves.CAS_ADVERSES.map((c, i) => 'A' + (i + 1) + ' : vérifié pour ' + c).join('\n');
+const ref = 'module.js:5 ' + test;
+const bilan = 'E1 : FAIT — ' + ref + '\n' + cas;
+const verifier = (b, r = [], ids = ['E1']) => preuves.verifierMatrice(b, diff, [test], r, ids);
+assert.deepEqual(verifier(bilan), []);
+assert.ok(verifier(bilan + '\nE6 : FAIT — aucune preuve').length);
+assert.ok(verifier(bilan, [], ['E1', 'E6']).length);
+assert.ok(verifier(bilan.replace(':5', ':6')).length);
+assert.ok(verifier(bilan.replace(test, 'autre')).length);
+assert.ok(verifier(bilan.replace('A6', 'A7')).length);
+assert.ok(verifier(bilan, [remarque.texte]).length);
+assert.deepEqual(verifier(bilan + '\nR1 : ' + ref, [remarque.texte]), []);
+assert.ok(SYSTEME_RELECTEUR.includes(preuves.GRILLE));
+assert.ok(preuves.CONSIGNE_PREUVES.includes(preuves.GRILLE));
+const lecteur = "const source = readFileSync('module.js', 'utf8');";
+assert.equal(preuves.assertionSurSource(lecteur + 'assert.match(source, /agir/);'), true);
+assert.equal(preuves.assertionSurSource("assert.equal(agir(), true);"), false);
+console.log('Matrice, grille partagée, assertion sur le source et seconde passe vérifiées.');

@@ -1,3 +1,5 @@
+import { selectionModele } from './moteurs-par-role.mjs';
+import { memeModele } from './modele-trace.mjs';
 // Fin de tour fiable (lot 1, 29/11/2026) : plus de « fini » faux, plus de travail long sans bilan.
 // Complète server/preuve.mjs (contrôle par un petit modèle) et le délai de tour de server/runner.mjs :
 //  1. Fils de code (projet « code », chantiers de jacquard-next) : contrôle AUTOMATIQUE d'abord (tests du projet relancés
@@ -59,7 +61,7 @@ export function reglagesFin(r = {}) {
       commande_tests: c.commande_tests ? String(c.commande_tests) : null, // commande imposée (sinon : détectée)
       // Avis : « fournisseur:modèle » par fournisseur qui a codé ; à défaut, ordre ci-dessous sans celui qui a codé.
       avis: c.avis && typeof c.avis === 'object' ? c.avis : null,
-      avis_ordre: Array.isArray(c.avis_ordre) && c.avis_ordre.length ? c.avis_ordre.map(String) : ['antigravity:flash', 'codex:', 'claude:sonnet', 'claude:haiku'],
+      avis_ordre: Array.isArray(c.avis_ordre) && c.avis_ordre.length ? c.avis_ordre.map(selectionModele) : ['antigravity:flash', 'codex:', 'claude:sonnet', 'claude:haiku'],
     },
   };
 }
@@ -171,6 +173,8 @@ export function estFilDeCode({ thread, project = null, chantier = false, task_id
 
 // Commandes de tests que le serveur accepte de relancer : forme simple, sans enchaînement ni redirection ni variable.
 const RE_CMD_TEST = /^(node(\s+--[\w=-]+)*\s+[\w./-]*test[\w.-]*\.m?js|npm\s+(run\s+)?test(\s+--silent)?|npx\s+(vitest|jest)(\s+run)?|python3?\s+-m\s+pytest(\s+-q)?(\s+[\w./-]+)*|pytest(\s+-q)?(\s+[\w./-]+)*|go\s+test(\s+\.\/\.\.\.)?|cargo\s+test|make\s+test|bash\s+[\w./-]*test[\w.-]*\.sh|sh\s+[\w./-]*test[\w.-]*\.sh)$/;
+/** Suite complète d'un dépôt Node (« npm test », « npm run test »). */
+export const RE_SUITE_COMPLETE = /^npm\s+(run\s+)?test(\s+--silent)?$/;
 const sure = c => !/[;&|`$<>(){}\\\n'"]/.test(c);
 /**
  * Commandes de tests lancées par l'agent pendant le tour, que le serveur peut relancer telles quelles (forme simple ;
@@ -280,6 +284,10 @@ export async function controleTests({ outils = [], dir, reglages = reglagesFin()
   const cmds = reglages.code.commande_tests ? [reglages.code.commande_tests] : commandesTestsDuTour(outils, dir);
   if (!cmds.length && detecter) { const d = detecterTests(dir); if (d) cmds.push(d); }
   if (!cmds.length && parDefaut) cmds.push(parDefaut);
+  // Chantiers (10/12) : un « npm test » de l'agent (souvent refusé par le garde dans son bac) relançait la suite COMPLÈTE
+  // ici : trop longue, dépendante du réseau, de Docker et de Chromium, donc rouge à chaque fois ; aucun chantier n'était
+  // jamais « vert », donc jamais livré à la file next. La suite complète y est remplacée par les tests ciblés du diff.
+  if (parDefaut && !detecter) { const l = cmds.map(c => (RE_SUITE_COMPLETE.test(c) ? parDefaut : c)); cmds.length = 0; for (const c of l) if (!cmds.includes(c)) cmds.push(c); }
   if (!cmds.length) return { aucun: true, resultats: [] };
   const resultats = [];
   for (const commande of cmds) {
@@ -309,14 +317,24 @@ export function consigneTestsRouges({ n: k, max, rouge }) {
  * Modèles de l'avis croisé : un AUTRE fournisseur que celui qui a codé d'abord (Claude → Gemini/Codex, Gemini → Claude),
  * le même fournisseur (autre modèle) seulement en dernier recours. Rend des « fournisseur:modèle ».
  */
-export function modelesCroises(codeur, { reglages = reglagesFin(), types = {} } = {}) {
+export function modelesCroises(codeur, { reglages = reglagesFin(), types = {}, byId, modeleAuteur, secours = [], accepte = () => true } = {}) {
   const c = reglages.code;
   const id = String(codeur || '');
-  if (c.avis?.[id]) return [].concat(c.avis[id]).map(String);
-  const famille = x => types[x] || x; // claude, antigravity, codex…
-  const autres = c.avis_ordre.filter(s => famille(s.split(':')[0]) !== famille(id));
-  const memes = c.avis_ordre.filter(s => famille(s.split(':')[0]) === famille(id));
-  return [...autres, ...memes];
+  const specifique = c.avis?.[id];
+  const liste = [...new Set([].concat(specifique || c.avis_ordre, specifique ? [] : secours).map(selectionModele))];
+  const famille = x => types[x] || x;
+  const valides = liste.filter(sel => {
+    const [fid, modele] = sel.split(':');
+    if (!byId) return true;
+    const p = byId[fid];
+    if (!p || p.actif === false || !accepte(p, modele || p.modele_defaut)) return false;
+    if (famille(fid) !== famille(id)) return true;
+    const exact = modele || p.modele_defaut;
+    return !memeModele(exact, modeleAuteur) && !memeModele(modeleAuteur, exact);
+  });
+  if (specifique) return valides;
+  return [...valides.filter(s => famille(s.split(':')[0]) !== famille(id)),
+    ...valides.filter(s => famille(s.split(':')[0]) === famille(id))];
 }
 
 /**

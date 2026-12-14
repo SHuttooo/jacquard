@@ -160,7 +160,7 @@ scenario('bonjour', 'Bonjour dans la conversation principale', async () => {
   info('duree_reponse_s', r.duree_s);
   check('Réponse reçue en moins de 90 s', r.ok && (Date.now() - t0) < 90e3, `${r.duree_s} s`);
   const rep = assistants(r.d).at(-1)?.content || '';
-  check('Réponse non vide et sans message technique', rep.length > 2 && !/tool_use|stack|Error:|undefined/.test(rep), rep.slice(0, 200));
+  check('Réponse non vide et sans message technique', rep.length > 2 && !/tool_use|stack|Error:|undefined|⚠️ Erreur|hit your .{0,20}limit|usage limit|limite d.usage|Quota .{0,40}épuisé/i.test(rep), rep.slice(0, 200));
   await capture('reponse');
   await controlesFil(PRINCIPAL, id0);
   const dem1 = (await demandesOuvertes()).length;

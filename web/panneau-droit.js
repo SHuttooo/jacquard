@@ -4,8 +4,8 @@
 // Un seul flux, en trois groupes qui n'apparaissent que s'ils ont quelque chose à montrer :
 //   « T'attend »   ce qui attend VRAIMENT l’utilisateur (accord, question, relecture, choix), avec les cartes d'action en un clic
 //                  (Valider / Refuser / Répondre) : seulement les demandes ouvertes qui lui reviennent, aucun faux positif ;
-//   « En cours »   ce qui travaille vraiment maintenant : fil au travail ou en file (ou dont un sous-fil travaille), tâche
-//                  réellement prise. Une tâche « à faire » qui ne partira pas n'y est pas. Processus et commandes de fond :
+//   « En cours »   ce qui travaille vraiment maintenant : fil au travail ou tâche réellement prise.
+//   « À suivre »   file, pause, reprise prévue, blocage ou relecture. Processus et commandes de fond :
 //                  repliés sous le fil qui les a lancés, jamais des lignes de fil ;
 //   « Inactifs »   le reste : en vue seulement ce qui mérite un regard (à relire, échec de moins d'1 h avec Relancer, arrêt
 //                  récent) ; les fils résolus, finis, ou en échec depuis plus d'1 h sont repliés dans « Terminés ».
@@ -16,12 +16,12 @@
 // les 2 min) ; l'instantané « en cours » de web/en-cours.js (agents, tâches, processus, PC).
 import { enCours, chargerEnCours } from '/en-cours.js';
 import { statutSimple, rangement } from '/statut-fil.js';
+import { etatFil, etatTache, raisonEtat, vueEtat, passeFiltre, ETATS } from '/fils-roles.js';
 
 let X = null;             // { S, esc, ic, provName, demandesHtml, tachesHtml, compteAttente, go }
 let long = { cle: null, at: 0, noeuds: [], charge: null };
 let portee = null, perime = undefined; // endroit affiché ; instantané « en cours » d'un autre endroit, à ignorer
 export const RECENT_MAX = 6, LIVRABLES_MAX = 8, INACTIFS_MAX = 25;
-const ACTIFS = ['en_cours', 'file', 'attend'];
 const LIB = { file: 'en file', en_cours: 'travaille', attend: 'attend ton accord', a_relire: 'à relire', fini: 'fini', echec: 'échec', arrete: 'arrêté', a_faire: 'à faire', verification: 'vérification', pret: 'part vers le PC', analyse: 'vérification du garde', analyse_en_cours: 'vérification du garde', 'echec-range': 'échoué' };
 
 // Statut d'une commande PC finie, en mots simples (01/12 : « Commande terminée sur le PC » ne disait pas si ça avait marché).
@@ -69,7 +69,7 @@ function sousFils() {
   const tous = [...vus.values()];
   const sous = id => tous.filter(n => n.parent_thread_id === id).flatMap(n => [n, ...(n.kind === 'sous-agent' ? [] : sous(n.id))]);
   // Pilote / Conversation principale : ses N-1 sont aussi les fils du projet lancés sans parent (voir estDirect).
-  const racines = t.kind === 'coordinateur' ? tous.filter(n => !n.parent_thread_id && n.id !== t.id && n.kind !== 'coordinateur' && n.project_id === t.project_id) : [];
+  const racines = t.kind === 'coordinateur' ? tous.filter(n => !n.parent_thread_id && n.id !== t.id && n.kind !== 'coordinateur' && n.project_id === t.project_id && (!n.hors_pilote || !S.proj?.project?.parent_id)) : [];
   return [...sous(t.id), ...racines.flatMap(n => [n, ...sous(n.id)])];
 }
 // N-1 du fil ouvert (01/12 soir, l’utilisateur : « au niveau Jacquard il y a censé avoir plein de fils en N-1, même si rien n'est
@@ -95,14 +95,29 @@ const moteurDe = n => n.kind === 'sous-agent' ? `Sous-agent ${n.sous_agent || ''
 // Un nœud commun à tout ce qui est un fil d'agent (instantané d'orchestration + instantané « en cours »).
 function noeuds(E) {
   const m = new Map();
+  const ctx = X.contexteEtatsFils?.() || { orch: new Map() };
   for (const n of sousFils()) {
-    m.set(n.id, { id: n.id, parent: n.parent_thread_id || null, etat: n.etat, titre: n.titre, quand: quand(n), brut: n, pid: n.project_id, sous: n.kind === 'sous-agent',
-      resume: n.derniere?.texte || '', moteur: moteurDe(n), projet: n.projet, position: n.position, resolu_le: n.resolu_le || null, fin: n.fin || null, reste: n.reste || null, kind: n.kind, pourquoi: n.attente_pourquoi || null, livrables: n.livrables || [] });
+    if (!ctx.orch.has(n.id)) ctx.orch.set(n.id, n);
+    const etat = etatFil(n, ctx);
+    m.set(n.id, { id: n.id, parent: n.parent_thread_id || null, etat, titre: n.titre, quand: quand(n), brut: n, pid: n.project_id, sous: n.kind === 'sous-agent',
+      resume: n.derniere?.texte || '', moteur: moteurDe(n), projet: n.projet, position: n.position, resolu_le: etat === 'fini' ? n.resolu_le || null : null, fin: n.fin || null, reste: n.reste || null, kind: n.kind, pourquoi: raisonEtat(etat, n, ctx.taches?.get(n.id)), livrables: n.livrables || [] });
   }
+  const S = X.S;
   for (const a of E?.agents || []) {
-    const o = m.get(a.id) || {};
-    m.set(a.id, { ...o, id: a.id, parent: a.parent ?? o.parent ?? null, etat: a.etat, titre: a.titre || o.titre || 'Fil', quand: a.depuis || o.quand || null, brut: o.brut, pid: a.project_id || o.pid,
-      sous: !!a.sous_agent, resume: o.resume || '', moteur: a.moteur || o.moteur || '', projet: a.projet || o.projet, tache: a.tache || null, position: o.position, resolu_le: null, kind: o.kind });
+    if (a.hors_pilote && S.thread?.kind === 'coordinateur' && a.project_id === S.thread.project_id && S.proj?.project?.parent_id) continue;
+    const o = m.get(a.id);
+    if (o) {
+      if (a.tache) o.tache = a.tache;
+      // Une exécution plus récente que l'orchestration peut rouvrir le fil. Une fin live interdit ce rattrapage.
+      const demarrage = Date.parse(a.depuis || '');
+      const finConnue = Math.max(Date.parse(o.brut?.maj_le || '') || 0, Date.parse(o.resolu_le || '') || 0);
+      if (ctx.evenements?.get(a.id)?.busy !== false && passeFiltre(a.etat, 'actifs')
+          && (o.etat === 'inactif' || demarrage > finConnue)) o.etat = a.etat;
+      continue;
+    }
+    if (ctx.orch.has(a.id) || ctx.evenements?.get(a.id)?.busy === false) continue;
+    m.set(a.id, { id: a.id, parent: a.parent || null, etat: a.etat, titre: a.titre || 'Fil', quand: a.depuis || null, pid: a.project_id,
+      sous: !!a.sous_agent, moteur: a.moteur || '', projet: a.projet, tache: a.tache || null });
   }
   return m;
 }
@@ -114,10 +129,11 @@ function ligne(o) {
   const det = (o.det || []).filter(Boolean);
   const t = o.quand ? `<span class="pd-d" data-pd-t="${esc(o.quand)}">${esc(court(o.quand))}</span>` : '<span class="pd-d"></span>';
   // resume : une ligne sous le titre (Inactifs, Attend ton attention) ; sinon une seule ligne.
-  const corps = `<span class="pd-pt" aria-hidden="true"></span><span class="pd-tt"><span class="pd-t">${esc(o.titre || 'Sans titre')}</span>${o.resume ? `<span class="pd-r">${esc(String(o.resume).replace(/\s+/g, ' ').slice(0, 140))}</span>` : ''}</span>${o.etiquette ? `<span class="pd-e">${esc(o.etiquette)}</span>` : ''}${t}`;
-  const lib = LIB[o.etat] || o.etat || '';
+  const corps = `<span class="pd-pt etat-pastille" data-etat-vis="${esc(o.etat || '')}" aria-hidden="true"></span><span class="pd-tt"><span class="pd-t">${esc(o.titre || 'Sans titre')}</span>${o.resume ? `<span class="pd-r">${esc(String(o.resume).replace(/\s+/g, ' ').slice(0, 140))}</span>` : ''}</span>${o.etiquette ? `<span class="pd-e">${esc(o.etiquette)}</span>` : ''}${t}`;
+  const lib = ETATS[o.etat]?.nom || LIB[o.etat] || '';
+  const accessible = esc([o.titre, lib, o.resume && o.resume !== lib ? o.resume : ''].filter(Boolean).join(' · '));
   return `<div class="pd-l e-${esc(o.etat || '')} ${o.classe || ''}" data-pd-k="${esc(o.k)}">`
-    + (o.ouvrir ? `<button class="pd-o" ${o.ouvrir} aria-label="${esc(`${o.titre} : ${lib}`)}">${corps}</button>` : `<div class="pd-o" aria-label="${esc(`${o.titre} : ${lib}`)}">${corps}</div>`)
+    + (o.ouvrir ? `<button class="pd-o" ${o.ouvrir} aria-label="${accessible}">${corps}</button>` : `<div class="pd-o">${corps}</div>`)
     + (o.boutons || '')
     + (o.stop ? `<button class="ec-stop" data-ec-stop="${esc(o.stop)}" title="Arrêter" aria-label="Arrêter"><i></i></button>` : '')
     + (o.apres || '')
@@ -125,18 +141,17 @@ function ligne(o) {
     + '</div>';
 }
 // Une ligne de fil : titre, statut simple dessous (jamais de modèle), le brut (modèle, preuve, erreur) dans le détail.
-// o.etat : état affiché (un fil dont un sous-fil travaille s'affiche « en cours ») ; o.range : échec rangé dans Terminés
-// (pas de rouge) ; o.relancer : bouton Relancer visible (échec récent).
-function ligneNoeud(n, { k = 'f:', etat = n.etat, sousActif = false, range = false, relancer = false } = {}) {
+function ligneNoeud(n, { k = 'f:', sousActif = false, relancer = false, echecAncien = false } = {}) {
   const { esc } = X;
-  const ouvrir = n.sous || !n.pid ? '' : `data-thread-go="${esc(n.pid)}:${esc(n.id)}"`;
+  const ouvrir = n.sous ? 'data-pd-info aria-expanded="false"' : !n.pid ? '' : `data-thread-go="${esc(n.pid)}:${esc(n.id)}"`;
   const derniere = n.brut?.derniere?.texte || n.resume || '';
   const st = statutSimple({ etat: n.etat, resume: derniere, sousActif, position: n.position, fin: n.fin, reste: n.reste });
   // Livrables du fil, juste sous sa ligne (comme les artefacts d'un fil dans Claude Code) ; « T'attend » : pourquoi.
   // Même règle que la rangée du haut (fiche 66e3ee079907) : jamais un script, une commande ni un fichier technique.
   const livs = (n.livrables || []).filter(c => estLivrable({ nom: String(c || '') }));
   const livr = livs.length ? `<div class="pd-fl-liv">${livs.map(c => { const nom = c.split('/').pop(); const ext = (nom.split('.').pop() || '').toUpperCase().slice(0, 4); return `<button class="pd-fl-f" data-preview="${esc(c)}" title="${esc(c)}"><span class="tl-fx">${esc(ext)}</span><span class="pd-fl-n">${esc(nom)}</span></button>`; }).join('')}</div>` : '';
-  return ligne({ apres: livr, k: k + n.id, etat: range ? 'echec-range' : etat, titre: n.titre, resume: n.etat === 'attend' && n.pourquoi ? n.pourquoi : st.texte, quand: n.quand, ouvrir,
+  const resume = passeFiltre(n.etat, 'a-suivre') ? [vueEtat(n.etat).nom, n.pourquoi].filter(Boolean).join(' · ') : st.texte;
+  return ligne({ apres: livr, k: k + n.id, etat: echecAncien ? 'echec-range' : n.etat, titre: n.titre, resume, quand: n.quand, ouvrir,
     etiquette: n.tache ? `#${n.tache.id}` : '',
     boutons: relancer && !n.sous ? `<button class="btn sm pd-relancer" data-ag-relancer="${esc(n.id)}" title="Refaire la dernière demande de ce fil">Relancer</button>` : '',
     stop: !n.sous && ['en_cours', 'file'].includes(n.etat) && n.pid ? `fil:${n.id}` : '',
@@ -212,6 +227,25 @@ function livrablesHtml() {
 }
 function majLivrables() { const lz = document.getElementById('pd-liv-z'); if (lz) lz.innerHTML = livrablesHtml(); }
 
+// Dans un fil, la liste du projet fait foi, même pour les fils absents de l'orchestration récente.
+function filsProjetHtml() {
+  const { S, esc } = X, ctx = X.contexteEtatsFils();
+  const groupes = { encours: [], attention: [], inactifs: [] };
+  const attente = new Set(ctx.attente);
+  for (const p of S.permissions || []) if (p.thread_id) attente.add(p.thread_id);
+  for (const e of S.envois || []) if (e.statut === 'en_attente' && e.thread_id) attente.add(e.thread_id);
+  for (const t of S.proj?.fils || []) {
+    if (t.archive || t.kind === 'sous-agent' || (t.project_id && t.project_id !== S.pid)) continue;
+    // Une demande ouverte reste à traiter même si le fil a repris ou a été marqué fini.
+    const etat = attente.has(t.id) || ctx.orch?.get(t.id)?.etat === 'attend' ? 'attend' : etatFil(t, ctx);
+    const groupe = etat === 'attend' ? 'attention' : passeFiltre(etat, 'actifs') || etat === 'file' ? 'encours' : 'inactifs';
+    groupes[groupe].push(ligne({ k: 'f:' + t.id, titre: t.title, etat, quand: t.updated_at,
+      ouvrir: `data-thread-go="${esc(S.pid)}:${esc(t.id)}"${t.id === S.thread.id ? ' aria-current="page"' : ''}` }));
+  }
+  const bloc = (cle, nom) => section(cle, nom, groupes[cle].length, groupes[cle].join('') || '<div class="pd-vide">Aucun fil</div>');
+  return bloc('encours', 'En cours') + bloc('attention', 'T’attend') + bloc('inactifs', 'Inactifs');
+}
+
 function fluxHtml() {
   const S = X.S, E = enCours() !== perime ? enCours() : null, { esc } = X;
   const maintenant = Date.now();
@@ -220,22 +254,23 @@ function fluxHtml() {
   const enfants = new Map();                                  // parent → fils directs
   for (const n of m.values()) if (n.parent && n.parent !== n.id && m.has(n.parent)) { if (!enfants.has(n.parent)) enfants.set(n.parent, []); enfants.get(n.parent).push(n); }
   // Contextuel (règle N-1) : seulement les fils lancés directement depuis le fil ouvert. Sans fil ouvert : les fils sans parent du projet.
-  const directs = [...m.values()].filter(n => n.id !== base && !n.sous && (base ? estDirect(n, T) : (!n.parent || !m.has(n.parent)) && (!n.pid || n.pid === S.pid)));
-  const actifSoi = n => ACTIFS.includes(n.etat) && n.etat !== 'attend';
+  const directs = [...m.values()].filter(n => n.id !== base && (!n.sous || (base && n.parent === base)) && (base ? estDirect(n, T) : (!n.parent || !m.has(n.parent)) && (!n.pid || n.pid === S.pid)));
+  const actifSoi = n => passeFiltre(n.etat, 'actifs');
   const descActif = (n, vus = new Set()) => (enfants.get(n.id) || []).some(k => { if (vus.has(k.id)) return false; vus.add(k.id); return actifSoi(k) || descActif(k, vus); });
   // Fiche 66e3ee079907 (L’utilisateur, 30/11 puis 03/12) : le panneau ne montre que des fils et de vrais livrables. Processus,
   // serveurs, commandes PC et travaux d'exécuteur n'y sont plus, ni en ligne ni en repli « N en arrière-plan » : ils
   // restent dans « Agents en cours » (menu ⋯), avec leur bouton Stop et l'alerte « orphelin ».
   const dernier = (a, b) => String(b.quand || '').localeCompare(String(a.quand || ''));
 
-  const attention = [], enc = [], inactifs = [], termines = [];
+  const attention = [], enc = [], suivi = [], inactifs = [], termines = [];
   for (const n of directs.sort(dernier)) {
     if (actifSoi(n)) enc.push(ligneNoeud(n));
-    else if (descActif(n)) enc.push(ligneNoeud(n, { etat: 'en_cours', sousActif: true }));
     else if (n.etat === 'attend') attention.push(ligneNoeud(n));                // montré seulement sans la case des demandes
+    else if (passeFiltre(n.etat, 'a-suivre')) suivi.push(ligneNoeud(n));
+    else if (descActif(n)) suivi.push(ligneNoeud(n, { sousActif: true }));
     else {
       const r = rangement({ etat: n.etat, quand: n.quand, resolu_le: n.resolu_le }, maintenant);
-      const h = ligneNoeud(n, { range: r === 'termine' && n.etat === 'echec', relancer: r === 'visible' && ['echec', 'arrete'].includes(n.etat) });
+      const h = ligneNoeud(n, { relancer: r === 'visible' && ['echec', 'arrete'].includes(n.etat), echecAncien: r !== 'visible' && n.etat === 'echec' });
       (r === 'visible' ? inactifs : termines).push({ at: n.quand, prio: ['echec', 'a_relire'].includes(n.etat), html: h });
     }
   }
@@ -248,7 +283,7 @@ function fluxHtml() {
   for (const t of E?.taches || []) {
     if (!['en_cours', 'verification'].includes(t.etat) || fusionnees.has(t.id) || (t.thread_id && m.has(t.thread_id) && t.thread_id !== base) || filsTitres.has(normTitre(t.titre)) || !ici(t)) continue;
     fusionnees.add(t.id);
-    enc.push(ligne({ k: 't:' + t.id, etat: 'en_cours', titre: `#${t.id} ${t.titre}`, resume: t.etat === 'verification' ? 'Vérification' : 'Travaille', quand: t.updated_at,
+    enc.push(ligne({ k: 't:' + t.id, etat: t.etat, titre: `#${t.id} ${t.titre}`, resume: t.etat === 'verification' ? 'Vérification' : 'Travaille', quand: t.updated_at,
       ouvrir: t.thread_id ? `data-ec-ouvrir="${esc(t.project_id)}:${esc(t.thread_id)}"` : 'data-tab="taches"', stop: t.thread_id ? `fil:${t.thread_id}` : '',
       det: [`<b>Tâche · ${esc(LIB[t.etat] || t.etat)}</b>${t.projet ? ` · ${esc(t.projet)}` : ''}`, t.essais ? `essai ${t.essais}/${t.max_essais}` : ''] }));
   }
@@ -256,14 +291,14 @@ function fluxHtml() {
   // Tâches de fond en reprise (06/12, « T'attend » allégé) : arrêtées par un quota ou relancées par le serveur à une heure
   // donnée. Elles ne sont pas pour l’utilisateur : une ligne ici, « reprend à 21h30 » / « attend la fin du quota ».
   for (const t of X.tachesReprise ? X.tachesReprise() : []) {
-    if (fusionnees.has(t.id) || !ici(t)) continue;
+    if (fusionnees.has(t.id) || (t.thread_id && m.has(t.thread_id) && t.thread_id !== base) || !ici(t)) continue;
     fusionnees.add(t.id);
     const rep = X.texteReprise ? X.texteReprise(t) : 'reprise prévue';
-    enc.push(ligne({ k: 'r:' + t.id, etat: 'file', titre: `#${t.id} ${t.titre}`, resume: rep, quand: t.updated_at,
+    suivi.push(ligne({ k: 'r:' + t.id, etat: etatTache(t) || 'file', titre: `#${t.id} ${t.titre}`, resume: rep, quand: t.updated_at,
       ouvrir: t.thread_id ? `data-ec-ouvrir="${esc(t.project_id)}:${esc(t.thread_id)}"` : 'data-tab="taches"',
       // Reprise programmée : le serveur la relance seul. Bloquée par un quota sans reprise connue : on le dit, avec Relancer.
-      boutons: t.etat === 'bloque' ? `<button class="btn sm pd-relancer" data-task-run="${esc(t.id)}" title="La relancer maintenant (si le quota est revenu)">Relancer</button>` : '',
-      det: [`<b>Tâche de fond · ${esc(rep)}</b>`, t.reprise_le && t.etat !== 'bloque' ? 'Jacquard la relance seul à cette heure.' : 'Arrêtée par un quota, pas par son travail : relance-la quand le quota est revenu.', t.raison || t.verdict ? esc(String(t.raison || t.verdict).slice(0, 200)) : ''] }));
+      boutons: t.etat === 'bloque' ? `<button class="btn sm pd-relancer" data-task-run="${esc(t.id)}" title="Relancer la tâche">Relancer</button>` : '',
+      det: [`<b>Tâche de fond · ${esc(rep)}</b>`, t.reprise_le && t.etat !== 'bloque' ? 'Jacquard la relance seul à cette heure.' : '', t.raison || t.verdict ? esc(String(t.raison || t.verdict).slice(0, 200)) : ''] }));
   }
 
   // Commandes PC finies (01/12, Q104-Q106) : une commande ou un accord PC n'est pas un fil. Elles ne sont plus des lignes
@@ -283,9 +318,10 @@ function fluxHtml() {
 
   const nbEnc = enc.length;
   return {
-    vide: !attention.length && !nbEnc && !inactifs.length && !termines.length,
+    vide: !attention.length && !nbEnc && !suivi.length && !inactifs.length && !termines.length,
     attention: attention.join(''), nAttention: attention.length, nTermines: termines.length,
     html: `<div class="en-cours pd-flux">${nbEnc ? section('encours', 'En cours', nbEnc, enc.join('')) : ''}`
+      + (suivi.length ? section('asuivre', 'À suivre', suivi.length, suivi.join('')) : '')
       + (tousInactifs.length ? section('inactifs', 'Inactifs', tousInactifs.length, inactifsHtml, choixBorne) : '')
       + '</div>',
   };
@@ -323,7 +359,7 @@ export function rendrePanneau(body) {
   body.innerHTML = `<div class="pd"><div id="pd-liv-z"></div><div id="pd-atoi-z"></div><div id="pd-flux-z"></div><div id="pd-arch-z"></div>${basHtml()}</div>`;
   if (archOuvert) archivesHtml();
   rendreFlux(ouverts, true);
-  chargerLong();
+  if (!X.S.thread || X.S.special) chargerLong();
 }
 // « Attend ton attention » (cartes + fils qui attendent) : rendue seulement par rendrePanneau (ce qu'on tape dans
 // « Répondre » ne bouge pas aux rafraîchissements d'« En cours »), sauf si un fil se met à attendre ou n'attend plus.
@@ -331,6 +367,11 @@ export function rendrePanneau(body) {
 export function rendreFlux(ouverts, tout = false) {
   const body = document.getElementById('right-body'), z = document.getElementById('pd-flux-z');
   if (!X || !body || !z) return;
+  if (X.S.thread && !X.S.special) {
+    // Les questions et les rappels restent dans le fil et dans « En attente de toi ».
+    z.innerHTML = filsProjetHtml() + `<button class="lien-btn pd-voir-arch" data-pd-archives>${archOuvert ? 'Masquer les fils archivés' : 'Voir aussi les fils archivés'}</button>`;
+    return;
+  }
   ouverts = ouverts || etatOuvert(body);
   const f = fluxHtml();
   const za = document.getElementById('pd-atoi-z');
@@ -349,7 +390,7 @@ export function rendreFlux(ouverts, tout = false) {
   const nTaches = X.tachesN ? X.tachesN() : (taches.split('class="card"').length - 1);
   const n = B ? B.nImportantes + nTaches : X.compteAttente() + f.nAttention;
   const nAtt = B?.nAttendre || 0;
-  const sigFils = String(f.nAttention) + '|' + f.attention.length + '|' + (B ? B.nImportantes + '/' + B.nMineures + '/' + nAtt : '') + '|' + nTaches + '|' + (f.vide ? 0 : 1);
+  const sigFils = String(f.nAttention) + '|' + f.attention.length + '|' + (B ? B.nImportantes + '/' + B.nMineures + '/' + nAtt + '/' + (B.nPlusTard || 0) : '') + '|' + nTaches + '|' + (f.vide ? 0 : 1);
   if (za && (tout || za.dataset.sigFils !== sigFils)) {
     const saisie = [...za.querySelectorAll('textarea')].map(t => t.value);
     za.dataset.sigFils = sigFils;
@@ -377,7 +418,7 @@ function etatOuvert(body) {
 }
 
 // ---------- Clics ----------
-function basculer(l, ouvrir) { l.classList.toggle('ouvert', ouvrir); l.querySelector('.pd-i')?.setAttribute('aria-expanded', String(ouvrir)); }
+function basculer(l, ouvrir) { l.classList.toggle('ouvert', ouvrir); for (const bouton of l.querySelectorAll('[data-pd-info]')) bouton.setAttribute('aria-expanded', String(ouvrir)); }
 function fermerInfos(sauf) { document.querySelectorAll('#right .pd-l.ouvert').forEach(l => { if (l !== sauf) basculer(l, false); }); }
 function surClic(e) {
   const lr = e.target.closest?.('[data-liv-retirer]');
@@ -409,7 +450,7 @@ async function archivesHtml() {
   const { esc } = X; const pid = X.S.special ? '' : X.S.pid || '';
   let r; try { r = await X.api(`/api/fils-archives${pid ? '?projet=' + encodeURIComponent(pid) : ''}`); } catch (err) { z.innerHTML = `<div class="pd-vide">${esc(err.message)}</div>`; return; }
   const l = r.fils || [];
-  z.innerHTML = `<details class="pd-sec pd-sec-archives" data-pd-sec="archives" open><summary class="pd-h"><span>Fils archivés automatiquement</span><span class="pd-n">${r.total || 0}</span></summary>` +
-    (l.length ? l.map(t => ligne({ k: 'a:' + t.id, etat: 'fini', titre: t.title || 'Fil', resume: 'archivé automatiquement', quand: t.archive_auto, ouvrir: `data-thread-go="${esc(t.project_id)}:${esc(t.id)}"` }).replace(/<\/div>$/,`<button class="btn sm ghost" data-pd-desarch="${esc(t.id)}" title="Le remettre dans la liste">Désarchiver</button></div>`)).join('')
-      : `<div class="pd-vide">Aucun fil archivé automatiquement${pid ? ' dans ce projet' : ''}. (Archivés seuls : sans activité depuis ${r.heures || 48} h et sans rien d’ouvert.)</div>`) + '</details>';
+  z.innerHTML = `<details class="pd-sec pd-sec-archives" data-pd-sec="archives" open><summary class="pd-h"><span>Fils archivés</span><span class="pd-n">${r.total || 0}</span></summary>` +
+    (l.length ? l.map(t => ligne({ k: 'a:' + t.id, etat: 'fini', titre: t.title || 'Fil', resume: t.archive_auto ? 'Archivé automatiquement' : 'Archivé manuellement', quand: t.archive_auto || t.updated_at, ouvrir: `data-thread-go="${esc(t.project_id)}:${esc(t.id)}"` }).replace(/<\/div>$/,`<button class="btn sm ghost" data-pd-desarch="${esc(t.id)}" title="Le remettre dans la liste">Désarchiver</button></div>`)).join('')
+      : `<div class="pd-vide">Aucun fil archivé${pid ? ' dans ce projet' : ''}.</div>`) + '</details>';
 }

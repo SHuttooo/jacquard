@@ -106,7 +106,9 @@ try {
   const avantMonter = (await ordreProjets()).indexOf('Projet Deux');
   await choisir('Monter');
   check('« Monter » un projet le remonte d’un cran', (await ordreProjets()).indexOf('Projet Deux') === avantMonter - 1, (await ordreProjets()).join(' | '));
-  await page.click('#tabs [data-tab="journal"]', { button: 'right' }); await sleep(200);
+  // Journal est rangé dans le menu « … » de la barre : on l'ouvre puis clic droit sur l'entrée Journal.
+  await page.click('#tabs [data-onglets-plus]'); await sleep(150);
+  await page.click('#tabs .op-menu [data-tab="journal"]', { button: 'right' }); await sleep(200);
   m = await menu();
   check('Clic droit sur un onglet : déplacer à gauche / à droite', m.includes('Déplacer à gauche') && m.includes('Déplacer à droite'), m.join(', '));
   await page.keyboard.press('Escape');
@@ -161,10 +163,32 @@ try {
   await lacher();
   check('Glisser un projet sur le bord d’un autre : nouvel ordre, pas de déplacement', (await ordreProjets())[0] === 'Projet Trois' && (await api(`/api/projects/${P3}`)).j.project?.parent_id === 'jacquard', `${avP.join(' | ')} → ${(await ordreProjets()).join(' | ')}`);
   // Onglets.
-  lacher = await glisser('#tabs [data-tab="journal"]', '#tabs [data-tab="conv"]', { pos: 'gauche' });
+  // Journal (rangé dans le menu « … ») glissé devant Conversation : il passe en tête DE LA BARRE, l'ordre choisi est respecté.
+  await page.click('#tabs [data-onglets-plus]'); await sleep(150);
+  lacher = await glisser('#tabs .op-menu [data-tab="journal"]', '#tabs > [data-tab="conv"]', { pos: 'gauche' });
   await lacher();
   const onglets = await page.$$eval('#tabs > [data-tab]', l => l.map(b => b.dataset.tab));
   check('Glisser un onglet : Journal passe en premier', onglets[0] === 'journal', onglets.join(', '));
+  const menuOnglets = await page.$$eval('#tabs .op-menu [data-tab]', l => l.map(b => b.dataset.tab));
+  // Les 7 onglets (Archives compris) exactement, chacun une fois ; le 4e de l'ordre (le 3e d'avant) est dans le menu.
+  const SEPT = ['archives', 'contexte', 'conv', 'donnees', 'historique', 'journal', 'taches'];
+  const tous = [...new Set([...onglets, ...menuOnglets])].sort();
+  const quatrieme = (await page.evaluate(() => JSON.parse(localStorage.getItem('jacquard.ordre') || '{}').onglets || []))[3];
+  check('Le 4e onglet de l’ordre passe dans « … » (aucun onglet perdu, aucun en double)', onglets.length === 3 && !menuOnglets.includes('journal') && JSON.stringify(tous) === JSON.stringify(SEPT) && !!quatrieme && !onglets.includes(quatrieme) && menuOnglets.includes(quatrieme), `${onglets.join(', ')} | menu : ${menuOnglets.join(', ')} | 4e : ${quatrieme}`);
+  await page.evaluate(() => localStorage.removeItem('jacquard.ordre'));
+  await aller('#/p/jacquard');
+  const onglets2 = await page.$$eval('#tabs > [data-tab]', l => l.map(b => b.dataset.tab));
+  check('Après rechargement : Journal toujours en tête de la barre', onglets2[0] === 'journal', onglets2.join(', '));
+  // Déposer sur la DERNIÈRE entrée du menu (loin sous la barre) : accepté comme cible.
+  if (await page.$('#tabs .op-menu[hidden]')) await page.click('#tabs [data-onglets-plus]');
+  await page.waitForSelector('#tabs .op-menu:not([hidden])', { timeout: 3000 }); await sleep(150);
+  const derniere = await page.$$eval('#tabs .op-menu [data-tab]', l => l.filter(b => b.offsetParent).at(-1)?.dataset.tab);
+  // Source : le premier onglet VISIBLE de la barre (en barre étroite, les 2e et 3e sont rangés dans le menu).
+  const src = await page.$$eval('#tabs > [data-tab]', l => l.find(b => b.offsetParent)?.dataset.tab);
+  lacher = await glisser(`#tabs > [data-tab="${src}"]`, `#tabs .op-menu [data-tab="${derniere}"]`, { pos: 'haut' });
+  await lacher();
+  const ordreApres = await page.evaluate(() => JSON.parse(localStorage.getItem('jacquard.ordre') || '{}').onglets || []);
+  check('Onglet lâché sur la dernière entrée du menu « … » : placé juste avant elle', ordreApres.indexOf(src) === ordreApres.indexOf(derniere) - 1 && !(await page.$$eval('#tabs > [data-tab]', l => l.map(b => b.dataset.tab))).includes(src), `${src} → ${derniere} | ${ordreApres.join(', ')}`);
   // Entrées du haut (Manager, Architecture…) ; « Récents » (masqué sur grand écran depuis le 30/11) ne compte pas : on lit les entrées visibles.
   // Menu en liste (01/12) : on glisse une entrée épinglée (Candidatures) au-dessus d'Agents en cours.
   lacher = await glisser('.side-nav [data-nav="candidatures"]', '.side-nav [data-nav="manager"]', { pos: 'haut' });

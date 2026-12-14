@@ -3,7 +3,7 @@
 // Faux binaires seulement (agy, claude, LM Studio) : aucun appel de modèle réel.
 import { spawn } from 'node:child_process';
 import { attendreServeur } from './lib-test-serveur.mjs';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, cpSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,67 @@ check('Gemini : une seule famille → toujours elle', Object.values(famillesParN
   check('Local Auto → la chaîne des modèles locaux', a.sel === 'local:auto', JSON.stringify(a));
 }
 
+// Dans le banc habituel, le runner ne reçoit qu'un fournisseur synthétique.
+// Aucune fabrique de CLI de la machine, aucun compte ni réglage local ne sont utilisés.
+if (!process.argv.includes('--http-posix')) {
+  const d = mkdtempSync(join(tmpdir(), 'jacquard-auto-local-'));
+  process.env.JACQUARD_TEST_DIR = d;
+  const { openDb } = await import('../server/db.mjs');
+  const { createRunner } = await import('../server/runner.mjs');
+  const { createContexte } = await import('../server/contexte.mjs');
+  const { createArchive } = await import('../server/archive.mjs');
+  const YAML = (await import('yaml')).default;
+  const appels = [];
+  let enPanne = false;
+  const local = { id: 'local-fictif', type: 'fixture', local: true, nom: 'Local de test',
+    modele_defaut: 'local-test', supportsHistory: true, status: async () => ({ ok: true }),
+    async *chat({ model }) {
+      appels.push(model);
+      if (enPanne) throw new Error('panne de la fixture locale');
+      yield { type: 'text', text: 'pong local' };
+      yield { type: 'done', usage: { modele_exact: model } };
+    } };
+  const db = openDb(join(d, 'test.db'));
+  try {
+    const regles = YAML.parse(readFileSync(join(ROOT, 'config', 'regles.yaml'), 'utf8'));
+    regles.roles = { chat: ['local-fictif:local-test'], sensible: ['local-fictif:local-test'] };
+    const getRegles = () => regles;
+    const contexte = createContexte({ root: ROOT, projetsDir: join(d, 'projets'), db, getRegles });
+    const runner = createRunner({ db, root: ROOT, token: 'test-synthetique', port: 1, contexte, getRegles,
+      archive: createArchive({ localDir: join(d,'archive') }),
+      getProviders: () => ({ byId: { [local.id]: local }, list: [local] }),
+      reglages: () => ({ preuve: { actif: false }, fin: { actif: false } }) });
+    const projet = db.createProject({ name: 'Projet du compte de test' });
+    const fil = db.createThread({ project_id: projet.id, title: 'Fil synthétique' });
+    db.updateThread(fil.id, { choix_modele: 'local:auto' });
+    await runner.runTurn({ thread: db.getThread(fil.id), sel: 'local:auto', text: 'Bonjour', author: 'test-synthetique' });
+    const msg = db.listMessages(fil.id).find(x => x.role === 'assistant');
+    check('Le seul fournisseur du banc a répondu', appels.join() === 'local-test' && msg?.author === local.id, msg?.author);
+    check('Réponse et modèle de la fixture conservés', msg?.content === 'pong local' && msg?.model === 'local-test');
+    check('Choix Auto conservé sur le fil', db.getThread(fil.id).choix_modele === 'local:auto');
+    check('Une demande Codex ne dispose d’aucun fournisseur dans ce banc', (() => {
+      try { runner.resolveChain('codex:auto', { role:'chat', project:projet }); return false; }
+      catch (e) { return /aucun fournisseur/i.test(e.message); }
+    })());
+    enPanne = true;
+    const second = db.createThread({ project_id: projet.id, title: 'Panne synthétique' });
+    await runner.runTurn({ thread: second, sel: 'local:auto', text: 'Bonjour', author: 'test-synthetique' });
+    const traces = db.raw.prepare('SELECT DISTINCT provider FROM runs WHERE thread_id = ?').all(second.id);
+    check('Après la panne, chaque tentative vise la seule fixture', appels.length > 1 && traces.length === 1 && traces[0].provider === local.id, traces);
+    check('Aucune autre réponse de moteur après la panne', !db.listMessages(second.id).some(m => m.role === 'assistant' && m.content === 'pong local'));
+  } finally { db.raw.close(); rmSync(d, { recursive:true, force:true }); }
+  console.log('Le parcours HTTP multi-fournisseur se lance séparément avec --http-posix en conteneur Linux sans réseau.');
+  console.log(`\n${ok} réussis, ${ko} échecs`);
+  process.exit(ko ? 1 : 0);
+}
+
+// Le parcours HTTP historique conserve les trois profils synthétiques. Sa copie
+// du serveur démarre uniquement dans un conteneur jetable à réseau loopback.
+// Sur les noyaux dotés du bonding, sysfs expose aussi le fichier de contrôle bonding_masters.
+if (process.platform !== 'linux' || !existsSync('/.dockerenv') || readdirSync('/sys/class/net', { withFileTypes: true })
+  .some(entry => entry.name !== 'lo' && !(entry.name === 'bonding_masters' && entry.isFile()))) {
+  throw new Error('Le banc HTTP requiert un conteneur Docker Linux en --network none.');
+}
 // ---------- 4. Bout à bout (instance isolée) ----------
 const dir = mkdtempSync(join(tmpdir(), 'jacquard-test-autof-'));
 const fauxAgy = `#!${process.execPath}
@@ -64,6 +125,11 @@ const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('9.9.9'); process.exit(0); }
 if (a[0] === 'models') { console.log(${JSON.stringify(Object.keys(fam).flatMap(f => fam[f].niveaux.map(n => `${f}-${n}\t${f} (${n})`)).join('\n'))}); process.exit(0); }
 let e = ''; process.stdin.on('data', d => e += d); process.stdin.on('end', () => {
+  if (a[0] === 'acp') {
+    const req = JSON.parse(e);
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentInfo: { version: '9.9.9' } } }));
+    return;
+  }
   const m = a.includes('--model') ? a[a.indexOf('--model') + 1] : 'defaut';
   console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'c-' + Date.now(), status: 'SUCCESS', response: 'gemini modele:' + m, usage: {} } }));
 });
@@ -82,19 +148,57 @@ const modele = http.createServer(async (req, res) => {
 }).listen(P.modele, '127.0.0.1');
 const B = `http://127.0.0.1:${P.srv}`;
 const HOME = join(dir, 'home'); mkdirSync(HOME);
-const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'server', 'index.mjs')], {
-  env: { ...process.env, HOME, USERPROFILE: HOME, PATH: bin + delimiter + process.env.PATH, JACQUARD_TEST_DIR: dir, JACQUARD_PORT: String(P.srv), JACQUARD_TEST_AGY: fa, JACQUARD_TEST_LMSTUDIO: `http://127.0.0.1:${P.modele}/v1`, JACQUARD_ACCORDS_RELANCER: '0' },
+const racineTest = join(dir, 'application');
+mkdirSync(join(racineTest, 'config'), { recursive: true });
+cpSync(join(ROOT,'server'), join(racineTest,'server'), { recursive: true });
+for (const fichier of readdirSync(join(ROOT,'config'))) {
+  if (fichier !== 'local.yaml' && /^[\w-]+\.yaml$/.test(fichier)) cpSync(join(ROOT,'config',fichier), join(racineTest,'config',fichier));
+}
+symlinkSync(join(ROOT, 'node_modules'), join(racineTest, 'node_modules'), 'dir');
+symlinkSync(join(ROOT, 'web'), join(racineTest, 'web'), 'dir');
+const YAML = (await import('yaml')).default;
+const cheminRegles = join(racineTest, 'config', 'regles.yaml');
+const regles = YAML.parse(readFileSync(cheminRegles, 'utf8'));
+regles.roles.chat = ['claude:haiku', 'antigravity:gemini-3.8-flash', 'lmstudio:faux'];
+writeFileSync(cheminRegles, YAML.stringify(regles));
+const catalogue = YAML.parse(readFileSync(join(racineTest, 'config','fournisseurs.yaml'),'utf8'));
+catalogue.fournisseurs = catalogue.fournisseurs.filter(p => ['lmstudio','antigravity','claude'].includes(p.id));
+for (const p of catalogue.fournisseurs) {
+  p.actif = true;
+  if (p.id === 'claude') p.commande = join(bin,'claude');
+  if (p.id === 'antigravity') p.commande = fa;
+  if (p.id === 'lmstudio') { p.url = `http://127.0.0.1:${P.modele}/v1`; p.demarrage = ''; }
+}
+writeFileSync(join(racineTest,'config','fournisseurs.yaml'), YAML.stringify(catalogue));
+const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(racineTest, 'server', 'index.mjs')], {
+  env: { HOME, USERPROFILE: HOME, CODEX_HOME: join(HOME,'.codex'), LANG:'C.UTF-8', PATH: bin + delimiter + process.env.PATH, JACQUARD_TEST_DIR: dir, JACQUARD_PORT: String(P.srv), JACQUARD_TEST_AGY: fa, JACQUARD_TEST_LMSTUDIO: `http://127.0.0.1:${P.modele}/v1`, JACQUARD_ACCORDS_RELANCER: '0' },
   stdio: ['ignore', 'ignore', 'pipe'],
 });
 let errSrv = ''; srv.stderr.on('data', d => { errSrv += d; });
 let cookie = '';
-const f = async (p, { method = 'GET', body } = {}) => { const r = await fetch(B + p, { method, headers: { 'content-type': 'application/json', 'x-jacquard-client': '1', ...(cookie ? { cookie } : {}) }, body: body && JSON.stringify(body) }); const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]; const j = await r.json().catch(() => ({})); return { status: r.status, ...j }; };
-const reponses = async (tid, n) => { let m = []; for (let i = 0; i < 150; i++) { m = ((await f(`/api/threads/${tid}`)).messages || []).filter(x => x.role === 'assistant'); if (m.length >= n) break; await pause(200); } return m; };
+const f = async (p, { method = 'GET', body } = {}) => { const r = await fetch(B + p, { method, headers: { 'content-type': 'application/json', 'x-jacquard-client': '1', ...(cookie ? { cookie } : {}) }, body: body && JSON.stringify(body) }); const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]; const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(`${method} ${p} : HTTP ${r.status} ${JSON.stringify(j)}`); return { status: r.status, ...j }; };
+const reponses = async (tid, n) => {
+  const fin = Date.now() + 30e3; let vue, m = [];
+  do {
+    vue = await f(`/api/threads/${tid}`);
+    m = (vue.messages || []).filter(x => x.role === 'assistant');
+    // Une réponse peut être publiée avant la fin du tour : ne pas mettre la suivante en file par accident.
+    if (m.length >= n && !vue.occupe) return m;
+    await pause(200);
+  } while (Date.now() < fin);
+  throw new Error(`Réponse ${n} absente ou tour non terminé : ${JSON.stringify({ recues: m.length, occupe: vue?.occupe, dernier: m.at(-1)?.content })}`);
+};
 try {
   await attendreServeur(B + '/api/login/etat');
   await f('/api/login', { method: 'POST', body: { identifiant: 'proprio', nom: 'M', phrase: 'phrase de test longue' } });
+  const ids = (await f('/api/providers')).fournisseurs.map(p => p.id).sort();
+  if (ids.join(',') !== 'antigravity,claude,lmstudio') throw new Error('Catalogue du banc inattendu');
   const pr = (await f('/api/projects', { method: 'POST', body: { name: 'Auto', rediger: false } })).project;
-  const t = await f('/api/threads', { method: 'POST', body: { project_id: pr.id } });
+  // Ce banc mesure le choix du fournisseur du fil, pas sa supervision : chaque compte rendu au
+  // Pilote consommerait aussi un appel Agy et remplirait la protection par minute après deux tours.
+  // Garder la protection réelle ; isoler uniquement ce fil synthétique des réveils du Pilote.
+  const t = await f('/api/threads', { method: 'POST', body: { project_id: pr.id, hors_pilote: true } });
+  if (!t.hors_pilote) throw new Error('Le fil de choix fournisseur doit rester hors Pilote.');
   for (const v of ['claude:auto', 'antigravity:auto', 'local:auto']) {
     const r = await f(`/api/threads/${t.id}`, { method: 'PATCH', body: { choix_modele: v } });
     check(`Choix « ${v} » accepté et mémorisé`, r.choix_modele === v, JSON.stringify(r));
@@ -122,7 +226,7 @@ try {
   // Claude Auto sans Claude disponible : la bascule automatique (227f8f1) s'applique toujours.
   await f(`/api/threads/${t.id}/messages`, { method: 'POST', body: { text: 'Salut', sel: 'claude:auto' } });
   m = await reponses(t.id, 5);
-  check('Claude Auto en panne → bascule avec la ligne ↪ (Haiku choisi d’abord)', /^↪ Claude/.test(m[4]?.content || '') && m[4]?.author !== 'claude', `${m[4]?.author} ${m[4]?.content}`);
+  check('Claude Auto en panne → bascule avec la ligne ↪ (Haiku choisi d’abord)', /^↪ Claude/.test(m[4]?.content || '') && ['antigravity', 'lmstudio'].includes(m[4]?.author) && /gemini modele:|pong local/.test(m[4]?.content || ''), `${m[4]?.author} ${m[4]?.content}`);
 } catch (e) { ko++; console.log('ERREUR', e.stack || e.message, errSrv.slice(-600)); }
 finally {
   srv.kill(); modele.close(); await pause(800);

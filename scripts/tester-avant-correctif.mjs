@@ -30,8 +30,18 @@ export function lireArguments(argv) {
   return { base, tests: [...new Set(tests)] };
 }
 
+/** Cas d'un nouveau fichier encore verts sur le code de base malgré un autre cas rouge. */
+export function casEncoreVerts(test, sortie) {
+  return [...String(sortie || '').matchAll(/^\s*(?:OK\s+|ok \d+ - |✔\s+)([^\n]+)/gm)]
+    .map(m => test + ' : ' + m[1].trim().slice(0, 180));
+}
+
 /** Verdict à partir des codes de sortie. Pur. */
 export function verdict(resultats) {
+  const invalide = resultats.find(r => r.erreur);
+  if (invalide) return { code: 2, texte: 'Mutation non vérifiable pour ' + invalide.test + ' : ' + invalide.erreur };
+  const dejaVerts = resultats.flatMap(r => r.casVerts || []);
+  if (dejaVerts.length) return { code: 1, texte: 'Cas déjà verts sur la base : ' + dejaVerts.join(', ') };
   const passe = resultats.filter(r => r.code === 0);
   return passe.length
     ? { code: 1, texte: `${passe.map(r => r.test).join(', ')} passe déjà AVANT le correctif : ce test ne prouve pas le correctif.` }
@@ -61,14 +71,22 @@ async function main() {
     git(['read-tree', commit], { GIT_INDEX_FILE: index });
     git(['checkout-index', '-a', '-f', `--prefix=${dossier.replace(/\\/g, '/')}/`], { GIT_INDEX_FILE: index });
     for (const t of a.tests) { mkdirSync(dirname(join(dossier, t)), { recursive: true }); copyFileSync(join(ROOT, t), join(dossier, t)); }
-    if (existsSync(join(ROOT, 'node_modules'))) { symlinkSync(realpathSync(join(ROOT, 'node_modules')), nm, 'junction'); lienPose = true; }
+    let parent = ROOT;
+    while (!existsSync(join(parent, 'node_modules')) && dirname(parent) !== parent) parent = dirname(parent);
+    if (existsSync(join(parent, 'node_modules'))) { symlinkSync(realpathSync(join(parent, 'node_modules')), nm, 'junction'); lienPose = true; }
     console.log(`Base : ${commit.slice(0, 10)} (${a.base}) extraite dans un dossier temporaire ; tests dans leur version actuelle.`);
     const resultats = [];
     for (const t of a.tests) {
       const r = spawnSync(process.execPath, ['--no-warnings', t], { cwd: dossier, encoding: 'utf8', windowsHide: true, timeout: 10 * 60e3, maxBuffer: 32 << 20 });
       const code = r.status ?? (r.signal ? 128 : 1);
       const fin = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-6).join('\n');
-      resultats.push({ test: t, code });
+      const sortie = String(r.stderr || '') + String(r.stdout || '');
+      const erreur = r.error?.code || r.signal || sortie.match(/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|EADDRINUSE|Executable doesn't exist/)?.[0];
+      // Un nouveau banc peut sortir en échec alors que certains de ses cas passent déjà.
+      let nouveau = false;
+      try { git(['cat-file', '-e', commit + ':' + t]); } catch { nouveau = true; }
+      const casVerts = nouveau ? casEncoreVerts(t, r.stdout) : [];
+      resultats.push({ test: t, code, erreur, casVerts });
       console.log(`\n── ${t} AVANT le correctif : ${code === 0 ? 'PASSE (code 0)' : `ÉCHOUE (code ${code})`}\n${fin}`);
     }
     const v = verdict(resultats);

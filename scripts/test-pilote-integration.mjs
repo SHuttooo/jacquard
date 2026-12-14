@@ -1,10 +1,4 @@
-// Pilote et intégration de next (07/12, lot 14). Le lot 14 (fiche 61fffff5bc6c) a été lancé à 22:03 sur next 940a1265 ; next
-// a été refait par l'intégration groupée et le lot a fini en échec une minute plus tard (« la base du lot n'est plus dans
-// next »). Désormais :
-//   A. intégration en cours = verrou data/integration-next.lock récent, ou next qui a bougé depuis moins de 10 min (reflog,
-//      ou changement vu par le Pilote) ; la livraison du Pilote lui-même ne compte pas ;
-//   B. pendant une intégration, aucun lot n'est lancé : la retente repasse toutes les 5 min, et lance dès que next est calme ;
-//   C. un lot dont la base disparaît est relancé UNE fois sur un chantier neuf (pas compté comme échec), puis échec net.
+// Départ sur base figée, reprise d'un conflit et sérialisation des intégrations dans un vrai dépôt jetable.
 // Dépôt git, base et dossiers jetables, aucun modèle, aucun réseau.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
@@ -13,7 +7,7 @@ import { join } from 'node:path';
 import { openDb } from '../server/db.mjs';
 import { createPiloteEvolution } from '../server/pilote-evolution.mjs';
 import { createIntegrationNext, lireNextGit } from '../server/integration-next.mjs';
-import { ENV_GIT_AGENT } from '../server/chantiers.mjs';
+import { createChantiers, ENV_GIT_AGENT } from '../server/chantiers.mjs';
 
 let ok = 0, ko = 0;
 const vrai = (v, nom, detail = '') => { if (v) { ok++; console.log(`  ok   ${nom}`); } else { ko++; console.log(`  ÉCHEC ${nom}${detail ? ' — ' + String(detail).slice(0, 400) : ''}`); } };
@@ -59,78 +53,82 @@ try {
   const g = (args, cwd = root) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
   writeFileSync(join(root, '.gitignore'), 'data/\n'); writeFileSync(join(root, 'server', 'outil.mjs'), 'export const v = 1;\n');
   g(['init', '-q', '-b', 'master']); g(['add', '-A']); g(['commit', '-qm', 'base']);
-  const m0 = g(['rev-parse', 'HEAD']);
   g(['checkout', '-q', '-b', 'next']); writeFileSync(join(root, 'server', 'groupe.mjs'), 'export const g = 1;\n'); g(['add', '-A']); g(['commit', '-qm', 'groupe en test']);
   const b0 = g(['rev-parse', 'HEAD']);
   const ln = lireNextGit(root);
   vrai(ln?.sha === b0 && Number.isFinite(ln.t) && Math.abs(ln.t - Date.now()) < 5 * MIN, 'lecture réelle : commit de next et heure de son dernier mouvement (reflog git)', JSON.stringify(ln));
 
-  console.log('B. Pas de lot pendant une intégration : retente toutes les 5 min');
-  const monter = () => {
-    const db = openDb(join(dir, `p${Math.random().toString(36).slice(2)}.db`));
-    if (!db.getProject('jacquard-next')) db.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution' });
-    const fiches = ['fffffffff001', 'fffffffff002'].map((id, i) => ({ id, gravite: 'genant', titre: `Routine ${i + 1} en échec dans le Suivi`, statut: 'nouveau', occurrences: 1 }));
-    const autoAm = { fiches: () => fiches, suivreFiche: (id, o) => { const x = fiches.find(y => y.id === id); if (x) x.statut = o.statut; return { ok: true }; } };
-    const S = { t: Date.parse('2026-12-07T13:20:00Z'), integ: { en_cours: true, raison: 'next a bougé il y a 1 min (intégration ou livraison en cours)' }, journal: [] };
-    const P = createPiloteEvolution({ db, runner: { emit: () => {}, runTask: () => Promise.resolve(), running: new Map() }, autoAm, root, chantiers: { assurer: () => null, dirDe: () => root },
-      charge: { etat: () => ({ libre: true }) }, integration: { etat: () => S.integ, connu: () => {} }, recalerFileNext: false, fileNext: { pleine: () => ({ pleine: false }) },
-      maintenant: () => S.t, journal: x => S.journal.push(x),
-      reglages: () => ({ simultanes: 1, intervalle_h: 2, quota: { part_max: 1, plancher_jetons: 1e12 } }), executer: () => ({ code: 0, sortie: '' }) });
-    return { db, P, S, fiches, avance: m => { S.t += m * MIN; } };
+  g(['checkout', '-q', 'master']);
+  const nextDir = join(dir, 'next');
+  g(['worktree', 'add', '-q', nextDir, 'next']);
+  const db = openDb(join(dir, 'pilote.db'));
+  db.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution' });
+  const fiche = { id: 'fffffffff001', gravite: 'genant', titre: 'Routine en échec dans le Suivi', statut: 'nouveau', occurrences: 1 };
+  const autoAm = { fiches: () => [fiche], suivreFiche: (_, o) => { fiche.statut = o.statut; return { ok: true }; } };
+  const S = { t: ln.t + MIN, journal: [] };
+  const chantiers = createChantiers({ root, nextDir });
+  const integration = createIntegrationNext({ root, maintenant: () => S.t });
+  const P = createPiloteEvolution({ db, runner: { emit: () => {}, runTask: () => Promise.resolve(), running: new Map() }, autoAm, root, chantiers,
+    charge: { etat: () => ({ libre: true }) }, integration, recalerFileNext: false,
+    maintenant: () => S.t, journal: x => S.journal.push(x),
+    reglages: () => ({ simultanes: 1, intervalle_h: 2, quota: { part_max: 1, plancher_jetons: 1e12 } }) });
+  const commettre = (cwd, fichier, contenu) => {
+    writeFileSync(join(cwd, 'server', fichier), contenu);
+    g(['add', '-A'], cwd);
+    g(['commit', '-qm', fichier], cwd);
+    return g(['rev-parse', 'HEAD'], cwd);
   };
-  {
-    const { P, S, avance } = monter();
-    const p0 = P.passage({ origine: 'routine' });
-    vrai(p0.rien && p0.integration && p0.charge && !p0.lances?.length && /intégration ou livraison/.test(p0.info), 'passage pendant l’intégration : rien lancé, raison donnée', JSON.stringify(p0));
-    avance(5);
-    const r1 = P.retenterApresCharge();
-    vrai(r1?.integration && !r1.lances?.length, '5 min après : retente, intégration toujours en cours, rien lancé', JSON.stringify(r1));
-    S.integ = { en_cours: false };
-    avance(5);
-    const r2 = P.retenterApresCharge();
-    vrai(r2?.lances?.length === 1, 'next calme : la retente lance le chantier', JSON.stringify(r2));
-    vrai(S.journal.some(x => /pas de nouveau chantier : next a bougé/.test(x)), 'journal : la raison du passage sauté est écrite');
-  }
 
-  console.log('C. Base disparue : relance une fois sur la nouvelle base, puis échec net');
-  {
-    const { db, P, S, fiches, avance } = monter();
-    S.integ = { en_cours: false };
-    // Chantier parti de next (b0) avec un commit ; puis next refait sans b0 (intégration qui retire le groupe en test).
-    g(['checkout', '-q', '-b', 'chantier/aaaa1111', b0]); writeFileSync(join(root, 'server', 'routine.mjs'), 'export const r = 1;\n'); g(['add', '-A']); g(['commit', '-qm', 'correctif routine']);
-    g(['checkout', '-q', 'next']); g(['reset', '-q', '--hard', m0]); g(['checkout', '-q', 'master']);
-    const ins = (fiche, base, branche) => Number(db.raw.prepare(`INSERT INTO evolution_lots(fiche, titre, thread_id, task_id, etat, branche, moteur, base, cree_le, maj_le) VALUES (?, ?, ?, NULL, 'travail', ?, 'claude:opus', ?, ?, ?)`)
-      .run(fiche, 'Routine 1 en échec dans le Suivi', db.createThread({ project_id: 'jacquard-next', title: 'Évolution · test', kind: 'tache' }).id, branche, base, new Date(S.t).toISOString(), new Date(S.t).toISOString()).lastInsertRowid);
-    const lot = id => db.raw.prepare('SELECT * FROM evolution_lots WHERE id = ?').get(id);
-    const id1 = ins(fiches[0].id, b0, 'chantier/aaaa1111');
-    await P.verifier(lot(id1));
-    const l1 = lot(id1);
-    vrai(l1.etat === 'abandonne' && /n'est plus dans next.*relancé une fois/.test(l1.erreur || ''), 'lot perdu : « abandonne », raison + relance annoncée (pas un échec de la fiche)', JSON.stringify(l1));
-    vrai(S.journal.some(x => /relancé une fois sur un chantier neuf/.test(x)), 'journal : relance annoncée');
-    const echecs = db.raw.prepare(`SELECT COUNT(*) n FROM evolution_lots WHERE fiche = ? AND etat IN ('echec','vide','noyau')`).get(fiches[0].id).n;
-    vrai(echecs === 0, 'aucun échec compté pour la fiche');
-    // Next encore en mouvement : la relance attend ; puis calme → relancée en priorité, même si un lot vient d'être lancé.
-    S.integ = { en_cours: true, raison: 'next a bougé il y a 2 min' };
-    avance(5);
-    const r1 = P.retenterApresCharge();
-    vrai(r1?.integration && !r1.lances?.length, 'retente armée par la relance ; next bouge encore : rien lancé', JSON.stringify(r1));
-    S.integ = { en_cours: false };
-    avance(5);
-    const r2 = P.retenterApresCharge();
-    const nouv = r2?.lances?.[0];
-    vrai(r2?.relance_base && r2.lances.length === 1 && nouv.fiche === fiches[0].id && nouv.relance_de === id1, 'next calme : la fiche du lot perdu est relancée (un seul chantier neuf)', JSON.stringify(r2));
-    vrai(lot(nouv.lot)?.moteur === 'claude:opus', 'même moteur que le lot perdu', JSON.stringify(lot(nouv.lot)));
-    const p3 = P.passage({ origine: 'routine' });
-    vrai(!p3.lances?.length, 'pas de seconde relance au passage suivant (liste vidée)', JSON.stringify(p3));
-    // La relance perd sa base à son tour : échec net, pas de troisième chantier.
-    db.raw.prepare(`UPDATE evolution_lots SET etat = 'travail', branche = 'chantier/aaaa1111', base = ? WHERE id = ?`).run(b0, nouv.lot);
-    await P.verifier(lot(nouv.lot));
-    const l2 = lot(nouv.lot);
-    vrai(l2.etat === 'echec' && /n'est plus dans next/.test(l2.erreur || '') && !/relancé une fois/.test(l2.erreur || ''), 'relance qui perd sa base à son tour : échec net', JSON.stringify(l2));
-    avance(10);
-    const p4 = P.passage({ origine: 'proprio' });
-    vrai(!(p4.lances || []).some(x => x.relance_de), 'et aucune autre relance', JSON.stringify(p4));
-  }
+  console.log('B. Le calme ne bloque que l’intégration');
+  const passage = P.passage({ origine: 'routine' });
+  const lance = passage.lances?.[0];
+  vrai(lance?.base === b0 && P.lot(lance.lot).base === b0, 'next a bougé il y a une minute : départ sur le SHA exact', JSON.stringify(passage));
+  if (!lance) throw new Error('lot absent');
+  vrai(S.journal.some(x => x.includes(`lot lancé sur la base ${b0}`)), 'journal de départ avec la base complète');
+  const source = chantiers.dirDe(lance.thread_id);
+  const pointe = commettre(source, 'outil.mjs', 'export const v = 2;\n');
+  db.raw.prepare("UPDATE evolution_lots SET etat = 'vert' WHERE id = ?").run(lance.lot);
+  await P.livrer({ id: lance.lot });
+  vrai(P.lot(lance.lot).etat === 'vert' && /intégration reportée/.test(P.lot(lance.lot).erreur), 'le lot vert attend le calme, sans écrire dans next');
+  vrai(g(['rev-parse', 'next']) === b0, 'next intact pendant le report');
+
+  console.log('C. Conflit au recalage : le même correctif est repris sur la nouvelle base');
+  const nouvelleBase = commettre(nextDir, 'outil.mjs', 'export const v = 3;\n');
+  S.t += 12 * MIN;
+  const enConflit = await P.livrer({ id: lance.lot });
+  vrai(enConflit?.etat === 'a_refaire' && /outil.mjs/.test(enConflit.erreur), 'conflit signalé avec le fichier');
+  vrai(g(['rev-parse', 'HEAD'], source) === pointe && g(['rev-parse', 'next']) === nouvelleBase, 'le correctif original et next restent intacts');
+  S.t += 5 * MIN;
+  const compterReprises = () => db.raw.prepare('SELECT COUNT(*) n FROM evolution_lots WHERE fiche = ? AND id > ?').get(fiche.id, lance.lot).n;
+  db.raw.exec(`CREATE TRIGGER interrompre_reprise BEFORE UPDATE ON evolution_etat
+    WHEN OLD.k = 'relances_base' AND NEW.v = '[]'
+    BEGIN SELECT RAISE(ABORT, 'interruption avant retrait de la file'); END`);
+  P.retenterApresCharge();
+  vrai(compterReprises() === 0, 'interruption avant retrait : aucun lot de reprise persistant');
+  db.raw.exec('DROP TRIGGER interrompre_reprise');
+  const reprise = P.passage({ origine: 'test-redemarrage' })?.lances?.[0];
+  vrai(compterReprises() === 1, 'nouveau passage après interruption : un seul lot de reprise');
+  vrai(reprise?.relance_de === lance.lot && reprise.base === nouvelleBase, 'la reprise part sur la nouvelle base');
+  vrai(reprise && JSON.stringify(db.getTask(reprise.task_id)).includes(`git diff ${b0}..${pointe}`), 'consigne de reprise avec la plage du correctif conservé');
+
+  console.log('D. Deux intégrations ne peuvent pas écrire next en même temps');
+  const premier = chantiers.assurer('premier', { fige: true });
+  const second = chantiers.assurer('second', { fige: true });
+  commettre(premier.dir, 'premier.mjs', 'export const premier = 1;\n');
+  commettre(second.dir, 'second.mjs', 'export const second = 1;\n');
+  const dernier = commettre(nextDir, 'independant.mjs', 'export const independant = 1;\n');
+  let liberer, signaler;
+  const bloque = new Promise(resolve => { liberer = resolve; });
+  const entre = new Promise(resolve => { signaler = resolve; });
+  let secondCommence = false;
+  const p1 = chantiers.livrer('premier', { base: premier.base, verifierRecalage: async () => { signaler(); await bloque; return { ok: true }; } });
+  const p2 = chantiers.livrer('second', { base: second.base, verifierRecalage: () => { secondCommence = true; return { ok: true }; } });
+  await Promise.race([entre, p1]);
+  vrai(!secondCommence && g(['rev-parse', 'next']) === dernier, 'le second attend la validation du premier');
+  liberer();
+  const [un, deux] = await Promise.all([p1, p2]);
+  vrai(un.ok && deux.ok && un.next_apres === deux.next_avant && deux.recalage?.a.startsWith(un.next_apres), 'le second est recalé sur le résultat du premier');
+  vrai(/premier.mjs/.test(g(['ls-tree', '-r', '--name-only', 'next'])) && /second.mjs/.test(g(['ls-tree', '-r', '--name-only', 'next'])), 'les deux correctifs sont présents dans next');
 } catch (e) { ko++; console.log('  ÉCHEC exception', e?.stack || e); }
 finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 console.log(`\n${ok} ok, ${ko} échec(s)`);

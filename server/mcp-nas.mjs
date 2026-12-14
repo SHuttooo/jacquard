@@ -11,7 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const NOMS_OUTILS_NAS = [...NOMS_OUTILS_SERVICES, ...NOMS_OUTILS_DOCKER, ...NOMS_OUTILS_CAPACITES];
-const toutesActions = [...new Set(Object.values(ACTIONS).flatMap(a => [...Object.keys(a.lecture), ...Object.keys(a.ecriture)]))];
+const toutesActions = [...new Set(Object.values(ACTIONS).flatMap(a => [...Object.keys(a.lecture), ...(a.libre || []), ...Object.keys(a.ecriture)]))];
 // Services par clé API déclarés (config/services-cles.yaml, local.yaml) : ajoutés à l'outil services_nas, lecture seule.
 const servicesCles = () => { try { return Object.values(declarationsDepuis(join(dirname(fileURLToPath(import.meta.url)), '..')).services); } catch { return []; } };
 
@@ -33,6 +33,14 @@ export function outilsNas(call, callLong, { source = null } = {}) {
         action: { type: 'string', enum: [...new Set([...toutesActions, ...sc.flatMap(s => Object.keys(s.actions))])], description: 'action (voir la liste par service dans la description)' },
         recherche: { type: 'string', description: 'texte cherché (chercher)' },
         id: { type: 'string', description: 'identifiant (document Paperless, album Immich, film / série Radarr / Sonarr, workflow n8n)' },
+        chemin: { type: 'string', description: 'deposer : fichier relatif au projet' },
+        titre: { type: 'string' }, date: { type: 'string', description: 'AAAA-MM-JJ' },
+        correspondant: { type: ['integer', 'null'] }, type_document: { type: ['integer', 'null'] },
+        ajouter: { type: 'array', items: { type: 'integer' }, description: 'identifiants des étiquettes à ajouter' },
+        retirer: { type: 'array', items: { type: 'integer' }, description: 'identifiants des étiquettes à retirer' },
+        album_id: { type: 'string', description: 'UUID album, id désigne la photo' },
+        valeur: { type: 'boolean', description: 'favori, true pour ajouter, false pour retirer' },
+        description: { type: 'string', description: 'decrire : description de la photo' },
         tmdb_id: { type: 'number', description: 'identifiant TMDB (jellyseerr demander, radarr ajouter), donné par chercher' },
         tvdb_id: { type: 'number', description: 'identifiant TVDB (sonarr ajouter), donné par chercher' },
         type: { type: 'string', enum: ['film', 'serie'], description: 'jellyseerr demander : film ou série' },

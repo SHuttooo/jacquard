@@ -19,6 +19,7 @@
 // les travaux des agents (PowerShell), jamais une vérification ni un travail du bouton.
 
 import { mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { randomUUID, createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { gardeConnait } from './mcp-evolution.mjs';
 
@@ -47,16 +48,20 @@ const norm = s => String(s ?? '').replace(/\r\n?/g, '\n').replace(/^\n+|\s+$/g, 
 
 export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, maintenant = () => Date.now() }) {
   const R = db.raw || db;
-  for (const c of ['langage TEXT', 'origine TEXT', 'analyse TEXT', 'force INTEGER', 'appareil TEXT', 'debut_le TEXT', 'arret INTEGER', 'confirme_le TEXT', 'duree_ms INTEGER', 'titre TEXT']) {
+  for (const c of ['langage TEXT', 'origine TEXT', 'analyse TEXT', 'force INTEGER', 'appareil TEXT', 'debut_le TEXT', 'arret INTEGER', 'confirme_le TEXT', 'duree_ms INTEGER', 'titre TEXT', 'duree_longue INTEGER NOT NULL DEFAULT 0']) {
     try { R.exec(`ALTER TABLE pc_travaux ADD COLUMN ${c}`); } catch {}
   }
+  R.exec(`CREATE TABLE IF NOT EXISTS pc_actions (
+    travail INTEGER NOT NULL, phase TEXT NOT NULL, action_id TEXT NOT NULL UNIQUE,
+    tentative TEXT, resultat TEXT, PRIMARY KEY(travail, phase))`);
+  const phaseDe = statut => ['analyse', 'analyse_en_cours'].includes(statut) ? 'analyse' : 'executer';
   const iso = () => new Date(maintenant()).toISOString();
   const lire = id => R.prepare(`SELECT * FROM pc_travaux WHERE id = ?`).get(Number(id));
   // Ce que la page voit d'une commande (jamais rien d'autre que ce qui est utile à l'affichage).
   const vue = r => r && {
     id: r.id, thread_id: r.thread_id, commande: r.commande, langage: r.langage || 'powershell', dossier: r.dossier, statut: r.statut,
     analyse: r.analyse ? JSON.parse(r.analyse) : null, force: !!r.force, sortie: r.sortie || '', code: r.code,
-    cree_le: r.cree_le, confirme_le: r.confirme_le, debut_le: r.debut_le, fini_le: r.fini_le, duree_ms: r.duree_ms, arret: !!r.arret, appareil: r.appareil,
+    cree_le: r.cree_le, confirme_le: r.confirme_le, debut_le: r.debut_le, fini_le: r.fini_le, duree_ms: r.duree_ms, duree_longue: !!r.duree_longue, arret: !!r.arret, appareil: r.appareil,
   };
   const signaler = r => { if (r?.thread_id) emit({ type: 'pc_commande', thread_id: r.thread_id, commande: vue(r) }); };
 
@@ -74,7 +79,11 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
 
   /** Prochain travail pour l'appli du PC. caps = capacités annoncées (x-pc-capacites). */
   function prochain(caps = []) {
-    const v2 = caps.includes('analyse');
+    const v2 = caps.includes('analyse'), v1 = caps.includes('protocole1');
+    // Un ancien exécuteur ne doit jamais reprendre un travail sans limite de durée.
+    const longue = caps.includes('duree_longue') && CAPACITES_V2.every(c => caps.includes(c)) ? '' : ' AND COALESCE(duree_longue, 0) = 0';
+    const disponible = v1 ? '' : ` AND NOT EXISTS (SELECT 1 FROM pc_actions a WHERE a.travail = pc_travaux.id
+      AND a.phase = CASE statut WHEN 'analyse' THEN 'analyse' ELSE 'executer' END)`;
     // Les travaux « telechargement » (récupérer un fichier de Téléchargements) ne vont QU'aux applis qui l'annoncent : une
     // appli plus ancienne les prendrait pour une commande PowerShell.
     const telech = (caps.includes('telechargement') ? '' : ` AND COALESCE(origine, 'agent') <> 'telechargement'`) + (caps.includes('pcoutils') ? '' : ` AND COALESCE(origine, 'agent') <> 'pc_outil'`) + (caps.includes('pcoutils2') ? '' : ` AND NOT (COALESCE(origine, 'agent') = 'pc_outil' AND (commande LIKE '%"outil":"deplacer"%' OR commande LIKE '%"outil":"recuperer_dossier"%' OR commande LIKE '%"outil":"taches"%' OR commande LIKE '%"outil":"tache_chemin"%'))`)
@@ -83,29 +92,87 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
       // pc_lire (01/12) : lecture seule, seulement pour une appli qui annonce « lecture ».
       + (caps.includes('lecture') ? '' : ` AND NOT (COALESCE(origine, 'agent') = 'pc_outil' AND commande LIKE '%"outil":"lire"%')`);
     const t = v2
-      ? R.prepare(`SELECT * FROM pc_travaux WHERE statut IN ('pret', 'analyse')${telech} ORDER BY id LIMIT 1`).get()
-      : R.prepare(`SELECT * FROM pc_travaux WHERE statut = 'pret' AND COALESCE(origine, 'agent') NOT IN ('bouton', 'telechargement', 'pc_outil') AND COALESCE(langage, 'powershell') = 'powershell' ORDER BY id LIMIT 1`).get();
+      ? R.prepare(`SELECT * FROM pc_travaux WHERE statut IN ('pret', 'analyse')${telech}${longue}${disponible} ORDER BY id LIMIT 1`).get()
+      : R.prepare(`SELECT * FROM pc_travaux WHERE statut = 'pret' AND COALESCE(origine, 'agent') NOT IN ('bouton', 'telechargement', 'pc_outil') AND COALESCE(langage, 'powershell') = 'powershell'${longue}${disponible} ORDER BY id LIMIT 1`).get();
     if (!t) return {};
     const analyse = t.statut === 'analyse';
-    R.prepare(`UPDATE pc_travaux SET statut = ?, debut_le = COALESCE(debut_le, CASE WHEN ? THEN NULL ELSE ? END) WHERE id = ?`).run(analyse ? 'analyse_en_cours' : 'en_cours', analyse ? 1 : 0, iso(), t.id);
-    signaler(lire(t.id));
-    if (!v2) return { id: t.id, commande: t.commande, dossier: t.dossier };
-    if (t.origine === 'telechargement') return { id: t.id, action: 'telechargement', nom: t.commande.replace(/^telechargement:/, ''), mode: 'executer', origine: 'telechargement' };
-    if (t.origine === 'pc_outil') { let x = {}; try { x = JSON.parse(t.commande.replace(/^pcoutil:/, '')); } catch {} return { id: t.id, action: 'pcoutil', outil: x.outil, params: x.params || {}, mode: 'executer', origine: 'pc_outil' }; }
-    return { id: t.id, commande: t.commande, dossier: t.dossier, langage: t.langage || 'powershell', mode: analyse ? 'analyse' : 'executer', force: !!t.force, origine: t.origine || 'agent' };
+    let protocole = {};
+    if (v1) {
+      // La lecture réserve l'identité de cette phase. Seul l'accusé de prise autorise son exécution.
+      const phase = phaseDe(t.statut);
+      R.prepare('INSERT OR IGNORE INTO pc_actions(travail, phase, action_id) VALUES (?, ?, ?)').run(t.id, phase, randomUUID());
+      const a = R.prepare('SELECT action_id FROM pc_actions WHERE travail = ? AND phase = ?').get(t.id, phase);
+      protocole = { protocole: 1, action_id: a.action_id };
+    } else {
+      R.prepare(`UPDATE pc_travaux SET statut = ?, debut_le = COALESCE(debut_le, CASE WHEN ? THEN NULL ELSE ? END) WHERE id = ?`).run(analyse ? 'analyse_en_cours' : 'en_cours', analyse ? 1 : 0, iso(), t.id);
+      signaler(lire(t.id));
+    }
+    if (!v2) return { ...protocole, ...(v1 ? { mode: 'executer' } : {}), id: t.id, commande: t.commande, dossier: t.dossier };
+    if (t.origine === 'telechargement') return { ...protocole, id: t.id, action: 'telechargement', nom: t.commande.replace(/^telechargement:/, ''), mode: 'executer', origine: 'telechargement' };
+    if (t.origine === 'pc_outil') { let x = {}; try { x = JSON.parse(t.commande.replace(/^pcoutil:/, '')); } catch {} return { ...protocole, id: t.id, action: 'pcoutil', outil: x.outil, params: x.params || {}, mode: 'executer', origine: 'pc_outil' }; }
+    return { ...protocole, id: t.id, commande: t.commande, dossier: t.dossier, langage: t.langage || 'powershell', mode: analyse ? 'analyse' : 'executer', force: !!t.force, duree_longue: !!t.duree_longue, origine: t.origine || 'agent' };
   }
-  async function prochainAttente(caps = [], attenteS = 0) {
+  async function prochainAttente(caps = [], attenteS = 0, autorise = () => true) {
     expirerVieux();
-    let t = prochain(caps);
+    const prendre = () => autorise() ? prochain(caps) : {};
+    let t = prendre();
     const fin = maintenant() + Math.max(0, Math.min(Number(attenteS) || 0, 20)) * 1000;
-    while (!t.id && maintenant() < fin) { await attendre(Math.min(fin - maintenant(), 5000)); t = prochain(caps); }
+    while (!t.id && autorise() && maintenant() < fin) { await attendre(Math.min(fin - maintenant(), 5000)); t = prendre(); }
     return t;
   }
 
   /** Retour de l'appli du PC (avis du garde, sortie partielle, ou résultat). Renvoie { ok, arreter? }. */
   function retour(id, b = {}) {
     const r = lire(id); if (!r) return { ok: false };
-    if (b.analyse && r.statut === 'analyse_en_cours') {
+    if (b.protocole != null || b.action_id != null) {
+      if (b.protocole !== 1 || typeof b.tentative !== 'string' || !/^[a-f0-9-]{36}$/i.test(b.tentative)) return { ok: false, definitif: true };
+      const a = R.prepare('SELECT * FROM pc_actions WHERE travail = ? AND action_id = ?').get(id, String(b.action_id));
+      if (!a || (a.tentative && a.tentative !== b.tentative)) return { ok: false, definitif: true };
+      const ack = { ok: true, action_id: a.action_id, tentative: b.tentative };
+      const initial = a.phase === 'analyse' ? 'analyse' : 'pret';
+      const enCours = a.phase === 'analyse' ? 'analyse_en_cours' : 'en_cours';
+      if (b.prise) {
+        if (a.tentative) return r.statut === enCours && !a.resultat ? ack : { ok: false, definitif: true };
+        if (r.statut !== initial || r.arret) return { ok: false, definitif: true };
+        R.exec('BEGIN IMMEDIATE');
+        try {
+          const pris = R.prepare('UPDATE pc_actions SET tentative = ? WHERE action_id = ? AND tentative IS NULL').run(b.tentative, a.action_id);
+          const change = R.prepare('UPDATE pc_travaux SET statut = ?, debut_le = COALESCE(debut_le, ?) WHERE id = ? AND statut = ? AND COALESCE(arret,0) = 0')
+            .run(enCours, a.phase === 'analyse' ? null : iso(), id, initial);
+          if (!pris.changes || !change.changes) { R.exec('ROLLBACK'); return { ok: false, definitif: true }; }
+          R.exec('COMMIT');
+        } catch (e) { R.exec('ROLLBACK'); throw e; }
+        signaler(lire(id)); return ack;
+      }
+      if (!a.tentative) return { ok: false, definitif: true };
+      const { protocole, action_id, tentative, ...corps } = b;
+      if (corps.partiel) return r.statut === enCours && a.phase === 'executer' ? appliquerRetour(r, corps) : { ok: false, definitif: true };
+      if (!!corps.analyse !== (a.phase === 'analyse')) return { ok: false, definitif: true };
+      const empreinte = createHash('sha256').update(JSON.stringify(corps)).digest('hex');
+      if (a.resultat) return a.resultat === empreinte ? ack : { ok: false, definitif: true };
+      if (r.statut !== enCours) return { ok: false, definitif: true };
+      R.exec('BEGIN IMMEDIATE');
+      try {
+        const premier = R.prepare('UPDATE pc_actions SET resultat = ? WHERE action_id = ? AND resultat IS NULL').run(empreinte, a.action_id);
+        if (!premier.changes) {
+          const deja = R.prepare('SELECT resultat FROM pc_actions WHERE action_id = ?').get(a.action_id);
+          R.exec('ROLLBACK');
+          return deja?.resultat === empreinte ? ack : { ok: false, definitif: true };
+        }
+        const actuel = lire(id);
+        if (actuel?.statut !== enCours) { R.exec('ROLLBACK'); return { ok: false, definitif: true }; }
+        appliquerRetour(actuel, corps);
+        R.exec('COMMIT');
+      } catch (e) { R.exec('ROLLBACK'); throw e; }
+      return ack;
+    }
+    if (R.prepare('SELECT 1 FROM pc_actions WHERE travail = ? AND phase = ?').get(id, phaseDe(r.statut))) return { ok: false };
+    return appliquerRetour(r, b);
+  }
+
+  function appliquerRetour(r, b) {
+    if (b.analyse && r.statut !== 'analyse_en_cours') return { ok: false };
+    if (b.analyse) {
       const a = { decision: ['allow', 'ask', 'deny'].includes(b.analyse.decision) ? b.analyse.decision : 'deny', raison: String(b.analyse.raison || '').slice(0, 2000), dossier: b.analyse.dossier ? String(b.analyse.dossier).slice(0, 400) : null, os: b.analyse.os ? String(b.analyse.os).slice(0, 20) : null, mode_garde: b.analyse.mode_garde ? String(b.analyse.mode_garde).slice(0, 30) : null };
       R.prepare(`UPDATE pc_travaux SET statut = 'a_confirmer', analyse = ?, dossier = COALESCE(?, dossier) WHERE id = ?`).run(JSON.stringify(a), a.dossier, r.id);
       signaler(lire(r.id)); return { ok: true };
@@ -126,8 +193,9 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
   function presenteDansFil(threadId, commande) {
     const c = norm(commande); if (!c) return false;
     const like = `%${c.split('\n')[0].slice(0, 200).replace(/[\\%_]/g, x => '\\' + x)}%`;
-    const ms = R.prepare(`SELECT content FROM messages WHERE thread_id = ? AND role != 'user' AND content LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 50`).all(threadId, like);
-    return ms.some(m => norm(m.content).includes(c));
+    const ms = R.prepare(`SELECT content FROM messages WHERE thread_id = ? AND role = 'assistant' AND content LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 50`).all(threadId, like);
+    return ms.some(m => [...String(m.content).replace(/\r\n?/g, '\n').matchAll(/(?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*(?=\n|$)/g)]
+      .some(bloc => norm(bloc[2]) === c));
   }
 
   /** Routes /api/pc/commande… (compte connecté). Renvoie true si la route a répondu. */
@@ -139,7 +207,10 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
     if (p === '/api/pc/commandes' || (p === '/api/pc/commande' && req.method === 'GET')) {
       const url = new URL(req.url, 'http://x'); const th = url.searchParams.get('thread_id');
       const t = th && threadDe(th); if (!t || !owns(U, t.project_id)) return json(res, 404, { error: 'fil introuvable' }), true;
-      return json(res, 200, R.prepare(`SELECT * FROM pc_travaux WHERE thread_id = ? AND origine = 'bouton' ORDER BY id DESC LIMIT 60`).all(th).map(vue)), true;
+      return json(res, 200, R.prepare(`SELECT * FROM pc_travaux WHERE thread_id = ? AND origine = 'bouton'
+        AND ((COALESCE(duree_longue, 0) = 1 AND statut IN ('pret', 'en_cours'))
+          OR id IN (SELECT id FROM pc_travaux WHERE thread_id = ? AND origine = 'bouton' ORDER BY id DESC LIMIT 60))
+        ORDER BY id DESC`).all(th, th).map(vue)), true;
     }
     if (p === '/api/pc/commande' && req.method === 'POST') {
       const b = await readBody(req);
@@ -166,11 +237,11 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
       return json(res, 200, vue(r)), true;
     }
     if ((m = p.match(/^\/api\/pc\/commande\/(\d+)$/)) && req.method === 'GET') {
-      const r = lire(m[1]); if (!r || r.origine !== 'bouton' || r.owner !== U.id) return json(res, 404, { error: 'commande introuvable' }), true;
+      const r = lire(m[1]); if (!r || r.origine !== 'bouton' || r.owner !== U.id || !threadDe(r.thread_id) || !owns(U, threadDe(r.thread_id).project_id)) return json(res, 404, { error: 'commande introuvable' }), true;
       return json(res, 200, vue(r)), true;
     }
     if ((m = p.match(/^\/api\/pc\/commande\/(\d+)\/(executer|annuler|arreter)$/)) && req.method === 'POST') {
-      const r = lire(m[1]); if (!r || r.origine !== 'bouton' || r.owner !== U.id) return json(res, 404, { error: 'commande introuvable' }), true;
+      const r = lire(m[1]); if (!r || r.origine !== 'bouton' || r.owner !== U.id || !threadDe(r.thread_id) || !owns(U, threadDe(r.thread_id).project_id)) return json(res, 404, { error: 'commande introuvable' }), true;
       const b = await readBody(req);
       if (m[2] === 'annuler') {
         if (!['analyse', 'analyse_en_cours', 'a_confirmer', 'pret'].includes(r.statut)) return json(res, 409, { error: 'déjà lancée' }), true;
@@ -185,7 +256,8 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
         audit({ action: 'pc-commande-arret', id: r.id }, req);
         const f = lire(r.id); signaler(f); return json(res, 200, vue(f)), true;
       }
-      // executer
+      // executer : le mode est choisi explicitement sur la confirmation, jamais déduit de la commande.
+      if (b.duree_longue !== undefined && typeof b.duree_longue !== 'boolean') return json(res, 400, { error: 'duree_longue doit être un booléen' }), true;
       if (r.statut !== 'a_confirmer') return json(res, 409, { error: r.statut === 'analyse' || r.statut === 'analyse_en_cours' ? 'le garde n’a pas encore donné son avis' : 'cette commande n’attend plus de confirmation' }), true;
       if (maintenant() - Date.parse(r.cree_le) > DELAI_CONFIRMATION_MS) {
         R.prepare(`UPDATE pc_travaux SET statut = 'expire', fini_le = ? WHERE id = ?`).run(iso(), r.id); signaler(lire(r.id));
@@ -194,9 +266,11 @@ export function createCommandesPC({ db, emit = () => {}, audit = () => {}, pc, m
       const a = JSON.parse(r.analyse || '{}');
       const force = a.decision === 'deny';
       if (force && b.accepte_avertissement !== true) return json(res, 409, { error: 'un agent n’aurait pas le droit de lancer cette commande : coche « Je comprends » pour la lancer quand même', avertissement: true }), true;
-      if (!pc().en_ligne) return json(res, 409, { error: 'le PC ne répond plus' }), true;
-      R.prepare(`UPDATE pc_travaux SET statut = 'pret', force = ?, confirme_le = ? WHERE id = ?`).run(force ? 1 : 0, iso(), r.id);
-      audit({ action: 'pc-commande-executee', id: r.id, langage: r.langage, commande: r.commande.slice(0, 2000), garde: a.decision || null, raison: (a.raison || '').slice(0, 500), force }, req);
+      const etat = pc();
+      if (b.duree_longue === true && !etat.capacites?.includes('duree_longue')) return json(res, 409, { error: 'l’appli du PC ne prend pas en charge les commandes longue durée : mets-la à jour' }), true;
+      if (!etat.en_ligne) return json(res, 409, { error: 'le PC ne répond plus' }), true;
+      R.prepare(`UPDATE pc_travaux SET statut = 'pret', force = ?, confirme_le = ?, duree_longue = ? WHERE id = ?`).run(force ? 1 : 0, iso(), b.duree_longue === true ? 1 : 0, r.id);
+      audit({ action: 'pc-commande-executee', id: r.id, langage: r.langage, commande: r.commande.slice(0, 2000), garde: a.decision || null, raison: (a.raison || '').slice(0, 500), force, duree_longue: b.duree_longue === true }, req);
       reveiller();
       const f = lire(r.id); signaler(f); return json(res, 200, vue(f)), true;
     }

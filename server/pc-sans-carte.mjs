@@ -23,13 +23,25 @@ const ENVOI = /\b(Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget)\b[^;&|\
 const PUBLIE = /\b(npm|pnpm|yarn|bun)\s+(publish|unpublish|deprecate)\b|\bgh\s+(pr|issue|release|repo|gist|api)\b|\b(twine|cargo)\s+(upload|publish)\b|\bdocker\s+push\b/i;
 const REGISTRE = /\breg(\.exe)?\s+(delete|add|import)\b|Remove-Item\s+[^;&|]*HK(LM|CU)|\bSet-ItemProperty\s+[^;&|]*HK(LM|CU)|\bNew-ItemProperty\b/i;
 
+// 08/12-c (carte Q282, « git push origin lot/75 lot/78 2>&1 | Out-String; git ls-remote … ») : pousser des branches de
+// travail nommées (ni main, master, HEAD, refs/, +, :, .., ni option autre que -u/-q/-v) n'a plus de carte d'office. Le
+// garde du PC (avis préalable, obligatoire pour partir sans carte) vérifie que le remote est bien la forge Forgejo et que
+// rien ne réécrit son adresse ; sinon il répond « ask » et la carte revient. Phrases de l’utilisateur du 07/12 soir et du 08/12.
+const PUSH_TRAVAIL = /^git(?:\.exe)?\s+push(?:\s+(?:-u|--set-upstream|-q|--quiet|-v|--verbose))*\s+(?:[A-Za-z][\w.-]*|https?:\/\/[\w.:\/-]+)((?:\s+[A-Za-z0-9_][\w./-]*)+)$/i;
+function sansPushTravail(c) {
+  return String(c || '').split(/(;|&&|\|\||\||\r?\n)/).map(seg => {
+    const s = seg.replace(/\s*\d?>&\d/g, '').replace(/\s*2>\s*\$null/gi, '').trim(), m = s.match(PUSH_TRAVAIL);
+    return m && m[1].trim().split(/\s+/).every(b => !/(^|\/)(main|master|head)$/i.test(b) && !/^refs\//i.test(b) && !/\.\.|\/\/|\/$/.test(b)) ? ' ' : seg;
+  }).join('');
+}
+
 /** Raison de garder une carte (irrémédiable grave), ou null si la commande se défait. */
 export function raisonCartePC(cmd) {
   const c = String(cmd || '');
   const mots = premiersMots(c);
   const sup = mots.find(m => SUPPRESSION.has(m)); if (sup) return `suppression (${sup})`;
   const sys = mots.find(m => SYSTEME.has(m)); if (sys) return `commande système ou réseau sortant (${sys})`;
-  if (GIT_GRAVE.test(c)) return 'git : envoi, suppression ou réécriture d’historique';
+  if (GIT_GRAVE.test(sansPushTravail(c))) return 'git : envoi, suppression ou réécriture d’historique';
   if (ENVOI.test(c)) return 'envoi de données sur le réseau';
   if (PUBLIE.test(c)) return 'publication en ligne';
   if (REGISTRE.test(c)) return 'registre Windows';
@@ -75,6 +87,41 @@ export function lecturePC(cmd) {
 // Modes du fil (07/12) : « demander » = une carte pour chaque commande (sauf règle « Toujours ») ; « auto » = Classique,
 // par défaut (carte seulement pour l'irrémédiable grave) ; « turbo » = carte seulement pour supprimer, envoyer, publier
 // ou pousser (la suppression garde sa carte même en Turbo, règle du 26/11), quel que soit le niveau ; « plan » = lecture seule.
+// Édition (08/12, phrase noyau de l’utilisateur : « en mode Édition, une copie, un build, un script ou un aperçu qui ne touchent
+// que le dossier du projet ne demandent plus d'accord ») : chaque morceau est une lecture, ou un de ces gestes avec des
+// chemins RELATIFS au dossier du projet (ni lecteur, ni « .. », ni \serveur, ni ~, ni variable d'environnement). Le garde
+// du PC donne en plus son avis avant de partir sans carte (dossier du projet seulement : sinon « ask » → carte).
+// [\\/] : barre oblique OU contre-oblique (les chemins Windows en ont ; [\/] seul ne prenait que « / »).
+const CHEMIN_HORS = /(^|[\s'"=,(])([A-Za-z]:[\\/]|[\\/]{2}|[\\/]|~|\.\.([\\/]|$|\s))|\$env:|\$\{?[A-Za-z_]+\}?[\\/]|%[A-Za-z_]+%|\$\(/;
+const CHEMIN_SCRIPT = String.raw`(?!\S*\.\.)(?:\.[\\/])?(?![A-Za-z]:|[\\/]|\.\.)[\w.\-\\/]+`;
+const GESTES_PROJET = [
+  // copie et dossiers dans le projet
+  /^(copy-item|cpi|cp|copy)\s+\S/i,
+  /^(new-item|ni|mkdir|md)\s+\S/i,
+  // build, tests et aperçu (serveur local) des outils courants
+  /^(npm|pnpm|yarn|bun)(\.cmd)?\s+(run\s+)?(build|dev|preview|start|serve|test|lint|check|typecheck|format)(:[\w-]+)?(\s|$)/i,
+  /^npx(\.cmd)?\s+(--no-install\s+)?(astro|vite|next|nuxt|tsc|eslint|prettier|vitest|jest|playwright|serve|http-server)(\s|$)/i,
+  /^dotnet\s+(build|test|run|restore|format)(\s|$)/i,
+  /^cargo\s+(build|test|run|check|fmt|clippy)(\s|$)/i,
+  /^go\s+(build|test|run|vet)(\s|$)/i,
+  /^(msbuild|make|ninja|gradlew?|mvn)(\.exe|\.bat|\.cmd)?(\s|$)/i,
+  /^cmake\s+(--build|-S|-B)(\s|$)/i,
+  // script du projet : .\Build.bat, cmd /c Build.bat, powershell -File .\x.ps1, node x.mjs, python x.py
+  new RegExp(String.raw`^${CHEMIN_SCRIPT}\.(bat|cmd|ps1)(\s|$)`, 'i'),
+  new RegExp(String.raw`^cmd(\.exe)?\s+\/c\s+${CHEMIN_SCRIPT}\.(bat|cmd)(\s|$)`, 'i'),
+  new RegExp(String.raw`^(powershell|pwsh)(\.exe)?\s+(-\w+(\s+(Bypass|RemoteSigned))?\s+)*-File\s+${CHEMIN_SCRIPT}\.ps1(\s|$)`, 'i'),
+  new RegExp(String.raw`^(node|python3?|py)(\.exe)?\s+${CHEMIN_SCRIPT}\.(m?js|cjs|ts|py)(\s|$)`, 'i'),
+];
+const sansBruitPC = c => String(c || '').replace(/\s*\d?>&\d/g, '').replace(/\s*2>\s*\$null/gi, '').replace(/\|\s*(Out-String|Out-Null|Select-Object\s+-(First|Last)\s+\d+)\b/gi, '').trim();
+/** La commande n'est-elle faite que de lectures et de copies, builds, scripts ou aperçus DANS le dossier du projet ? */
+export function travailProjetPC(cmd) {
+  const c = sansBruitPC(cmd);
+  if (!c || raisonCartePC(c) || /[`<>]|\|\||(^|[^|])\|(?!\|)/.test(c.replace(/\s*\|\s*$/, ''))) return false;
+  const segs = c.split(/;|&&|\r?\n/).map(x => x.trim()).filter(Boolean);
+  if (!segs.length) return false;
+  return segs.every(seg => lecturePC(seg) || (GESTES_PROJET.some(re => re.test(seg)) && !CHEMIN_HORS.test(seg.replace(/^cmd(\.exe)?\s+\/c\s+/i, 'cmd ').replace(/^\S+/, ''))));
+}
+
 const GRAVE_TURBO = /^(suppression|git : envoi|envoi|publication)|réseau sortant \((ssh|scp|sftp|ftp|rsync|send-mailmessage)\)/;
 export function cartePC({ cmd, projet = null, permissions = null, niveau = null, regles = [] } = {}) {
   if (projet?.sensible) return { carte: true, raison: 'projet sensible' };
@@ -85,6 +132,7 @@ export function cartePC({ cmd, projet = null, permissions = null, niveau = null,
   const r = raisonCartePC(cmd);
   if (permissions === 'turbo') return r && GRAVE_TURBO.test(r) ? { carte: true, raison: r } : { carte: false, raison: 'mode Turbo' };
   const code = projet?.kind === 'code' || (projet?.kind === 'racine' && projet?.owner_id === 'proprio');
+  if (niveau === 'edition' && !r && travailProjetPC(cmd)) return { carte: false, raison: 'Édition : copie, build, script ou aperçu dans le dossier du projet' };
   if (!(niveau === 'execution' || (code && niveau === 'edition'))) return { carte: true, raison: niveau === 'lecture' ? 'fil en Lecture' : 'fil sans le niveau Exécution' };
   return r ? { carte: true, raison: r } : { carte: false, raison: 'se défait (lecture, git local, compilation…)' };
 }

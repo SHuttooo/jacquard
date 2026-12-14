@@ -27,7 +27,7 @@ const IMPERATIFS = {
   extrais: 'Extraire', classe: 'Classer', trie: 'Trier', estime: 'Estimer', évalue: 'Évaluer', evalue: 'Évaluer', synthétise: 'Synthétiser',
 };
 const INFINITIF = /^(cr[ée]er|faire|[ée]crire|corriger|ajouter|chercher|trouver|v[ée]rifier|lire|relire|r[ée]sumer|pr[ée]parer|r[ée]diger|lister|comparer|analyser|lancer|mettre|ranger|envoyer|regarder|calculer|traduire|expliquer|tester|installer|r[ée]parer|supprimer|renommer|d[ée]placer|g[ée]n[ée]rer|proposer|organiser|convertir|t[ée]l[ée]charger|ouvrir|donner|montrer|terminer|finir|nettoyer|compter|choisir|planifier|r[ée]server|imprimer|dessiner|impl[ée]menter|refaire|reprendre|continuer|aider|rappeler|programmer|noter|mesurer|optimiser|am[ée]liorer|documenter|auditer|simplifier|remplir|compl[ée]ter|publier|sauvegarder|configurer|r[ée]gler|extraire|classer|trier|estimer|[ée]valuer|synth[ée]tiser|coder|r[ée]pondre|construire|d[ée]ployer|automatiser|nommer|relancer|appeler|r[ée]viser|apprendre)$/i;
-const POLITESSE = /^(?:(?:bonjour|salut|hello|coucou|ok|bon|alors|jacquard|gervais|stp|s'il te pla[iî]t|svp|essai du banc|sois bref|merci)[\s,.!:;-]*)+/i;
+const POLITESSE = /^(?:(?:bonjour|salut|hello|coucou|ok|bon|alors|jacquard|jacquard|gervais|stp|s'il te pla[iî]t|svp|essai du banc|sois bref|merci)(?=$|[\s,.!:;-])[\s,.!:;-]*)+/i;
 const AMORCES = /^(?:(?:est-ce que |est ce que )?(?:tu )?(?:peux|pourrais|pourras|veux|voudrais)(?:-tu| tu)?\s+|(?:j'aimerais|je voudrais|je veux|il faudrait|il faut|faudrait|merci de|peux-tu|pourrais-tu)\s+(?:que tu\s+)?)/i;
 const PETITS_FIN = new Set(['de', 'du', 'des', 'le', 'la', 'les', 'un', 'une', 'et', 'ou', 'à', 'a', 'au', 'aux', 'en', 'pour', 'avec', 'sur', 'dans', 'par', 'qui', 'que', 'mon', 'ma', 'mes', 'ton', 'ta', 'tes', 'son', 'sa', 'ses', 'ce', 'cet', 'cette', 'l', 'd']);
 // Impératif (« crée ») ou 2e personne (« tu crées », « que tu résumes ») → infinitif (« Créer »).
@@ -52,7 +52,7 @@ function couper(ws, max = 6) {
 /** Titre court qui dit le BUT d'une demande (verbe à l'infinitif + objet, 3 à 6 mots), sans appel de modèle. */
 export function titreParBut(texte, { max = 6 } = {}) {
   const brut = String(texte || '').replace(/\s+/g, ' ').trim();
-  if (!brut) return 'Nouveau fil';
+  if (!brut || !brut.replace(POLITESSE, '').trim()) return 'Nouveau fil';
   const phrases = brut.split(/(?<=[.!?;:])\s+|\s+\d\)\s+|\s+-\s+/).map(p => p.replace(POLITESSE, '').replace(AMORCES, '').trim()).filter(p => p.length > 1);
   for (const p of phrases) {
     const ws = mots(p);
@@ -150,6 +150,7 @@ export function titrerFil({ db, runner }, id, titre) {
   const t = db.getThread(id); if (!t) return { error: 'fil introuvable' };
   // 08/12 (Pilote Astrolab) : un Pilote qui donne un titre n'est pas une erreur ; son nom reste, le reste de l'appel s'applique.
   if (t.kind === 'coordinateur') return { ok: true, inchange: true, titre: t.title, info: 'Titre inchangé : la conversation principale et les Pilotes gardent leur nom (inutile de redonner un titre).' };
+  if (t.titre_manuel || (t.titre_manuel == null && t.title !== 'Nouveau fil')) return { ok: true, inchange: true, titre: t.title, info: 'Le titre existant est conservé.' };
   if (!titreValide(s)) return { error: 'titre : le BUT du fil en 3 à 6 mots (verbe + objet, ex. « Corriger la page Réglages »), 60 caractères au plus' };
   const th = db.updateThread(id, { title: s });
   runner.emit?.({ type: 'thread', thread: th });
@@ -157,7 +158,7 @@ export function titrerFil({ db, runner }, id, titre) {
 }
 const finitParQuestion = c => { const l = String(c || '').trim().split('\n').map(x => x.trim()).filter(Boolean); return /\?\s*\**\s*$/.test(l.at(-1) || ''); };
 
-export function createCycleFil({ db, runner, lienFil = (p, t) => `#/p/${encodeURIComponent(p)}/t/${t}`, archiver = () => {}, attenteMs = 1500 }) {
+export function createCycleFil({ db, runner, lienFil = (p, t) => `#/p/${encodeURIComponent(p)}/t/${t}`, archiver = () => {}, attenteMs = 1500, exclure = () => false }) {
   const R = db.raw;
   const cols = R.prepare(`PRAGMA table_info(threads)`).all().map(c => c.name);
   if (!cols.includes('resolu_le')) R.exec(`ALTER TABLE threads ADD COLUMN resolu_le TEXT`);
@@ -190,8 +191,10 @@ export function createCycleFil({ db, runner, lienFil = (p, t) => `#/p/${encodeUR
   }
   // Fils concernés par la ligne : fils ordinaires (pas une conversation de coordinateur, pas une tâche), hors incognito,
   // et pas lancés par la conversation principale elle-même (leur compte rendu lui est déjà relayé).
+  // exclure(id) : fil qui ne s'annonce pas (le bot Jacquard, server/bot.mjs : il parle à l’utilisateur, pas au coordinateur).
   function concerne(t) {
     if (!t || t.kind !== 'fil' || t.incognito) return false;
+    try { if (exclure(t.id)) return false; } catch {}
     const pr = principalDe(t);
     return !!pr && t.parent_thread_id !== pr.id;
   }

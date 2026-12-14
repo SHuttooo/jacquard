@@ -25,7 +25,7 @@ try {
   const ca = ch.assurer(A), cb = ch.assurer(B);
   vrai(ca && existsSync(join(ca.dir, 'a.mjs')) && ca.branche === brancheDe(A), 'chantier créé à partir de next, branche chantier/<fil>');
   vrai(ca.dir !== cb.dir && ch.assurer(A).dir === ca.dir, 'un chantier par fil, réutilisé au tour suivant');
-  vrai(ca.ecritureGit.some(p => /worktrees/.test(p)) && ca.ecritureGit.some(p => /refs[\\/]heads[\\/]chantier$/.test(p)) && !ca.ecritureGit.some(p => /refs[\\/]heads$/.test(p)), 'bac à sable : admin du worktree + refs/heads/chantier seulement (pas next ni master)');
+  vrai(ca.ecritureGit.some(p => /worktrees/.test(p)) && ca.ecritureGit.includes(join(root,'.git','refs','heads','chantier','aaaaaaaa')) && !ca.ecritureGit.includes(join(root,'.git','refs','heads','chantier')) && !ca.ecritureGit.some(p => /refs[\\/]heads$/.test(p)), 'bac à sable : admin du worktree + refs/heads/chantier/<fil> seulement (pas next ni master)');
 
   const sb = sandboxBash({ root, ecriture: [ca.dir], tmp: join(root, 'tmp'), gitEcriture: ca.ecritureGit, maison: join(root, 'maison') });
   vrai(sb.filesystem.allowWrite.includes(ca.dir) && ca.ecritureGit.every(p => sb.filesystem.allowWrite.includes(p)), 'sandboxBash ouvre le chantier et son git');

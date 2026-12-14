@@ -32,10 +32,16 @@ try {
   P.lectureFil(43, 'claude-code/pc|abc123', { decalage: 0, n: 25, total: 40, auteur: 'proprio' });
   let b = P.bilan(t1);
   vrai(b.manquants.length === 2 && /25\/40 messages lus : reprendre avec decalage = 25/.test(b.manquants[0].reste), 'lecture partielle : reste précis (decalage)', JSON.stringify(b.manquants));
+  P.lectureFil(43, 'claude-code/pc|abc123', { decalage: 25, n: 15, total: 40 });
+  P.lectureFil(43, 'jacquard|36d700ce', { n: 0, total: 0, auteur: 'proprio', apres: '2026-12-31T00:00:00Z' });
+  vrai(P.bilan(t1).manquants.length === 2, 'les pages de filtres différents ne complètent aucune source');
   P.lectureFil(43, 'claude-code/pc|abc123', { decalage: 25, n: 15, total: 40, auteur: 'proprio' });
-  P.lectureFil(43, 'jacquard|36d700ce', { decalage: 0, n: 0, total: 0, apres: '2026-12-02T10:00:00Z' });
+  P.lectureFil(43, 'jacquard|36d700ce', { decalage: 0, n: 0, total: 0, auteur: 'proprio', apres: '2026-12-02T10:00:00Z' });
   b = P.bilan(t1);
   vrai(!b.manquants.length && b.lus.length === 2 && P.relance(t1) === null, 'tout lu (dont un fil sans message nouveau) : pas de relance', JSON.stringify(b));
+  P.lectureFil(43, 'jacquard|36d700ce', { decalage: 1, n: 1, total: 2, auteur: 'proprio', apres: '2026-12-02T10:00:00Z' });
+  vrai(P.bilan(t1).manquants.length === 1, 'une preuve de source vide ne cache pas une pagination devenue incomplète');
+  P.lectureFil(43, 'jacquard|36d700ce', { decalage: 0, n: 1, total: 2, auteur: 'proprio', apres: '2026-12-02T10:00:00Z' });
   P.faitPrive(43); P.faitPrive(43);
   const r = P.releve(t1);
   vrai(/2\/2 source\(s\) lue\(s\) en entier/.test(r) && /40\/40 messages \(proprio\)/.test(r) && /ranger_fait_prive : 2/.test(r), 'relevé : lectures complètes et 2 faits privés comptés', r);

@@ -1,0 +1,174 @@
+[
+ {
+  "Id": "9b8ee25fb7909bdfa585e955ea91adc9db28053ea20e5bee6183ee48a68fbfc5",
+  "Name": "/paperless",
+  "Image": "sha256:e25e282bfd1e3b98b3676025715a7b69a4d36417c3127690d9aaeec13eabb9e4",
+  "RestartCount": 0,
+  "Config": {
+   "Image": "ghcr.io/paperless-ngx/paperless-ngx@sha256:9bc6e8248891bcfa6f52fffe8b81e4ea8cae75790c3ec1b9906961a7ba55c969",
+   "Labels": {
+    "com.docker.compose.config-hash": "f31433e970ac7a3953cf1f39f2737ad4735510a70585d8243f845a9a5fbc6a64",
+    "com.docker.compose.container-number": "1",
+    "com.docker.compose.depends_on": "",
+    "com.docker.compose.image": "sha256:e25e282bfd1e3b98b3676025715a7b69a4d36417c3127690d9aaeec13eabb9e4",
+    "com.docker.compose.oneoff": "False",
+    "com.docker.compose.project": "paperless",
+    "com.docker.compose.project.config_files": "/volume1/docker/apps/paperless/docker-compose.yml",
+    "com.docker.compose.project.working_dir": "/volume1/docker/apps/paperless",
+    "com.docker.compose.replace": "paperless",
+    "com.docker.compose.service": "webserver",
+    "com.docker.compose.version": "5.6.1"
+   }
+  },
+  "HostConfig": {
+   "Memory": 2147483648,
+   "NanoCpus": 2000000000
+  },
+  "Mounts": [
+   {
+    "Type": "bind",
+    "Source": "/volume1/docker/apps/paperless/media",
+    "Destination": "/usr/src/paperless/media"
+   },
+   {
+    "Type": "bind",
+    "Source": "/volume1/data/paperless-consume",
+    "Destination": "/usr/src/paperless/consume"
+   },
+   {
+    "Type": "bind",
+    "Source": "/volume1/docker/apps/paperless/data",
+    "Destination": "/usr/src/paperless/data"
+   },
+   {
+    "Type": "bind",
+    "Source": "/volume1/docker/apps/paperless/export",
+    "Destination": "/usr/src/paperless/export"
+   }
+  ],
+  "State": {
+   "Running": true,
+   "Status": "running"
+  }
+ },
+ {
+  "Id": "fc446b8114222843a68c1402f599dca0a455fefe72accd71199ca74401fa9dff",
+  "Name": "/immich_redis",
+  "Image": "sha256:c439a6b7b7dfe74b25d78f9e5d27fbaeb761f676de82eb1a154c5b719a8cfb3e",
+  "RestartCount": 0,
+  "Config": {
+   "Image": "valkey/valkey@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d",
+   "Labels": {
+    "com.docker.compose.config-hash": "f89f724207b5a6cb9efcc7c43eab080d319e4bb5e8dc1dca1974e33ce6af88c6",
+    "com.docker.compose.container-number": "1",
+    "com.docker.compose.depends_on": "",
+    "com.docker.compose.image": "sha256:c439a6b7b7dfe74b25d78f9e5d27fbaeb761f676de82eb1a154c5b719a8cfb3e",
+    "com.docker.compose.oneoff": "False",
+    "com.docker.compose.project": "immich",
+    "com.docker.compose.project.config_files": "/volume1/docker/apps/immich/docker-compose.yml",
+    "com.docker.compose.project.working_dir": "/volume1/docker/apps/immich",
+    "com.docker.compose.replace": "immich_redis",
+    "com.docker.compose.service": "redis",
+    "com.docker.compose.version": "5.1.3"
+   }
+  },
+  "HostConfig": {
+   "Memory": 268435456,
+   "NanoCpus": 500000000
+  },
+  "Mounts": [],
+  "State": {
+   "Running": true,
+   "Status": "running"
+  }
+ },
+ {
+  "Id": "3a91fe3c39e08637b49c8b6698610a319b598d0473332af09e8cbdb09588d297",
+  "Name": "/homepage",
+  "Image": "sha256:0193309878fc07a9016fc8bb36a54206bc1b1d17226049d7e0250bceef2d4078",
+  "RestartCount": 0,
+  "Config": {
+   "Image": "ghcr.io/gethomepage/homepage@sha256:19c5c09184458a41b7b5915e71463a39f36cd33540f41bdbed008791b8182d5f",
+   "Labels": {
+    "com.docker.compose.config-hash": "d2b8b2b178d6de0212c5de9d58792892d7b16562c77f31365bfffab04f046e56",
+    "com.docker.compose.container-number": "1",
+    "com.docker.compose.depends_on": "",
+    "com.docker.compose.image": "sha256:0193309878fc07a9016fc8bb36a54206bc1b1d17226049d7e0250bceef2d4078",
+    "com.docker.compose.oneoff": "False",
+    "com.docker.compose.project": "homepage",
+    "com.docker.compose.project.config_files": "/volume1/docker/apps/homepage/docker-compose.yml",
+    "com.docker.compose.project.working_dir": "/volume1/docker/apps/homepage",
+    "com.docker.compose.replace": "homepage",
+    "com.docker.compose.service": "homepage",
+    "com.docker.compose.version": "5.1.3"
+   }
+  },
+  "HostConfig": {
+   "Memory": 268435456,
+   "NanoCpus": 500000000
+  },
+  "Mounts": [
+   {
+    "Type": "bind",
+    "Source": "/volume1/docker/apps/homepage/config",
+    "Destination": "/app/config"
+   }
+  ],
+  "State": {
+   "Running": true,
+   "Status": "running"
+  }
+ },
+ {
+  "Id": "b82cbd9073c715d4c97adbc8aebbca3822504cfdaa6ea3d46357307aefcf1bd9",
+  "Name": "/immich_server",
+  "Image": "sha256:fb31598c03fbb3d68f6409548ab7b18148ee651bf7d6b40e1d907308edbf0dc2",
+  "RestartCount": 0,
+  "Config": {
+   "Image": "ghcr.io/immich-app/immich-server@sha256:485d546a2e31d6a8b4db8423fcba5c109de8c218d93410af115fd1ccfc4352a6",
+   "Labels": {
+    "com.docker.compose.config-hash": "b6726ad1ae3df9a97ca8a6b7a75b5aa25ef9a01e4bcde3d348d77e082cf41466",
+    "com.docker.compose.container-number": "1",
+    "com.docker.compose.depends_on": "",
+    "com.docker.compose.image": "sha256:fb31598c03fbb3d68f6409548ab7b18148ee651bf7d6b40e1d907308edbf0dc2",
+    "com.docker.compose.oneoff": "False",
+    "com.docker.compose.project": "immich",
+    "com.docker.compose.project.config_files": "/volume1/docker/apps/immich/docker-compose.yml",
+    "com.docker.compose.project.working_dir": "/volume1/docker/apps/immich",
+    "com.docker.compose.replace": "immich_server",
+    "com.docker.compose.service": "immich-server",
+    "com.docker.compose.version": "5.6.1"
+   }
+  },
+  "HostConfig": {
+   "Memory": 2147483648,
+   "NanoCpus": 2000000000
+  },
+  "Mounts": [
+   {
+    "Type": "bind",
+    "Source": "/volume1/data/immich",
+    "Destination": "/data"
+   },
+   {
+    "Type": "bind",
+    "Source": "/etc/localtime",
+    "Destination": "/etc/localtime"
+   },
+   {
+    "Type": "bind",
+    "Source": "/volume1/@home/Anne-Charlotte/Photos",
+    "Destination": "/mnt/ac-photos"
+   },
+   {
+    "Type": "bind",
+    "Source": "/volume1/@home/utilisateur/Photos",
+    "Destination": "/mnt/ugreen-photos"
+   }
+  ],
+  "State": {
+   "Running": true,
+   "Status": "running"
+  }
+ }
+]

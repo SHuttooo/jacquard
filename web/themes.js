@@ -107,12 +107,20 @@ export function apparenceHtml() {
   }).join('');
   return `<p class="muted" style="margin-top:0">${Object.keys(T).length} thèmes : fais défiler, un clic l’applique tout de suite. Les couleurs des projets et des états (en attente, en cours, fini, échec) suivent chaque thème, toujours lisibles.</p>
     <div class="th-galerie">${rails}</div>
+    <label class="reg-row"><span class="lbl">Palette du terminal</span>
+      <select data-palette-terminal>${[['auto', 'Suivre Jacquard'], ['graphite', 'Graphite'], ['clair', 'Clair']].map(([id, nom]) => `<option value="${id}" ${LS.get('terminalPalette', 'auto') === id ? 'selected' : ''}>${nom}</option>`).join('')}</select>
+    </label>
     <div class="reg-row"><span><span class="lbl">Taille du texte</span><div class="sub">Pour tout Jacquard : conversation, barre latérale, panneaux. Normale par défaut.</div></span><span class="taille-choix" role="group" aria-label="Taille du texte">${TAILLES.map(([id, nom]) => `<button type="button" data-taille="${id}" class="${tailleChoisie() === id ? 'on' : ''}" aria-pressed="${tailleChoisie() === id}">${nom}</button>`).join('')}</span></div>
     <label class="reg-row" style="cursor:pointer"><span><span class="lbl">Afficher les détails techniques</span><div class="sub">Durée, tokens lus et écrits, part de quota, modèle exact, compteurs. Désactivé : ils restent à portée, au survol de la ligne du haut d’une réponse (ordinateur) ou d’un toucher sur « i » (téléphone).</div></span><input type="checkbox" data-tech-toggle ${detailsTech() ? 'checked' : ''}></label>
     <p class="muted">Le thème et ces réglages sont gardés sur cet appareil.</p>`;
 }
 function marquer(el, c) { el.querySelectorAll('[data-palette]').forEach(x => { x.classList.toggle('on', x.dataset.palette === c); x.setAttribute('aria-pressed', String(x.dataset.palette === c)); }); }
 export function brancherApparence(el) {
+  const terminal = el.querySelector('[data-palette-terminal]');
+  terminal.onchange = () => {
+    LS.set('terminalPalette', terminal.value);
+    document.documentElement.dataset.terminalPalette = terminal.value;
+  };
   el.querySelectorAll('[data-palette]').forEach(b => b.onclick = () => marquer(el, choisirTheme(b.dataset.palette)));
   el.querySelectorAll('.taille-choix [data-taille]').forEach(b => b.onclick = () => { choisirTaille(b.dataset.taille); el.querySelectorAll('.taille-choix [data-taille]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }); });
   const t = el.querySelector('[data-tech-toggle]'); if (t) t.onchange = () => montrerDetailsTech(t.checked);
@@ -131,7 +139,7 @@ const CHAMPS = [['fond', 'Fond'], ['surface', 'Cartes'], ['texte', 'Texte'], ['a
 function couleurActuelle(k) { const v = getComputedStyle(document.documentElement).getPropertyValue(k).trim(); return estHex(v) ? v : null; }
 function editeur(el) {
   const z = el.querySelector('#th-editeur'); if (!z) return;
-  const base = { fond: couleurActuelle('--o-bg') || '#1a1b1e', surface: couleurActuelle('--o-surface') || '#2a2b30', texte: couleurActuelle('--o-text') || '#e8e9ec', accent: couleurActuelle('--o-accent') || '#9fb2ff', attn: couleurActuelle('--o-attn') || '#ffc46b', encours: couleurActuelle('--o-encours') || '#93b6ff', ok: couleurActuelle('--o-ok') || '#79e0b5', bad: couleurActuelle('--o-bad') || '#ff7b8a' };
+  const base = { fond: couleurActuelle('--o-bg') || '#1a1b1e', surface: couleurActuelle('--o-surface') || '#2a2b30', texte: couleurActuelle('--o-text') || '#e8e9ec', accent: couleurActuelle('--o-accent') || '#9fb2ff', attn: couleurActuelle('--o-attn') || '#f2d15c', encours: couleurActuelle('--o-encours') || '#93b6ff', ok: couleurActuelle('--o-ok') || '#79e0b5', bad: couleurActuelle('--o-bad') || '#ff7b8a' };
   z.hidden = false;
   z.innerHTML = `<div class="th-ed"><div class="th-ed-h"><b>Créer mon thème</b><span class="muted">L’aperçu s’applique à toute l’appli pendant que tu choisis.</span></div>
     <label class="th-ed-nom">Nom<input type="text" data-th-nom maxlength="40" value="Mon thème"></label>

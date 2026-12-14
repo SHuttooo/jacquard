@@ -74,7 +74,7 @@ setInterval(() => {}, 1000);
 {
   const src = readFileSync(new URL('../server/runner.mjs', import.meta.url), 'utf8');
   const routes = readFileSync(new URL('../server/routes-agents.mjs', import.meta.url), 'utf8');
-  check('runner : stop() marque le fil « arrêté par l’utilisateur »', /function stop\(thread_id, raison\)[^\n]*arretsUtilisateur\.set\(thread_id/.test(src));
+  check('runner : stop() marque le fil « arrêté par l’utilisateur »', /function stop\(thread_id, raison\)[\s\S]{0,250}arretsUtilisateur\.set\(thread_id/.test(src));
   check('runner : un nouveau tour lève l’arrêt (et seulement lui)', /arretsUtilisateur\.delete\(thread\.id\)[^\n]*\n\s*running\.set\(thread\.id, ac\)/.test(src));
   check('runner : estArrete exporté', /return \{ estArrete,/.test(src));
   check('routes des agents : tout outil d’un fil arrêté est refusé (409) avant de s’exécuter', /if \(th && runner\.estArrete\?\.\(th\)[^\n]*return json\(res, 409/.test(routes) && routes.indexOf('runner.estArrete') < routes.indexOf('switch (action)'));

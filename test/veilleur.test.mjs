@@ -167,3 +167,94 @@ test('mémoire : lignes d’engagement gardées, N3 retiré, bornée', () => {
     assert.ok(lireMemoire({ fichiers: [join(d, 'profil.md')], maxCar: 20 }).length <= 40);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+// ---------- Veille enrichie (13/12, bot Jacquard) ----------
+import { textePoint, court } from '../server/veilleur.mjs';
+import { peutAttendre } from '../web/attente-tri.js';
+import { raisonsImportante } from '../web/demandes-boite.js';
+
+test('le point : état actuel en sections (attente, fils, tâches, mails, messagerie), actions ; calme → une phrase claire', () => {
+  const now = new Date('2026-12-13T19:00:00Z'), hier = '2026-12-12T10:00:00Z', recent = '2026-12-13T18:00:00Z';
+  assert.equal(textePoint({ creneau: '08:00', maintenant: now }), null, 'programmé sans nouveauté : rien');
+  assert.match(textePoint({ manuel: true, maintenant: now }), /^Voici le point : tout est calme\. Rien ne t'attend/);
+  const t = textePoint({ manuel: true, maintenant: now,
+    attente: { demandes: [{ id: 3, type: 'question', titre: 'Quel nom pour le dépôt ?', priorite: 'normale' }, { id: 9, type: 'accord', titre: 'Déployer le correctif', priorite: 'haute' },
+      ...Array.from({ length: 5 }, (_, k) => ({ id: 20 + k, type: 'geste', veilleur: true, titre: `Geste ${k}`, priorite: 'basse' })),
+      { id: 2, type: 'geste', titre: 'Vieux geste', priorite: 'normale', attendre: true }, { id: 1, type: 'geste', titre: 'Autre vieux', priorite: 'normale', attendre: true }],
+      taches: [{ id: 1, verdict: 'Bac Codex indisponible : bwrap: Can\'t mount proc' }, { id: 2, motif: 'bwrap /proc' }, { id: 3, verdict: 'You have hit your usage limit' }] },
+    fils: [{ titre: 'Réparer le terminal', etat: 'bloque', demande: { id: 7 }, lien: '/#/p/jacquard/t/a', maj: hier, projet: 'jacquard', projet_nom: 'Jacquard' }, { titre: 'Audit', etat: 'echec', lien: '/#/p/jacquard/t/b', maj: recent },
+      { titre: 'Vieil échec', etat: 'echec', lien: '/#/p/jacquard/t/v', maj: '2026-12-01T00:00:00Z' }, { titre: 'Lire les mails', etat: 'fini', lien: '/#/p/jacquard/t/c', maj: recent },
+      ...['Vues', 'Sons', 'Capture'].map((t, k) => ({ titre: t, etat: 'pas_fini', lien: `/#/p/astrolab/t/o${k}`, maj: recent, projet: 'astrolab', projet_nom: 'Astro Lab' })),
+      { principale: true, etat: 'fini', lien: '/#/p/jacquard/t/p', maj: recent }, { titre: 'Refonte', etat: 'travaille', lien: '/#/p/jacquard/t/d', maj: recent }],
+    mails: [{ de: 'Prof <p@ecole-exemple.fr>', objet: 'Rapport de stage', important: true, non_lu: true }, { de: 'Pub', objet: 'Promo', non_lu: true }],
+    messagerie: { totaux: { a_repondre: 2, non_lus: 5, comptes: [{ nom: 'WhatsApp', a_repondre: 2, non_lus: 5 }] }, lisibles: [] } });
+  assert.match(t, /^Voici le point :/);
+  assert.match(t, /\*\*Ce qui t'attend\*\* : 7 éléments \(5 propositions du veilleur, 1 accord, 1 question\), dont 1 important\./, 'ce qui peut attendre n\'est pas compté');
+  assert.match(t, /\n\+ 2 qui peuvent attendre : \[voir\]\(#\/attente\)/);
+  assert.match(t, /- Q9 · Déployer le correctif \*\*\(important\)\*\*\n- Q3 · Quel nom/, 'les plus importants d\'abord');
+  assert.match(t, /… et 2 autres : \[tout voir\]\(#\/attente\)/);
+  assert.match(t, /\[« Réparer le terminal »\]\(#\/p\/jacquard\/t\/a\) \(Jacquard\) : bloqué \(attend ta réponse\), Q7\./, 'un fil bloqué reste affiché même ancien');
+  assert.match(t, /« Audit »\]\(#\/p\/jacquard\/t\/b\) : en échec\./);
+  assert.match(t, /- Astro Lab : 3 fils interrompus — \[« Vues »\]/, 'groupés par projet');
+  assert.doesNotMatch(t, /Vieil échec|n'a pas fini|…\./);
+  assert.match(t, /En cours : \[« Refonte »\]/);
+  assert.match(t, /Fini depuis 24 h : \[« Lire les mails »\]\(#\/p\/jacquard\/t\/c\)\./, 'la conversation principale n\'est pas dans les finis');
+  assert.match(t, /\*\*Tâches de fond en échec\*\* : 3\. Cause principale : bac Codex indisponible sur le NAS \(2\) ; aussi quota du moteur atteint \(1\)/);
+  assert.match(t, /\*\*Mails importants \(24 h\)\*\* : 1, 2 non lus en tout\.\n- Prof — Rapport de stage/);
+  assert.match(t, /\*\*Messagerie\*\* : 2 conversations à répondre, 5 non lus\. \[Ouvrir\]\(#\/messagerie\)\n- WhatsApp : 2 à répondre, 5 non lus/);
+  assert.match(t, /\*\*À faire en premier\*\* :\n1\. \[Répondre à Q9\]\(#\/attente\)/);
+  assert.equal((t.match(/^\d\. /gm) || []).length, 3, '3 actions au plus');
+  assert.doesNotMatch(t, /\*\*[^*]+\*\* :\s*\n\n/, 'aucune section vide');
+  assert.match(textePoint({ manuel: true, maintenant: now, attente: { demandes: [{ id: 5, type: 'geste', titre: 'X', attendre: true }], taches: [] } }),
+    /\*\*Ce qui t'attend\*\* : rien de pressant\. 1 élément peut attendre/);
+  const seulMails = textePoint({ manuel: true, maintenant: now, mails: [{ de: 'X', objet: 'Y', non_lu: true }] });
+  assert.match(seulMails, /\*\*Mails \(24 h\)\*\* : 1 non lu, aucun marqué important\./);
+  assert.doesNotMatch(seulMails, /Ce qui t'attend|Tes fils|Messagerie|À faire en premier/);
+});
+
+test('passage : le point part dans le bot, messagerie autorisée donnée au modèle, « fais-moi le point » à la demande', async () => {
+  const raw = new DatabaseSync(':memory:');
+  raw.exec(`CREATE TABLE demandes (id INTEGER PRIMARY KEY AUTOINCREMENT, cle TEXT UNIQUE, titre TEXT, detail TEXT, lien TEXT, statut TEXT DEFAULT 'ouverte')`);
+  const postes = [], prompts = [], depuisVus = [];
+  const deposer = s => { const r = raw.prepare(`INSERT OR IGNORE INTO demandes(cle, titre, detail, lien) VALUES (?, ?, ?, ?)`).run(s.cle, s.titre, s.detail, s.lien); return r.changes ? { id: Number(r.lastInsertRowid) } : { deja: true, id: 0 }; };
+  const v = createVeilleur({ db: { raw }, deposer, posterBilan: (texte, meta) => postes.push({ texte, meta }),
+    sources: { mails: () => [], evenements: () => [], rappels: () => [], memoire: () => '',
+      fils: (r, depuis) => { depuisVus.push(depuis); return [{ titre: 'Réparer le terminal', etat: 'bloque', lien: '/#/p/jacquard/t/a' }]; },
+      messagerie: () => ({ totaux: { a_repondre: 1, non_lus: 1 }, lisibles: [{ reseau: 'WhatsApp', titre: 'Paul', extrait: 'On se voit demain ?' }] }),
+      attente: () => ({ demandes: raw.prepare(`SELECT id, 'geste' AS type, titre, 'normale' AS priorite FROM demandes WHERE statut = 'ouverte'`).all(), taches: [] }) },
+    appeler: async ({ prompt }) => { prompts.push(prompt); return { text: '{"propositions":[{"type":"autre","titre":"Paul te propose de vous voir demain"}]}' }; },
+    maintenant: () => paris('13', '19:00') });
+  const b = await v.passer({ cle: '2026-12-13@19:00' }).catch(e => { throw e; });
+  assert.equal(postes.length, 1);
+  assert.match(postes[0].texte, /Paul te propose de vous voir demain/);
+  assert.match(postes[0].texte, /« Réparer le terminal »\]\([^)]*\) : bloqué \(attend ta réponse\)/);
+  assert.match(postes[0].texte, /Ce qui t'attend\*\* : 1 élément/, 'la proposition déposée apparaît dans « Ce qui t\'attend »');
+  assert.match(prompts[0], /On se voit demain/, 'contenu autorisé donné au modèle');
+  assert.match(prompts[0], /contenu_externe/);
+  assert.ok(b.point);
+  const b2 = await v.point();
+  assert.equal(postes.length, 2);
+  assert.match(postes[1].texte, /^Voici le point :/);
+  assert.equal(depuisVus[1], null, 'à la demande : l\'état actuel de tous les fils, pas seulement les changements');
+  assert.equal(b2.mode, 'modele');
+});
+
+test('titres raccourcis proprement : au mot, jamais dans une parenthèse, avec « … »', () => {
+  assert.equal(court('Court', 70), 'Court');
+  assert.equal(court('⏸ Pause de 10 min : il était relancé automatiquement sans avancer (3 essais de suite)', 70), '⏸ Pause de 10 min : il était relancé automatiquement sans avancer…');
+  assert.equal(court('Google Play : validation des achats va changer dans les prochaines semaines', 70), 'Google Play : validation des achats va changer dans les prochaines…');
+  for (const t of ['Un titre assez long pour être coupé quelque part (avec une parenthèse finale très longue)', 'Dev — Capture du salon sur Map_Menu (P-090) et suite du travail sur le lot']) {
+    const c = court(t, 50); assert.ok(c.endsWith('…') && c.length <= 51, c);
+    assert.ok((c.match(/\(/g) || []).length === (c.match(/\)/g) || []).length, `parenthèse coupée : ${c}`);
+    assert.ok(t.startsWith(c.slice(0, -1)) && /[\s]/.test(t[c.length - 1] || ' '), `coupé au milieu d'un mot : ${c}`);
+  }
+});
+
+test('« peut attendre » : même règle que le panneau, côté serveur (web/attente-tri.js + web/demandes-boite.js)', () => {
+  const maintenant = Date.parse('2026-12-13T19:00:00Z'), vieux = '2026-12-11T10:00:00Z', recent = '2026-12-13T18:00:00Z';
+  const pa = d => peutAttendre({ statut: 'ouverte', ...d }, { raisons: raisonsImportante({ statut: 'ouverte', ...d }, { maintenant }), maintenant });
+  assert.equal(pa({ type: 'geste', titre: 'Lancer les essais', priorite: 'normale', cree_le: vieux }), true, 'vieux et sans enjeu');
+  assert.equal(pa({ type: 'geste', titre: 'Lancer les essais', priorite: 'normale', cree_le: recent }), false, 'récent');
+  assert.equal(pa({ type: 'geste', titre: 'Lancer les essais', priorite: 'haute', cree_le: vieux }), false, 'urgent');
+  assert.equal(pa({ type: 'envoi', titre: 'Mail au prof', priorite: 'normale', cree_le: vieux }), false, 'envoi');
+});

@@ -52,7 +52,7 @@ export function idsFilsCites(texte, candidats = []) {
   });
 }
 
-export function createOrchestration({ db, runner, getRegles, notifier = () => {}, getLive = () => null, ouvrirDemande = () => {}, machine = null, fournisseurs = () => [], dossierEtat = null, simultanes = null, charge = null, remontee = null, maintenant = () => Date.now(), ttlPiloteMs = undefined }) {
+export function createOrchestration({ db, runner, getRegles, notifier = () => {}, getLive = () => null, ouvrirDemande = () => {}, machine = null, fournisseurs = () => [], dossierEtat = null, simultanes = null, charge = null, remontee = null, maintenant = () => Date.now(), periodique = (f, ms) => { const m = setInterval(f, ms); m.unref?.(); return m; }, ttlPiloteMs = undefined }) {
   const R = db.raw;
   // Niveau effectif d'un fil (celui du moteur quand il est là : le fil principal de Jacquard est en Exécution).
   const niveauDe = t => (runner.niveauDe ? runner.niveauDe(t) : t?.niveau || db.getProject(t?.project_id)?.niveau || 'lecture');
@@ -85,10 +85,13 @@ export function createOrchestration({ db, runner, getRegles, notifier = () => {}
       par_projet_max: Number(o.fils_par_projet ?? 8),
       // Chantiers (07/12, NAS à 12-15 de charge avec 5 chantiers ensemble) : fils lancés dans un projet à chantiers (git +
       // serveur + tests à eux) au travail en même temps ; au-delà, ou NAS chargé / charge lourde en cours, ils attendent en file.
-      chantiers_max: Number(o.chantiers_simultanes ?? 2),
+      // 09/12 : sans réglage explicite, le nombre de chantiers suit le réglage « Fils en même temps » de l’utilisateur (plus de
+      // 2 fixes, qui coupaient en deux ce qu'il avait choisi) ; la charge du NAS retient toujours un démarrage (plus bas).
+      chantiers_max: o.chantiers_simultanes == null ? null : Number(o.chantiers_simultanes),
       projets_chantier: Array.isArray(o.projets_chantier) ? o.projets_chantier.map(String) : ['jacquard-next'],
     };
     L.par_projet_max = L.par_projet_max > 0 ? Math.min(L.par_projet_max, L.simultanes_max) : L.par_projet_max;
+    if (L.chantiers_max == null || !Number.isFinite(L.chantiers_max)) L.chantiers_max = L.simultanes_max;
     return L;
   };
   // Agents au travail dans un projet : fils délégués en cours (ou en démarrage) et sous-agents internes en cours.
@@ -232,7 +235,7 @@ Geste attendu : ${x.geste}` : ''}
   const derniersRelais = new Map(); // tid → { texte, at }
   function rendre(parent, item, source = null) {
     // Arbre arrêté (#70) : un fil arrêté ne réveille pas son parent, et un parent arrêté n'est pas réveillé.
-    if (item != null && (bloques.has(item.tid) || bloques.has(parent))) return;
+    if (item != null && (bloques.has(item.tid) || bloques.has(parent) || excluDuRelaisPilote(thread(item.tid), parent))) return;
     if (item != null && (item.statut === 'ok' || item.statut === 'suite')) {
       // Compte rendu vide (lot 3) : rien à relayer, aucun réveil (3 tours Opus à ~210 k pour un « ↻ Suite … : » vide le 07/12).
       if (!String(item.texte || '').trim()) {
@@ -240,7 +243,8 @@ Geste attendu : ${x.geste}` : ''}
         if (retours.get(parent)?.length && !fenetres.has(parent) && !arbreActif(parent, source)) envoyer(parent);
         return;
       }
-      const d = derniersRelais.get(item.tid);
+      const cle = `${parent}:${item.tid}`;
+      const d = derniersRelais.get(cle);
       // Même blocage = même texte ET même verdict de preuve : « non vérifié » puis « vérifié ✓ » après la relance est une
       // nouvelle, elle remonte toujours (test-preuve).
       const verdict = item.preuve ? !!item.preuve.verifie : null;
@@ -248,7 +252,7 @@ Geste attendu : ${x.geste}` : ''}
         runner.logActivity({ project_id: thread(parent)?.project_id, thread_id: parent, agent: 'jacquard', texte: `Compte rendu du fil « ${item.titre} » identique au précédent (même blocage) : pas relayé une deuxième fois` });
         return;
       }
-      derniersRelais.set(item.tid, { texte: item.texte, at: Date.now(), verdict }); if (derniersRelais.size > 500) derniersRelais.delete(derniersRelais.keys().next().value);
+      derniersRelais.set(cle, { texte: item.texte, at: Date.now(), verdict }); if (derniersRelais.size > 500) derniersRelais.delete(derniersRelais.keys().next().value);
     }
     if (item != null) { const l = retours.get(parent) || []; l.push({ ...item, recu_le: item.recu_le || iso() }); retours.set(parent, l); sauverRelais(); }
     const l = retours.get(parent);
@@ -293,6 +297,24 @@ Geste attendu : ${x.geste}` : ''}
   const modeleDe = u => u?.modele ? { exact: u.modele, verifie: !!u.modele_verifie, source: u.modele_source || null, ...(u.modele_ecart ? { ecart: u.modele_ecart, demande: u.modele_demande } : {}) } : null;
   const item = (t, statut, texte, projet, preuve = null, usage = null) => ({ titre: t.title, projet: projet || db.getProject(t.project_id)?.name || t.project_id, pid: t.project_id, tid: t.id, statut, texte: String(texte || ''), preuve, modele: modeleDe(usage) });
 
+  function excluDuRelaisPilote(t, parent) {
+    if (!parent || !t || (!t.hors_pilote && !t.incognito && !db.filDeLigneePrivee?.(t))) return false;
+    const dest = thread(parent);
+    return dest?.kind === 'coordinateur' && dest.project_id === t.project_id && !!db.getProject(t.project_id)?.parent_id;
+  }
+
+  function compteRenduPilote(t, { texte, message, erreur, destinataire = null } = {}) {
+    const courant = thread(t.id);
+    // Un tour privé au départ ou depuis son lancement ne remonte jamais.
+    if (t.incognito || t.hors_pilote || courant?.project_id !== t.project_id) return;
+    const pilote = db.piloteDuFil?.(courant);
+    if (!pilote || pilote === destinataire || (!erreur && !String(texte || message?.content || '').trim())) return;
+    const meta = metaDe(message);
+    const bilan = item(courant, erreur ? 'echec' : 'ok', erreur || texte || message.content, null, meta.preuve, meta.usage);
+    rendre(pilote, { ...bilan, attendu: !sansNouveau(bilan) }, courant.id);
+    return true;
+  }
+
   function demarrer(row) {
     const t = thread(row.thread_id);
     R.prepare(`DELETE FROM orch_file WHERE id = ?`).run(row.id);
@@ -304,7 +326,7 @@ Geste attendu : ${x.geste}` : ''}
     // Si le fil est rattaché à un nouveau pilote pendant son tour, on relit parent_thread_id à la fin pour le réveiller lui.
     const parentInitial = t.parent_thread_id || null;
     const retourAuParent = !row.parent_thread_id || row.parent_thread_id === parentInitial;
-    const promesse = runner.runTurn({ thread: t, sel: row.sel || 'auto', role: row.role || 'chat', text: row.consigne, author: row.author || 'jacquard' });
+    const promesse = runner.runTurn({ thread: t, sel: row.sel || 'auto', role: row.role || 'chat', text: row.consigne, author: row.author || 'jacquard', relaisOrchestration: true });
     reserves.delete(t.id);
     promesse.finally(() => toursOrch.delete(t.id)).catch(() => {});
     const cloreRappelSecours = (parentId, filId) => {
@@ -317,11 +339,12 @@ Geste attendu : ${x.geste}` : ''}
         const destParent = retourAuParent ? (courant.parent_thread_id || row.parent_thread_id) : row.parent_thread_id;
         const rattache = (retourAuParent && !!destParent && destParent !== parentInitial) || filsRattaches.delete(t.id);
         surFin({ thread: courant, ok: true, texte, row });
+        compteRenduPilote(t, { texte, message: r?.message, destinataire: row.workflow_run ? null : destParent });
         // Réponse à un message d'un autre fil (ecrire_a_un_fil, auteur « fil:<id> ») ou sous-fil rattaché : RÉVEILLE le destinataire.
-        const attendu = String(row.author || '') === `fil:${destParent}` || rattache;
+        const attendu = String(row.author || '') === `fil:${destParent}` || rattache || (!!destParent && db.piloteDuFil?.(courant) === destParent);
         // Mémoire en arbre (M1, 01/12) : ce que le sous-fil a établi va dans le carnet de son VRAI parent (pas d'un fil
         // qui lui a seulement écrit), sans modèle ; jamais incognito, sensible ni N3 (server/carnet.mjs remonterAuParent).
-        if (remontee && texte && destParent && !row.workflow_run && destParent === courant.parent_thread_id) { try { remontee(courant, texte); } catch (e) { console.error('orchestration (remontée au carnet)', e.message); } }
+        if (remontee && texte && destParent && !row.workflow_run && destParent === courant.parent_thread_id && !excluDuRelaisPilote(courant, destParent)) { try { remontee(courant, texte); } catch (e) { console.error('orchestration (remontée au carnet)', e.message); } }
         if (destParent && !row.workflow_run) {
           cloreRappelSecours(destParent, t.id);
           rendre(destParent, { ...item(courant, 'ok', texte, row.projet_nom, metaDe(r?.message).preuve || null, metaDe(r?.message).usage), ...(attendu ? { attendu: true } : {}) }, t.id);
@@ -334,6 +357,7 @@ Geste attendu : ${x.geste}` : ''}
         const destParent = retourAuParent ? (courant.parent_thread_id || row.parent_thread_id) : row.parent_thread_id;
         const rattache = (retourAuParent && !!destParent && destParent !== parentInitial) || filsRattaches.delete(t.id);
         surFin({ thread: courant, ok: false, texte: e.message, row });
+        if (!e.arrete) compteRenduPilote(t, { erreur: e.message, destinataire: row.workflow_run ? null : destParent });
         if (destParent && !row.workflow_run) {
           cloreRappelSecours(destParent, t.id);
           rendre(destParent, { ...item(courant, 'echec', e.message, row.projet_nom), ...(String(row.author || '') === `fil:${destParent}` || rattache ? { attendu: true } : {}) }, t.id);
@@ -365,11 +389,12 @@ Geste attendu : ${x.geste}` : ''}
       // Projet déjà à son plafond : ce fil attend, un fil d'un autre projet peut passer devant.
       const pid = thread(row.thread_id)?.project_id;
       if (pid && par_projet_max > 0 && actifsProjet(pid) >= par_projet_max) continue;
-      // Chantier (07/12) : au plus chantiers_max à la fois, et aucun démarrage pendant une charge lourde ou un NAS chargé.
+      // Chantier (07/12) : au plus chantiers_max à la fois, et aucun démarrage sur un NAS chargé. Une charge lourde (verrou de
+      // lourd.sh) ne retient plus le démarrage (09/12, fiche 006b7053202e) : le codage n'en est pas une, ses tests y passent.
       if (pid && projets_chantier.includes(pid)) {
         let raison = null; const n = chantiersActifs(projets_chantier);
         if (chantiers_max > 0 && n >= chantiers_max) raison = `${n} chantier(s) déjà au travail (au plus ${chantiers_max} à la fois)`;
-        else if (charge) { let e = null; try { e = charge.etat(); } catch {} if (e && !e.libre) raison = e.raison; }
+        else if (charge) { let e = null; try { e = charge.etat({ codage: true }); } catch {} if (e && !e.libre) raison = e.raison; } // codage : seuls ses tests prennent le verrou lourd (09/12)
         if (raison) { retenir(row, raison); retenu = true; continue; }
       }
       demarrer(row);
@@ -659,7 +684,8 @@ Geste attendu : ${x.geste}` : ''}
         // Récursion : un fil réveillé par le retour de SES fils (tour automatique, pas un message de l’utilisateur) fait
         // remonter sa nouvelle réponse à son propre parent — le résultat d'un sous-sous-fil arrive jusqu'en haut.
         // Réponse en cours de contrôle de preuve : le compte rendu part à la fin du contrôle (événement preuve_fin).
-        if (t?.parent_thread_id && !toursOrch.has(t.id) && !filsWorkflow.has(t.id) && !metaDe(ev.message).preuve?.en_cours) suiteAuParent(t, ev.message);
+        if (t?.parent_thread_id && !toursOrch.has(t.id) && !filsWorkflow.has(t.id) &&
+            db.piloteDuFil?.(t) !== t.parent_thread_id && !metaDe(ev.message).preuve?.en_cours) suiteAuParent(t, ev.message);
         if (t?.parent_thread_id) {
           const r = racine(t.id), d = demande(r.id), L = limites();
           if (L.budget_demande_bloque && d.cout > L.budget_demande_usd) arreterDemande(r.id, `budget de la demande dépassé (${eurTexte(d.cout)} sur ${eurTexte(L.budget_demande_usd)})`);
@@ -667,17 +693,25 @@ Geste attendu : ${x.geste}` : ''}
       }
       if (ev.type === 'preuve_fin' && ev.thread_id && ev.message) {
         const t = thread(ev.thread_id);
-        if (t?.parent_thread_id && !toursOrch.has(t.id) && !filsWorkflow.has(t.id)) suiteAuParent(t, ev.message);
+        if (t?.parent_thread_id && !toursOrch.has(t.id) && !filsWorkflow.has(t.id) && db.piloteDuFil?.(t) !== t.parent_thread_id) suiteAuParent(t, ev.message);
       }
       if (['busy', 'message', 'thread', 'permission', 'permission_fin', 'demande'].includes(ev.type)) {
         const pid = ev.project_id || ev.thread?.project_id || (ev.thread_id && thread(ev.thread_id)?.project_id);
         const t = ev.thread_id ? thread(ev.thread_id) : ev.thread;
-        if (t?.parent_thread_id || ev.type === 'permission' || ev.type === 'permission_fin' || (ev.type === 'busy' && descendants(t?.id || '').length)) change(pid);
+        if (t?.parent_thread_id || db.piloteDuFil?.(t) || ev.type === 'permission' || ev.type === 'permission_fin' || (ev.type === 'busy' && descendants(t?.id || '').length)) change(pid);
       }
     } catch (e) { console.error('orchestration', e.message); }
   });
+  runner.bus.on('tour_fin_pilote', ({ thread: t, message, erreur }) => {
+    try { compteRenduPilote(t, { message, erreur }); }
+    catch (e) { console.error('orchestration (compte rendu au Pilote)', e.message); }
+  });
   // Au démarrage : les fils restés en file repartent (ceux qui travaillaient sont repris par le moteur ou marqués).
   setTimeout(() => { try { pomper(); } catch (e) { console.error('orchestration (reprise)', e.message); } }, 3000).unref?.();
+  // Filet (10/12) : la file n'était pompée qu'à un événement (fin de tour, outil) ou au démarrage. Une file remplie sans
+  // aucun fil au travail (reprise après une pause, entrée remise en base) restait donc figée, et son Pilote attendait
+  // « ses sous-fils » sans fin. Chaque minute, si la file n'est pas vide, elle est pompée (les plafonds restent appliqués).
+  periodique(() => { try { if (R.prepare(`SELECT 1 FROM orch_file LIMIT 1`).get()) pomper(); } catch (e) { console.error('orchestration (file, filet)', e.message); } }, 60e3);
 
   // ---------- État d'un fil, instantané pour l'interface ----------
   function etat(t, { file, attente }) {
@@ -706,11 +740,14 @@ Geste attendu : ${x.geste}` : ''}
       cout: +d.cout.toFixed(4), budget: L.budget_demande_usd, budget_pct: Math.min(999, Math.round(100 * d.cout / (L.budget_demande_usd || 1))), fils: d.fils.length };
   }
   /** Tous les fils de délégation récents ou actifs du compte (filtre visible(project_id)), en arbre plat (parent_thread_id). */
-  function instantane(visible = () => true, { heures = 24, parent = null } = {}) {
+  function instantane(visible = () => true, { heures = 24, parent = null, arbreDelegation = false } = {}) {
     const depuis = new Date(Date.now() - heures * 3600e3).toISOString();
     const fileRows = enFile(), file = new Set(fileRows.map(r => r.thread_id));
     const raisonFile = new Map(fileRows.filter(r => r.attente).map(r => [r.thread_id, r.attente]));
-    const ouvertes = R.prepare(`SELECT thread_id, type, titre FROM demandes WHERE statut = 'ouverte' AND thread_id IS NOT NULL ORDER BY id`).all();
+    // Une demande remise à plus tard (attente_plus_tard) ne fait pas attendre son fil avant son retour (13/12).
+    let ouvertes; try { ouvertes = R.prepare(`SELECT d.thread_id, d.type, d.titre FROM demandes d WHERE d.statut = 'ouverte' AND d.thread_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM attente_plus_tard p WHERE p.demande_id = d.id AND (p.jusqua IS NULL OR p.jusqua > ?)) ORDER BY d.id`).all(new Date().toISOString()); }
+    catch { ouvertes = R.prepare(`SELECT thread_id, type, titre FROM demandes WHERE statut = 'ouverte' AND thread_id IS NOT NULL ORDER BY id`).all(); }
     const attente = new Set(ouvertes.map(r => r.thread_id));
     // Pourquoi un fil attend l’utilisateur, en une phrase (01/12) : la première demande ouverte, et combien d'autres.
     const TYPE = { accord: 'Accord à donner', permission: 'Accord à donner', suppression: 'Suppression à autoriser', envoi: 'Message à valider', choix: 'Choix à faire', question: 'Question', geste: 'Geste à faire', relecture: 'À relire' };
@@ -721,16 +758,22 @@ Geste attendu : ${x.geste}` : ''}
     const livrablesDe = id => { const vus = []; try { for (const m of R.prepare(`SELECT content FROM messages WHERE thread_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 12`).all(id)) for (const x of String(m.content || '').matchAll(/donnees\/[^\s)\]`'"<>|]+/g)) { const c = x[0].replace(/[.,;:]+$/, ''); if (EXT.test(c) && !/(^|\/)(tmp|temp)[_.-]|memoire-fil|journal/i.test(c) && !vus.includes(c)) vus.push(c); if (vus.length >= 4) return vus; } } catch {} return vus; };
     const vivants = new Set([...runner.running.keys(), ...file, ...reserves]);
     const choisis = new Map();
-    for (const t of R.prepare(`SELECT * FROM threads WHERE archive = 0 AND parent_thread_id IS NOT NULL AND updated_at >= ?`).all(depuis)) choisis.set(t.id, t);
+    for (const t of R.prepare(`SELECT * FROM threads WHERE archive = 0 AND updated_at >= ?`).all(depuis)) {
+      if (t.parent_thread_id || db.piloteDuFil?.(t)) choisis.set(t.id, t);
+    }
     // « Fils » à droite (01/12, l’utilisateur : tous les fils N-1 et leurs statuts) : tous les enfants directs du fil ouvert, quel que soit leur âge.
     if (parent) for (const t of R.prepare(`SELECT * FROM threads WHERE archive = 0 AND parent_thread_id = ? ORDER BY updated_at DESC LIMIT 300`).all(String(parent))) choisis.set(t.id, t);
     // Pilote / Conversation principale (01/12 soir, l’utilisateur : « au niveau Jacquard il y a censé avoir plein de fils en N-1 ») : ses
     // N-1 sont aussi les fils du projet lancés sans parent (« Fils directs » de la barre de gauche), même anciens et inactifs.
     const P = parent ? thread(String(parent)) : null;
-    if (P?.kind === 'coordinateur') for (const t of R.prepare(`SELECT * FROM threads WHERE archive = 0 AND project_id = ? AND parent_thread_id IS NULL AND id != ? AND kind != 'coordinateur' ORDER BY updated_at DESC LIMIT 300`).all(P.project_id, P.id)) choisis.set(t.id, t);
+    if (P?.kind === 'coordinateur') for (const t of R.prepare(`SELECT * FROM threads WHERE archive = 0 AND project_id = ? AND id != ? AND kind != 'coordinateur' ORDER BY updated_at DESC LIMIT 300`).all(P.project_id, P.id)) choisis.set(t.id, t);
     for (const id of vivants) { const t = thread(id); if (t) choisis.set(id, t); }
     // Les ancêtres, pour que l'arbre remonte jusqu'au fil de l’utilisateur.
     for (const t of [...choisis.values()]) { let p = t, n = 0; while (p?.parent_thread_id && n++ < 50) { p = thread(p.parent_thread_id); if (p && !choisis.has(p.id)) choisis.set(p.id, p); } }
+    for (const t of [...choisis.values()]) {
+      const pilote = db.piloteDuFil?.(t);
+      if (pilote && !choisis.has(pilote)) choisis.set(pilote, thread(pilote));
+    }
     const liste = [...choisis.values()].filter(t => visible(t.project_id));
     const ids = liste.map(t => t.id);
     const stats = new Map(ids.length ? R.prepare(`SELECT thread_id, COUNT(*) n, COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0) jetons, COALESCE(SUM(cost_equiv_usd),0) cout, COALESCE(SUM(duree_ms),0) duree FROM runs WHERE thread_id IN (${ids.map(() => '?').join(',')}) GROUP BY thread_id`).all(...ids).map(r => [r.thread_id, r]) : []);
@@ -741,6 +784,12 @@ Geste attendu : ${x.geste}` : ''}
     const nomProjet = pid => { if (!projets.has(pid)) projets.set(pid, db.getProject(pid)?.name || pid); return projets.get(pid); };
     const L = limites();
     const noeuds = liste.map(t => {
+      const pilote = db.piloteDuFil?.(t);
+      // Dans le Manager, une délégation interne reste imbriquée sous le même Pilote.
+      const delegation = excluDuRelaisPilote(t, t.parent_thread_id) ? null : t.parent_thread_id;
+      const garderDelegation = arbreDelegation && delegation &&
+        (!pilote || delegation === pilote || db.piloteDuFil?.(choisis.get(delegation)) === pilote);
+      const parentAffiche = garderDelegation ? delegation : pilote || delegation;
       const s = stats.get(t.id) || { n: 0, jetons: 0, cout: 0, duree: 0 };
       const live = getLive(t.id);
       const provider = live?.provider || t.provider || null;
@@ -753,8 +802,13 @@ Geste attendu : ${x.geste}` : ''}
       if (['a_relire', 'fini'].includes(e) && !fin) { try { const pl = runner.planFil?.lire?.(t.id); if (pl && pl.faits < pl.total) { fin = 'pas_fini'; const p = pl.items?.find(i => i.etat !== 'fait'); reste = pl.faits ? (p ? { reste: p.texte } : null) : { rien: true }; } } catch {} }
       return {
         id: t.id, titre: t.title, project_id: t.project_id, projet: nomProjet(t.project_id), kind: t.kind,
-        parent_thread_id: t.parent_thread_id || null, parent_message_id: t.parent_message_id || null, profondeur: profondeur(t.id),
+        parent_thread_id: parentAffiche || null,
+        delegation_parent_id: t.parent_thread_id || null,
+        hors_pilote: !!t.hors_pilote || !!db.filDeLigneePrivee?.(t),
+        parent_message_id: t.parent_message_id || null,
+        profondeur: pilote && !garderDelegation ? 1 : profondeur(t.id),
         etat: e, etat_lib: ETATS_FIL[e] || e, provider, model: live?.model || t.model || null, machine: provider ? machineDe(provider) : null,
+        etat_fil: t.etat || null,
         cree_le: t.created_at, maj_le: t.updated_at, resolu_le: t.resolu_le || null, fin, ...(reste ? { reste } : {}), duree_ms: s.duree + (deb ? Date.now() - deb : 0), en_cours_depuis: deb ? new Date(deb).toISOString() : null,
         jetons: s.jetons, cout: +s.cout.toFixed(4), budget_fil: L.budget_fil_usd, appels: s.n, derniere: derniere(t.id),
         position: e === 'file' ? [...file].indexOf(t.id) + 1 : 0,
@@ -925,5 +979,5 @@ Geste attendu : ${x.geste}` : ''}
     rendre(t.parent_thread_id, { ...item(t, 'bloque', cause || 'bloqué'), geste, attendu: true }, t.id);
     return true;
   }
-  return { lancer, relancer, rattacherSousFils, passerLaMain, pilotes, signalerBloque, Refus, limites, reprendreRelais, _retours: retours, profondeur, racine, descendants, demande, compteur, instantane, listerFils, marquerVu, arreterDemande, arreterFil, arreterArbre, toutArreter, estBloque, lever, gardeArret, estFondFil, pomper, enFile, actifs, onFin, etat: id => { const t = thread(id); return t ? etat(t, { file: new Set(enFile().map(r => r.thread_id)), attente: new Set() }) : null; } };
+  return { lancer, relancer, compteRenduPilote, rattacherSousFils, passerLaMain, pilotes, signalerBloque, Refus, limites, reprendreRelais, _retours: retours, profondeur, racine, descendants, demande, compteur, instantane, listerFils, marquerVu, arreterDemande, arreterFil, arreterArbre, toutArreter, estBloque, lever, gardeArret, estFondFil, pomper, enFile, actifs, onFin, etat: id => { const t = thread(id); return t ? etat(t, { file: new Set(enFile().map(r => r.thread_id)), attente: new Set() }) : null; } };
 }

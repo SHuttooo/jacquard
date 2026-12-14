@@ -4,17 +4,17 @@
 # Format d'un maillon : fournisseur:modèle   (modèle vide = modèle par défaut du fournisseur)
 
 roles:
-  chat:          [claude:opus, claude:sonnet, lmstudio:qwen/qwen3.6-27b]
-  coordination:  [claude:opus, claude:sonnet]
-  recherche:     [claude:sonnet, antigravity:gemini-4-neon, claude:opus]
-  redaction:     [claude:sonnet, claude:opus, antigravity:gemini-4-carbon]
-  simple:        [claude:sonnet, claude:haiku, lmstudio:qwen/qwen3.6-27b]
-  tache:         [claude:sonnet, claude:opus, codex:]   # Sonnet d'abord (efficience) ; Opus en secours ou sur demande
-  code:          [claude:sonnet, claude:opus, codex:]
-  verification:  [claude:sonnet, claude:haiku, lmstudio:qwen/qwen3.6-27b]
-  resume:        [claude:haiku, lmstudio:qwen/qwen3.6-27b]
+  chat:          [claude:opus, claude:sonnet, codex:gpt-6.2-sol, lmstudio:qwen/qwen3.6-27b]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  coordination:  [claude:opus, claude:sonnet, codex:gpt-6.2-sol]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  recherche:     [claude:sonnet, codex:gpt-6.2-sol, antigravity:gemini-4-neon]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  redaction:     [claude:sonnet, claude:opus, codex:gpt-6.2-sol]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  simple:        [claude:haiku, claude:sonnet, codex:gpt-6-luna]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  tache:         [claude:sonnet, claude:opus, codex:gpt-6.2-sol]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  code:          [claude:sonnet, claude:opus, codex:gpt-6.2-sol]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  verification:  [claude:sonnet, claude:haiku, codex:gpt-6-luna]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
+  resume:        [claude:haiku, codex:gpt-6-luna]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
   # Antigravity ne peut pas être limité au dossier du projet : réservé au niveau Lecture (audit du 25/11).
-  long_document: [antigravity:, claude:opus]
+  long_document: [antigravity:, claude:opus, codex:gpt-6.2-sol]   # 13/12 « mets Claude en prioritaire » : Claude d'abord, ChatGPT en second (retour : regles.yaml.avant-claude-prioritaire-1312)
   # Données sensibles : JAMAIS hors du PC. Le serveur refuse tout fournisseur non local.
   sensible:      [lmstudio:qwen/qwen3.6-27b, ollama:qwen3.6:27b]
 

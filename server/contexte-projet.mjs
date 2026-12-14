@@ -108,12 +108,20 @@ export function createContexteProjet({ db, contexte, resolveChain, emit = () => 
       let texte = '', modele = null, err = null, precedent = null, quotaVu = false;
       for (const [i, { provider, model }] of chain.entries()) {
         if (!secoursPermis(chain, i, { quotaVu })) continue;
-        if (chain.length > 1 && !(await provider.status().catch(() => ({ ok: false }))).ok) continue;
+        const st = chain.length > 1 || provider.type === 'codex-cli' ? await provider.status().catch(() => ({ ok: false })) : { ok: true };
+        if (!st.ok) continue;
+        const sansOutils = provider.type === 'codex-cli' && st.capacites?.natif?.ok === false;
+        if (sansOutils && !st.capacites.contexteNas) {
+          err = new Error('Contexte NAS désactivé et bac natif indisponible');
+          continue;
+        }
         if (precedent) logActivity({ project_id: pid, agent: 'jacquard', texte: texteBascule({ tache: 'Contexte projet', de: precedent, vers: { provider, model }, raison: precedent.raison }) });
         const t0 = Date.now(); let usage = null, out = '';
         try {
           const req = provider.supportsHistory ? { history: [{ role: 'system', content: CONSIGNE }, { role: 'user', content: prompt }] } : { prompt };
-          for await (const ev of provider.chat({ ...req, systemPrompt: CONSIGNE, model, cwd: contexte.projectDir(pid), agent: provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {} })) {
+          const agent = sansOutils ? { verificationNas: true, sandbox: 'read-only', effort: 'low' } :
+            provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {};
+          for await (const ev of provider.chat({ ...req, systemPrompt: CONSIGNE, model, cwd: contexte.projectDir(pid), agent })) {
             if (ev.type === 'text') out += ev.text; else if (ev.type === 'done') { usage = ev.usage; if (!out.trim() && ev.final) out = ev.final; }
           }
           db.addRun({ project_id: pid, kind: 'contexte_projet', provider: provider.id, model, niveau: 'lecture', duree_ms: Date.now() - t0, started_at: new Date(t0).toISOString(), input_tokens: usage?.input_tokens, output_tokens: usage?.output_tokens, cache_tokens: usage?.cache_tokens, cache_ecrit: usage?.cache_ecrit, cost_equiv_usd: usage?.cost_equiv_usd, modele_exact: usage?.modele_exact, appels: usage?.appels, session_id: usage?.session_id, model_usage_session: usage?.model_usage_session });

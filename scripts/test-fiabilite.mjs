@@ -47,6 +47,8 @@ check('Après 3 essais → stop', !decider({ erreur: 'socket hang up', essai: 3,
 check('Outil avec effet (Write) → pas de nouvel essai', !decider({ erreur: 'ECONNRESET', essai: 1, tools: [{ name: 'Read' }, { name: 'Write' }] }).reessayer);
 check('Seulement des lectures → réessayer', decider({ erreur: 'ECONNRESET', essai: 1, tools: [{ name: 'Read' }, { name: 'mcp__jacquard__lire_fil' }] }).reessayer);
 check('Réponse déjà diffusée → pas de nouvel essai', !decider({ erreur: 'ECONNRESET', essai: 1, sortie: 'Voici' }).reessayer);
+const erreurProc = "bwrap: Can't mount proc on /newroot/proc: Operation not permitted";
+check('Montage proc refusé : isolement, sans nouvel essai', classerErreur(erreurProc) === 'isolement' && !decider({ erreur: erreurProc, essai: 1 }).reessayer);
 check('Bug de code → pas de nouvel essai', !decider({ erreur: 'x is not defined', essai: 1 }).reessayer);
 check('Quota avec reprise dans 3 h → modèle suivant', !decider({ erreur: 'rate limit', essai: 1, indice: 3 * 3600e3 }).reessayer);
 check('Quota avec reprise dans 20 s → attendre 20 s', (d => d.reessayer && d.delai >= 20000)(decider({ erreur: 'rate limit', essai: 1, indice: 20000 })));

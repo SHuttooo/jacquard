@@ -91,9 +91,9 @@ ${d.texte}`;
         return 'affiché dans l\'interface';
       }
       case 'chercher_archive': {
-        const q = String(a.question || '').split(/\s+/).filter(Boolean).map(w => `"${w.replace(/"/g, '')}"`).join(' ');
+        const q = String(a.question || '').trim();
         if (!q) return 'question vide';
-        return JSON.stringify(db.search(q, { limit: 10, inclureSensible: !!sensible, owner: owner || '__aucun__' }).map(r => ({ fil: r.thread_id, titre: r.title, extrait: r.extrait })));
+        return JSON.stringify(db.searchArchive(q, { limit: 10, inclureSensible: !!sensible, owner: owner || '__aucun__' }).map(r => ({ fil: r.thread_id, titre: r.title, extrait: r.extrait, ...(r.archive ? { archive: true } : {}) })));
       }
       default: throw new Error(`outil inconnu : ${name}`);
     }

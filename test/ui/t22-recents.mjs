@@ -122,7 +122,8 @@ try {
   check('Barre : 12 lignes au plus, puis « + N »', tous.length <= 12 && (tous.length < 12 || /^\+ \d+$/.test((await texte('#recents .rc-plus')).trim())), `${tous.length} ${await texte('#recents .rc-plus')}`);
   check('Compteur « attend ta réponse » dans l’en-tête', (await texte('#rc-attn')) === '3', await texte('#rc-attn'));
   check('Chaque ligne porte la couleur de son projet (web/couleurs.js), filet à gauche', await page.evaluate(() => { const l = [...document.querySelectorAll('#recents .rc-l')].filter(x => !/^jacquard(-next)?:/.test(x.dataset.rcOuvrir)); return l.length > 0 && l.every(x => !!x.dataset.pc && getComputedStyle(x).boxShadow !== 'none'); }));
-  // Fils directs de Jacquard : 5 + « Plus… »
+  // Fils directs de Jacquard : 5 + « Plus… » dans le filtre « Finis » (« Actifs », par défaut, ne montre que ceux qui travaillent ou attendent ; « Tous » ne cache rien)
+  await page.click('[data-fils-filtre="finis"]').catch(() => {}); await sleep(300);
   const nDirects = await page.$$eval('#threads [data-thread]', l => l.length);
   const plus = await texte('#threads .fils-plus');
   check('« Fils directs de Jacquard » : le Pilote + les 5 plus récents, le reste derrière « Plus… »', nDirects <= 7 && /Plus… \(\d+\)/.test(plus), `${nDirects} ${plus}`);

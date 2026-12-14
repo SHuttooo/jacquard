@@ -47,7 +47,7 @@ const lire = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   const id = fia.tours.debut({ thread_id: 'f', message_id: 1, kind: 'chat' });
   fia.tours.essai(id, { provider: 'antigravity', model: 'gemini-4-carbon', effort: 'medium', essais: 1 });
   check('colonne effort ajoutée et remplie (gemini-4-carbon medium)', fia.tours.get(id).effort === 'medium', JSON.stringify(fia.tours.get(id)));
-  check('reprise lancée avec effort du tour coupé', /runTurn\(\{ thread, sel, effort: t\.effort \|\| null/.test(lire('server/runner.mjs')));
+  check('reprise lancée avec effort du tour coupé', /runTurn\(\{ thread, [^\n]*effort: t\.effort \|\| options\.tour_effort/.test(lire('server/runner.mjs')));
 }
 
 // ---------- 2. Bilan de fin ----------
@@ -74,7 +74,7 @@ const lire = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   check('consigne agy : ne pas lire les schémas, plan_du_fil seul, catalogue', /Ne lis jamais les fichiers de ~\/\.gemini\/antigravity-cli\/mcp/.test(c) && /seulement plan_du_fil/.test(c) && /ecrire_fichier : chemin\*, contenu\*/.test(c));
   check('consigne agy ajoutée au début de session avec les outils de Jacquard', /outilsJacquard \? `\\n\\n\$\{consigneOutilsAgy\(agent\.tools\)\}`/.test(lire('server/providers/agy-cli.mjs')));
   // Chaque paramètre du catalogue existe dans le schéma de son outil (texte de server/mcp.mjs et server/mcp-fichiers.mjs).
-  const sources = ['server/mcp.mjs', 'server/mcp-fichiers.mjs', 'server/mcp-socle.mjs'].map(lire).join('\n');
+  const sources = ['server/mcp.mjs', 'server/mcp-fichiers.mjs', 'server/mcp-socle.mjs', 'server/mcp-skills.mjs'].map(lire).join('\n');
   for (const [nom, params] of CATALOGUE_AGY) {
     const i = sources.indexOf(`name: '${nom}'`);
     if (i < 0) { check(`catalogue : ${nom} existe`, false); continue; }

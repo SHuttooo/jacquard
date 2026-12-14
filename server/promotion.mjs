@@ -55,7 +55,7 @@ const RECONSTRUIRE = /^deploy\/nas\/(Dockerfile|docker-compose\.yml)$/;
 export const COMMANDE_RECONSTRUCTION = 'ssh -p 22 utilisateur@nas.local "cd /volume1/docker/apps/jacquard/code/deploy/nas && docker compose build jacquard && docker compose up -d jacquard"';
 
 // ---------- Moteur ----------
-export function createPromotion({ maj, root, dataDir, dbPath, port = 7777, emit = () => {}, journal = () => {}, verifierPhrase = () => false, redemarrer = () => {} }) {
+export function createPromotion({ maj, root, dataDir, dbPath, port = 7777, emit = () => {}, journal = () => {}, verifierPhrase = () => false, redemarrer = () => {}, reprendreTacheInterrompue = false }) {
   const { git, tryGit, commitDe, lire, ecrire } = maj;
   const dir = maj.dir;
   const DEM = join(dir, 'demandes'); mkdirSync(DEM, { recursive: true });
@@ -63,7 +63,7 @@ export function createPromotion({ maj, root, dataDir, dbPath, port = 7777, emit 
   const conf = () => ({ tests_appliquer: ['node --no-warnings scripts/test-securite.mjs'], essai_demarrage: true, sante_delai_s: 10, sante_essais: 6, sante_observation_s: 120, max_demarrages: 3, ...maj.conf() });
   let tache = lire('tache.json', null);
   // Une tâche coupée par un redémarrage ne reste pas « en cours » pour toujours.
-  if (tache?.statut === 'en_cours') { tache.statut = 'interrompue'; tache.journal.push({ at: new Date().toISOString(), t: 'interrompue par un redémarrage de Jacquard' }); ecrire('tache.json', tache); }
+  if (reprendreTacheInterrompue && tache?.statut === 'en_cours') { tache.statut = 'interrompue'; tache.journal.push({ at: new Date().toISOString(), t: 'interrompue par un redémarrage de Jacquard' }); ecrire('tache.json', tache); }
   let verrou = false;
 
   const motifs = () => motifsNoyau(tryGit(['show', 'HEAD:config/protege.yaml']));

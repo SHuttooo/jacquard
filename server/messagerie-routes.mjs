@@ -15,7 +15,7 @@ export function createRoutesMessagerie({ gmail, comptes = () => gmail.comptes(),
   const sources = demo => [...(demo ? ['perso', 'pro'] : ids()).map(c => (demo ? sourceSimulee(c) : sourceGmail(gmail, c))), sourceDiscord()];
   const projetDe = (U, voulu) => [voulu, U.racine, 'jacquard'].find(p => p && owns(U, p)) || db.raw.prepare('SELECT id FROM projects').all().map(r => r.id).find(p => owns(U, p)) || null;
   const brouillonsDe = U => db.raw.prepare(`SELECT * FROM envois WHERE reponse_a IS NOT NULL ORDER BY id DESC LIMIT 200`).all().filter(e => owns(U, e.project_id))
-    .map(e => { let r = null; try { r = JSON.parse(e.reponse_a); } catch {} if (e.statut === 'en_attente' && !e.empreinte) e.empreinte = noterEmpreinte(e.id); return { id: e.id, empreinte: e.empreinte || null, statut: e.statut, compte: e.compte, destinataires: e.destinataires, cc: e.cc, objet: e.objet, texte: e.texte, resultat: e.resultat, created_at: e.created_at, decided_at: e.decided_at, project_id: e.project_id, thread_id: e.thread_id, reponse_a: r }; });
+    .map(e => { let r = null; try { r = JSON.parse(e.reponse_a); } catch {} if (e.statut === 'en_attente' && !e.empreinte) e.empreinte = noterEmpreinte(e.id); return { id: e.id, empreinte: e.empreinte || null, statut: e.statut, compte: e.compte, destinataires: e.destinataires, cc: e.cc, pieces_jointes: e.pieces_jointes, objet: e.objet, texte: e.texte, resultat: e.resultat, created_at: e.created_at, decided_at: e.decided_at, project_id: e.project_id, thread_id: e.thread_id, reponse_a: r }; });
 
   // Renvoie true si la route a répondu, false sinon.
   return async function routes(req, res, url, U) {

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; img-src 'none'; frame-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Shell local Jacquard</title>
+  <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="terminal-local.css">
+</head>
+<body>
+  <header>
+    <div id="shell-onglets" role="tablist" aria-label="Terminaux du fil"></div>
+    <select id="shell-profils" aria-label="Shell à ouvrir" title="Shell à ouvrir"></select>
+    <button type="button" id="shell-ouvrir" disabled aria-label="Nouveau terminal" title="Ouvrir un nouveau terminal">+</button>
+  </header>
+  <main id="shell-terminal" aria-label="Terminaux interactifs locaux"></main>
+  <p id="shell-vide">Ouvre un terminal avec +. Le clavier agit seulement sur ce PC ; fermer le volet conserve les sessions.</p>
+  <footer>
+    <span id="shell-etat" role="status">Aucun terminal ouvert</span>
+    <span class="grow"></span>
+    <button type="button" id="shell-copier" title="Copier la sélection" aria-label="Copier la sélection">Copier</button>
+    <button type="button" id="shell-arreter" title="Arrêter le terminal sélectionné" aria-label="Arrêter le shell" disabled>Arrêter</button>
+  </footer>
+  <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="terminal-local.js"></script>
+</body>
+</html>

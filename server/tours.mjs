@@ -259,7 +259,7 @@ export function createTours({ db, runner, root, projectDir = () => null, securit
     if (p === '/api/tours/handoff' && req.method === 'POST') {
       const b = await readBody(req).catch(() => ({}));
       const t = b.fil && db.getThread(b.fil); if (!t || !owns(U, t.project_id)) return json(res, 404, { error: 'fil introuvable' }), true;
-      const n = db.createThread({ project_id: t.project_id, title: `Suite · ${String(t.title || '').replace(/^Suite · /, '').slice(0, 54)}` });
+      const n = db.createThread({ project_id: t.project_id, title: `Suite · ${String(t.title || '').replace(/^Suite · /, '').slice(0, 54)}`, hors_pilote: !!t.hors_pilote || !!db.filDeLigneePrivee?.(t) });
       const ids = new Set(db.raw.prepare(`SELECT meta FROM messages WHERE thread_id = ? AND masque IS NULL AND role = 'assistant'`).all(t.id).flatMap(x => idsOutils(x.meta)));
       const fichiers = [...new Set(lireInstantanes(dossierSnap).filter(x => ids.has(x.id)).map(x => relatif(t.project_id, x.chemin)))].slice(-15);
       const objectif = String(b.objectif || '').trim();

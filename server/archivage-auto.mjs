@@ -27,6 +27,7 @@ export function createArchivageAuto({ db, runner, heures = Number(process.env.JA
     if (['pause', 'pause_filet', 'budget_atteint'].includes(t.etat)) return 'en pause';
     if (un(`SELECT 1 FROM pc_travaux WHERE thread_id = ? AND statut IN ('pret', 'en_cours', 'analyse', 'analyse_en_cours')`, t.id)) return 'commande PC';
     if (un(`SELECT 1 FROM roles_permanents WHERE thread_id = ?`, t.id)) return 'rôle permanent';
+    try { if (un(`SELECT 1 FROM bots WHERE thread_id = ?`, t.id)) return 'bot Jacquard'; } catch {} // server/bot.mjs : sa conversation ne s'archive pas
     // Descendant encore vivant ou récent : le parent reste (l'arbre s'archive par le bas).
     const desc = (() => { try { return R.prepare(`WITH RECURSIVE d(id) AS (SELECT id FROM threads WHERE parent_thread_id = ? UNION SELECT t.id FROM threads t JOIN d ON t.parent_thread_id = d.id) SELECT t.id, t.archive, t.updated_at FROM threads t JOIN d ON t.id = d.id`).all(t.id); } catch { return []; } })();
     for (const d of desc) {
@@ -69,10 +70,11 @@ export function createArchivageAuto({ db, runner, heures = Number(process.env.JA
     try { runner.emit?.({ type: 'thread', thread: db.getThread(id) }); } catch {}
     return { ok: true, fil: id, titre: t.title };
   }
-  /** Fils archivés automatiquement (les plus récents d'abord), filtrés par visible(project_id) et éventuellement un projet. */
+  /** Fils archivés, du plus récent au plus ancien, dans les projets visibles. */
   function lister(visible = () => true, { projet = null, limite = 100 } = {}) {
-    const l = R.prepare(`SELECT id, project_id, title, kind, parent_thread_id, archive_auto, updated_at FROM threads WHERE archive = 1 AND archive_auto IS NOT NULL ORDER BY archive_auto DESC LIMIT 1000`).all()
-      .filter(t => visible(t.project_id) && (!projet || t.project_id === projet));
+    const l = R.prepare(`SELECT id, project_id, title, kind, parent_thread_id, archive_auto, updated_at FROM threads
+      WHERE archive = 1 AND (? IS NULL OR project_id = ?) ORDER BY COALESCE(archive_auto, updated_at) DESC, id`).all(projet, projet)
+      .filter(t => visible(t.project_id));
     return { heures, total: l.length, fils: l.slice(0, Math.min(Math.max(Number(limite) || 100, 1), 500)) };
   }
 

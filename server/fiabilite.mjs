@@ -5,9 +5,12 @@
 //  - flux d'événements numérotés (SSE) : tampon circulaire pour rejouer après une coupure (Last-Event-ID) ;
 //  - taux d'échec par cause sur une fenêtre, et état de santé.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 // ---------- Causes ----------
 // Ordre important : la première règle qui correspond gagne.
+export const erreurMontageProc = message => /bwrap: (?:Can't|Failed to) mount proc\b/i.test(String(message || ''));
+
 const REGLES = [
   ['arret', /⏹|interrompu|AbortError|aborted/i],
   // INVALID_ARGUMENT (code 400) d'Antigravity : la conversation reprise est corrompue (03/12, fiche 2f572e1ff147, reprise
@@ -19,12 +22,13 @@ const REGLES = [
   ['reseau', /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|fetch failed|network|\b50[0234]\b|internal server error|bad gateway|service unavailable|gateway timeout|stream (ended|closed)|premature close/i],
   ['delai', /délai maximum|timed? ?out|timeout/i],
   ['budget', /plafond|max_budget|budget/i],
-  ['cli_crash', /code (null|137|139|143)|SIGKILL|SIGTERM|SIGSEGV|killed/i],
+  ['cli_crash', /code (null|137|139|143)|s'est arrêté sur le signal SIG[A-Z0-9]+|SIGKILL|SIGTERM|SIGSEGV|killed/i],
   ['bug', /is not defined|is not a function|Cannot read propert|undefined is not|TypeError|ReferenceError|SyntaxError/i],
   ['cli_args', /a quitté avec le code 1\b|unknown option|invalid (value|argument)|error: option/i],
 ];
 export function classerErreur(message = '') {
   const m = String(message || '');
+  if (erreurMontageProc(m)) return 'isolement';
   for (const [cause, re] of REGLES) if (re.test(m)) return cause;
   return 'autre';
 }
@@ -34,7 +38,7 @@ const TRANSITOIRES = new Set(['reseau', 'quota', 'cli_crash', 'session_introuvab
 export const estTransitoire = cause => TRANSITOIRES.has(cause);
 
 // Outils sans effet de bord : un tour qui n'a fait que lire peut être rejoué sans risque.
-const LECTURE = /^(Read|Glob|Grep|LS|WebSearch|WebFetch|TodoWrite|ToolSearch|mcp__jacquard__(lire_|lister_|chercher_|fiche_projet|lire_boite)|mcp__claude_ai_\w+__(list|get|search|read)_)/;
+const LECTURE = /^(?:(?:Read|Glob|Grep|LS|WebSearch|WebFetch|TodoWrite|ToolSearch|mcp__jacquard__fiche_projet)$|mcp__jacquard__(?:lire_|lister_|chercher_)|mcp__claude_ai_\w+__(?:list|get|search|read)_)/;
 // Chargement différé (lot 2) : utiliser_outil est jugé d'après l'outil réellement appelé.
 const nomReel = t => (t?.name === 'mcp__jacquard__utiliser_outil' || t?.name === 'utiliser_outil') ? `mcp__jacquard__${String(t.input?.nom || '').replace(/^mcp__jacquard__/, '')}` : (t?.name || t);
 export const sansEffet = tools => (tools || []).every(t => LECTURE.test(nomReel(t)));
@@ -163,10 +167,19 @@ export const attendre = (ms, signal) => new Promise(ok => {
 // ---------- Journal des tours ----------
 export const CAUSE_ARRET_CONTROLE = 'arret_controle';
 export const MAX_REPRISES_GRATUITES = 5;
-export function createFiabilite({ db, instance = randomUUID().slice(0, 8), tailleTampon = 1000 }) {
+function identiteProcessusLinux(pid) {
+  // Champ 22 de /proc/PID/stat, mesuré en ticks depuis le démarrage du noyau.
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  const debut = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  const demarrage = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  return demarrage + '/' + debut;
+}
+export function createFiabilite({ db, instance = randomUUID().slice(0, 8), tailleTampon = 1000,
+  identifierProcessus = process.platform === 'linux' ? identiteProcessusLinux : null,
+}) {
   db.raw.exec(`CREATE TABLE IF NOT EXISTS tours (
     id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, project_id TEXT, message_id INTEGER, kind TEXT,
-    etat TEXT NOT NULL DEFAULT 'en_cours',      -- en_cours | fini | echec | interrompu | repris | abandonne
+    etat TEXT NOT NULL DEFAULT 'en_cours',      -- en_cours | fini | echec | arrete | coupe | repris | abandonne
     cause TEXT, erreur TEXT, essais INTEGER NOT NULL DEFAULT 1, reprises INTEGER NOT NULL DEFAULT 0,
     provider TEXT, model TEXT, session_id TEXT, instance TEXT, started_at TEXT NOT NULL, ended_at TEXT)`);
   db.raw.exec(`CREATE INDEX IF NOT EXISTS tours_etat ON tours(etat, started_at)`);
@@ -180,6 +193,28 @@ export function createFiabilite({ db, instance = randomUUID().slice(0, 8), taill
   // maj.sh, mise-en-service-nas.sh, docker restart) porte la cause « arret_controle ». Sa reprise ne consomme pas une des
   // reprises automatiques du fil (au plus MAX_REPRISES_GRATUITES d'affilée dans une chaîne : un tour qui provoquerait
   // lui-même chaque redémarrage ne repart pas sans fin).
+  // 10/12 : le PID du CLI est aussi son groupe sur Unix (processus lancé détaché).
+  if (!db.raw.prepare('PRAGMA table_info(tours)').all().some(c => c.name === 'pid')) {
+    db.raw.exec('ALTER TABLE tours ADD COLUMN pid INTEGER');
+  }
+  if (!db.raw.prepare('PRAGMA table_info(tours)').all().some(c => c.name === 'pid_origine')) {
+    db.raw.exec('ALTER TABLE tours ADD COLUMN pid_origine TEXT');
+  }
+  const originePid = pid => {
+    try { return identifierProcessus?.(pid) ?? null; }
+    catch (e) {
+      if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(e.code)) throw e;
+      return null;
+    }
+  };
+  const processusVivant = ({ pid, pid_origine }) => {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+    try { process.kill(pid, 0); }
+    catch (e) { if (e.code === 'ESRCH') return false; }
+    // Une identité illisible ne permet pas de lancer un doublon.
+    const courante = pid_origine && originePid(pid);
+    return !courante || courante === pid_origine;
+  };
   const gratuitesChaine = id => { let n = 0, t = db.raw.prepare(`SELECT cause, reprise_de FROM tours WHERE id = ?`).get(id); const vus = new Set();
     while (t && t.cause === CAUSE_ARRET_CONTROLE && !vus.has(id)) { vus.add(id); n++; id = t.reprise_de; t = id ? db.raw.prepare(`SELECT cause, reprise_de FROM tours WHERE id = ?`).get(id) : null; } return n; };
   const tours = {
@@ -195,18 +230,23 @@ export function createFiabilite({ db, instance = randomUUID().slice(0, 8), taill
     ancetres: id => { const out = []; let t = db.raw.prepare(`SELECT reprise_de FROM tours WHERE id = ?`).get(id); while (t?.reprise_de && out.length < 10 && !out.includes(t.reprise_de)) { out.unshift(t.reprise_de); t = db.raw.prepare(`SELECT reprise_de FROM tours WHERE id = ?`).get(t.reprise_de); } return out; },
     /** Tour en cours d'un fil (le plus récent), ou null. */
     enCoursDe: thread_id => db.raw.prepare(`SELECT id FROM tours WHERE thread_id = ? AND etat = 'en_cours' ORDER BY id DESC LIMIT 1`).get(thread_id)?.id ?? null,
-    essai: (id, { provider, model, essais, effort = null }) => db.raw.prepare(`UPDATE tours SET provider = ?, model = ?, essais = ?, effort = ? WHERE id = ?`).run(provider ?? null, model ?? null, essais, effort ?? null, id),
+    essai: (id, { provider, model, essais, effort = null }) => db.raw.prepare(`UPDATE tours SET provider = ?, model = ?, essais = ?, effort = ?, pid = NULL, pid_origine = NULL WHERE id = ?`).run(provider ?? null, model ?? null, essais, effort ?? null, id),
+    detaches: running => db.raw.prepare("SELECT * FROM tours WHERE etat IN ('en_cours','coupe') AND instance IS NOT ? AND pid IS NOT NULL").all(instance)
+      .filter(t => !running.has(t.thread_id) && processusVivant(t)),
+    sortieInverifiable: threadId => db.raw.prepare("SELECT * FROM tours WHERE thread_id = ? AND cause = 'processus_non_rattache'").all(threadId).some(processusVivant),
+    demanderArret: threadId => db.raw.prepare("UPDATE tours SET cause = 'arret_demande' WHERE thread_id = ? AND etat IN ('en_cours', 'coupe')").run(threadId),
+    processus: (id, pid) => db.raw.prepare('UPDATE tours SET pid = ?, pid_origine = ? WHERE id = ?').run(pid ?? null, pid ? originePid(pid) : null, id),
     session: (id, session_id) => db.raw.prepare(`UPDATE tours SET session_id = ? WHERE id = ?`).run(session_id, id),
     fin: (id, { etat = 'fini', erreur = null, cause = null } = {}) =>
-      db.raw.prepare(`UPDATE tours SET etat = ?, erreur = ?, cause = COALESCE(?, cause), ended_at = ? WHERE id = ? AND etat = 'en_cours'`)
+      db.raw.prepare(`UPDATE tours SET etat = ?, erreur = ?, cause = COALESCE(?, cause), ended_at = ? WHERE id = ? AND etat IN ('en_cours', 'coupe')`)
         .run(etat, erreur ? String(erreur).slice(0, 2000) : null, cause ?? (erreur ? classerErreur(erreur) : null), now(), id),
     marquer: (id, etat, cause) => db.raw.prepare(`UPDATE tours SET etat = ?, cause = COALESCE(?, cause), ended_at = COALESCE(ended_at, ?) WHERE id = ?`).run(etat, cause ?? null, now(), id),
     get: id => db.raw.prepare(`SELECT * FROM tours WHERE id = ?`).get(id),
     /** Arrêt contrôlé (SIGTERM) : les tours encore en cours sont notés « arret_controle », toujours en cours (repris au démarrage). */
-    arretControle: ids => { let n = 0; for (const id of ids) n += db.raw.prepare(`UPDATE tours SET cause = ? WHERE id = ? AND etat = 'en_cours'`).run(CAUSE_ARRET_CONTROLE, id).changes; return n; },
+    arretControle: ids => { let n = 0; for (const id of ids) n += db.raw.prepare(`UPDATE tours SET cause = ? WHERE id = ? AND etat = 'en_cours' AND cause IS NOT 'arret_demande'`).run(CAUSE_ARRET_CONTROLE, id).changes; return n; },
     /** Tours « en cours » qui ne tournent plus : instance précédente (redémarrage) ou fil absent de `running`. */
-    orphelins: (running) => db.raw.prepare(`SELECT * FROM tours WHERE etat = 'en_cours' ORDER BY id`).all()
-      .filter(t => t.instance !== instance || !running.has(t.thread_id)),
+    orphelins: (running) => db.raw.prepare(`SELECT * FROM tours WHERE etat = 'en_cours' OR (etat = 'coupe' AND kind IS NOT 'tache') ORDER BY id`).all()
+      .filter(t => !running.has(t.thread_id) && !processusVivant(t)),
   };
 
   // ---------- Événements numérotés (SSE) ----------
@@ -234,7 +274,7 @@ export function createFiabilite({ db, instance = randomUUID().slice(0, 8), taill
     let echecs = 0;
     for (const r of runs) if (!r.ok) { echecs++; const c = classerErreur(r.erreur); parCause[c] = (parCause[c] || 0) + 1; }
     // Tours coupés (redémarrage, processus perdu) : ils n'ont jamais écrit de ligne dans runs.
-    const coupes = db.raw.prepare(`SELECT COUNT(*) n FROM tours WHERE started_at >= ? AND etat IN ('interrompu', 'repris', 'abandonne') ${provider ? "AND (provider IS NULL OR provider LIKE ?)" : ''}`).get(since, ...(provider ? [provider + '%'] : [])).n;
+    const coupes = db.raw.prepare(`SELECT COUNT(*) n FROM tours WHERE started_at >= ? AND etat IN ('interrompu', 'coupe', 'repris', 'abandonne') ${provider ? "AND (provider IS NULL OR provider LIKE ?)" : ''}`).get(since, ...(provider ? [provider + '%'] : [])).n;
     if (coupes) parCause.interrompu_redemarrage = (parCause.interrompu_redemarrage || 0) + coupes;
     const total = runs.length + coupes;
     // Tours « perdus » pour l’utilisateur : finis sans réponse utile (échec final ou abandon).

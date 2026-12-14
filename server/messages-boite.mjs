@@ -27,6 +27,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS messages (cle TEXT PRIMARY KEY, conv 
   moi INTEGER DEFAULT 0, date TEXT, texte TEXT, pj TEXT, liens TEXT, lu INTEGER DEFAULT 0, repondu INTEGER DEFAULT 0, niveau TEXT DEFAULT 'N2',
   suspect TEXT, meta TEXT, lot TEXT, importe_le TEXT);
 CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv, date);
+CREATE INDEX IF NOT EXISTS messages_source ON messages(reseau, compte, id);
 CREATE INDEX IF NOT EXISTS messages_de ON messages(de_nom);
 CREATE TABLE IF NOT EXISTS conversations (conv TEXT PRIMARY KEY, reseau TEXT, compte TEXT, conversation TEXT, titre TEXT, participants TEXT, dernier TEXT,
   nb INTEGER DEFAULT 0, non_lus INTEGER DEFAULT 0, a_repondre INTEGER DEFAULT 0, niveau TEXT DEFAULT 'N2', niveau_force TEXT, etat TEXT DEFAULT 'ouverte',
@@ -136,6 +137,22 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
   const insFts = db.prepare('INSERT INTO fts (texte, de, titre, cle, conv) VALUES (?, ?, ?, ?, ?)');
   const existe = db.prepare('SELECT 1 FROM messages WHERE cle = ?');
   const getConv = db.prepare('SELECT * FROM conversations WHERE conv = ?');
+  function brouillonPrive({ conv, transfert }) {
+    if (conv && getConv.get(conv)?.niveau === 'N3') return true;
+    if (!transfert) return false;
+    const m = db.prepare('SELECT niveau, conv FROM messages WHERE cle = ?').get(transfert);
+    return !m || m.niveau === 'N3' || getConv.get(m.conv)?.niveau === 'N3';
+  }
+  // Les outils lisent directement le fournisseur, parfois avant la synchronisation locale.
+  const priveParId = db.prepare(`SELECT 1 FROM messages m JOIN conversations c ON c.conv=m.conv
+    WHERE m.reseau=? AND m.compte=? AND m.id=? AND (m.niveau='N3' OR c.niveau='N3') LIMIT 1`);
+  function mailPrive(reseau, compte, m) {
+    if (m.niveau === 'N3' || niveauDefaut(reseau, compte) === 'N3' || det().test(JSON.stringify(m))) return true;
+    const id = reseau === 'mail' ? m.message_id || m.id : m.id;
+    const fil = m.fil || m.references?.match(/<[^>]+>/)?.[0];
+    return !!priveParId.get(reseau, compte, String(id)) ||
+      !!fil && getConv.get(idStable('conv', reseau, compte, fil))?.niveau === 'N3';
+  }
   function indexer(m, lot, d, titre) {
     const conv = getConv.get(m.conv);
     const n3 = d.test(`${m.texte} ${titre || ''}`);
@@ -421,7 +438,7 @@ export function creerBoite({ archive, index, cles, prive = () => ({}), niveaux =
     return !!t.trim();
   }
   return {
-    archive, index, coffre, db, journaliser, ajouter, lister, totaux, conversation, messagesBruts, marquer, chercher, mettreAJourSens, reconstruire, relireArchive,
+    archive, index, coffre, db, journaliser, ajouter, lister, totaux, conversation, messagesBruts, mailPrive, brouillonPrive, marquer, chercher, mettreAJourSens, reconstruire, relireArchive,
     garderOriginal, garderPieceJointe, lirePieceJointe, recalculer, marquerAutomatique, remplacerTexte,
     // Médias (07/12) : un message par sa clé (transfert, citation) ; pièces jointes mises à jour après récupération
     // (Gmail, Discord, Instagram → quarantaine). L'index seulement : l'archive garde le message d'origine.

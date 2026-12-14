@@ -17,6 +17,10 @@ import { createRetoursEvolution } from '../server/retours-evolution.mjs';
 import { createPiloteEvolution, SUITE_GARDE } from '../server/pilote-evolution.mjs';
 import { createChantiers, ENV_GIT_AGENT } from '../server/chantiers.mjs';
 import { createFileNext } from '../server/file-next.mjs';
+import { createRunner } from '../server/runner.mjs';
+import { createContexte } from '../server/contexte.mjs';
+import { createArchive } from '../server/archive.mjs';
+import { regEvolution } from '../web/retours-evolution.js';
 
 let ok = 0, ko = 0;
 const check = (n, c, i = '') => { if (c) { ok++; console.log('OK  ', n); } else { ko++; console.log('ÉCHEC', n, i); } };
@@ -48,9 +52,14 @@ try {
   const fileNext = createFileNext({ db, maintenant: () => maintenant, maxVerts: () => 3 });
   const autoAm = createAutoAmelioration({ db, competences: createCompetences({ root, dataDir: join(dir, 'data'), db }), runner, dossierEvolution: () => evoDir });
   const retours = createRetoursEvolution({ db, autoAm, runner, dossierEvolution: () => evoDir, dossierBanc: () => join(dir, 'banc') }).brancher();
-  const P = createPiloteEvolution({ db, runner, autoAm, retours, root, chantiers, fileNext, dossierEvolution: () => evoDir, dossierBanc: () => join(dir, 'banc'),
+  let places = 4;
+  const P = createPiloteEvolution({ placesAgents: () => places, db, runner, autoAm, retours, root, chantiers, fileNext, dossierEvolution: () => evoDir, dossierBanc: () => join(dir, 'banc'),
     reglages: () => ({ plafond_jour: 20, par_passage: 1, par_passage_nuit: 1, simultanes: 3, max_echecs: 5, relecture: false, banc_interface: false, preuve_avant_correctif: false }),
     maintenant: () => maintenant, executer: () => ({ code: 0, sortie: 'ok' }), essaiDemarrage: async () => ({ ok: true }), journal: m => { if (process.env.DBG) console.log('J', m); } });
+
+  check('Le Pilote suit le réglage partagé de quatre places', P.etat().reglages.simultanes_max === 4);
+  places = 1;
+  check('Une baisse à une place est appliquée dès la lecture suivante', P.etat().reglages.simultanes_max === 1);
 
   const proposer = (branche, commit, origine) => fileNext.proposerVert({ titre: `Lot ${branche}`, branche, commit, tests: ['test-x.mjs'], thread_id: `fil-${branche.slice(-4)}`, project_id: 'jacquard-next', origine }).lot;
   const autres = [proposer('chantier/xxxx', cX, 'chantier_vert'), proposer('chantier/yyyy', cY, 'chantier_vert'), proposer('chantier/zzzz', cZ, 'chantier_vert')];
@@ -65,6 +74,20 @@ try {
   };
   const a = lancer('La valeur de outil.mjs est fausse');
   check('Passage : plus de « file next pleine », un chantier lancé malgré les 3 lots des autres', !a.r.file_pleine && !!a.lot?.thread_id, JSON.stringify(a.r));
+
+  runner.tachesActives = () => ({ actives: [], file: [a.lot.task_id], raisons: { [a.lot.task_id]: 'Plafond des agents atteint' } });
+  const etatFile = P.etat();
+  check('un lot en file est compté comme tel, avec sa raison', etatFile.lots_au_travail === 0 && etatFile.lots_en_file === 1 && etatFile.lots[0].attente_tache === 'Plafond des agents atteint');
+  const fetchReel = globalThis.fetch;
+  try {
+    globalThis.fetch = async path => ({ ok: true, json: async () => path === '/api/evolution/pilote' ? etatFile : {} });
+    const vue = { querySelector: () => ({ querySelectorAll: () => [] }), querySelectorAll: () => [] };
+    await regEvolution(vue, null);
+    check('la page affiche les compteurs et la raison de l’attente', vue.innerHTML.includes('0 lots au travail / 1 en file') && /En file<\/span>.*Plafond des agents atteint/.test(vue.innerHTML));
+  } finally { globalThis.fetch = fetchReel; }
+  runner.tachesActives = () => ({ actives: [a.lot.task_id], file: [] });
+  const etatTravail = P.etat();
+  check('le lot admis passe de la file au travail', etatTravail.lots_au_travail === 1 && etatTravail.lots_en_file === 0 && !etatTravail.lots[0].attente_tache);
 
   // 3a. Même fichier qu'un lot d'un autre fil (X, server/outil.mjs) → pas livré, reste vert avec la raison.
   const finir = async (x, fichier) => {
@@ -93,6 +116,52 @@ try {
   retours.signaler({ source: 'agent', titre: 'Le compteur reste à zéro', gravite: 'bloquant', project_id: proj.id });
   const r = P.passage({ origine: 'test' });
   check('3 lots du Pilote dans la file : il attend (« file next pleine : 3 lot(s) »)', r.file_pleine && /3 lot\(s\)/.test(r.info || ''), JSON.stringify(r));
+  // Le moteur réel réserve des chantiers git distincts et réveille la file à la libération d’une place.
+  const contexte = createContexte({ root, projetsDir: join(dir, 'projets'), db, getRegles: () => ({}) });
+  const gates = [];
+  const faux = { id: 'faux', type: 'faux', modele_defaut: 'test', status: async () => ({ ok: true }),
+    async *chat() {
+      if (gates.length) await gates.shift();
+      yield { type: 'text', text: '{"complet":true,"manque":[],"preuves":"ok","regles_respectees":true}' };
+      yield { type: 'done' };
+    } };
+  const moteur = createRunner({ db, root, contexte, archive: createArchive({ localDir: join(dir, 'archive') }),
+    getRegles: () => ({ roles: { chat: ['faux:test'] } }), getProviders: () => ({ list: [faux], byId: { faux } }), token: 'test', port: 1,
+    simultanesTaches: () => 2 });
+  const deuxPlaces = Promise.withResolvers();
+  const taches = (projet, n) => Array.from({ length: n }, (_, i) => db.createTask({
+    project_id: projet, titre: `Ordonnancement ${i + 1}`, consigne: 'Vérifier la file', max_essais: 1,
+  }));
+  const lancerTaches = ts => ts.map(t => moteur.runTask(t.id, { sel: 'faux:test' }));
+  const iso = taches('jacquard-next', 3);
+  gates.push(deuxPlaces.promise, deuxPlaces.promise);
+  const runsIso = lancerTaches(iso);
+  const etaIso = moteur.tachesActives();
+  const chemins = iso.slice(0, 2).map(t => moteur.chantiers.dirDe(db.getTask(t.id).thread_id));
+  check('moteur : deux tâches dans de vrais chantiers distincts, troisième en file au plafond',
+    etaIso.actives.join() === iso.slice(0, 2).map(t => t.id).join() && etaIso.file.includes(iso[2].id)
+    && chemins[0] !== chemins[1] && chemins.every(chemin => g(['rev-parse', '--is-inside-work-tree'], chemin) === 'true'), JSON.stringify(etaIso));
+  for (let i = 0; i < 80 && gates.length; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  check('les deux tours isolés atteignent le modèle local de test avant libération', gates.length === 0 && moteur.tachesActives().actives.length === 2, JSON.stringify(moteur.tachesActives()));
+  deuxPlaces.resolve();
+  await Promise.all(runsIso);
+  for (let i = 0; i < 80 && db.getTask(iso[2].id).essais === 0; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  check('moteur : une place libérée fait partir la tâche isolée suivante', db.getTask(iso[2].id).essais > 0);
+  for (let i = 0; i < 80 && moteur.tachesActives().actives.length; i++) await new Promise(resolve => setTimeout(resolve, 25));
+
+  const partagees = taches(proj.id, 2);
+  const unePlace = Promise.withResolvers();
+  gates.push(unePlace.promise);
+  const runsPartagees = lancerTaches(partagees);
+  const etaPartage = moteur.tachesActives();
+  check('moteur : deux tâches sans chantier restent séquentielles malgré la place libre',
+    etaPartage.actives.includes(partagees[0].id) && etaPartage.file.includes(partagees[1].id)
+    && etaPartage.raisons[partagees[1].id] === 'Dossier du projet déjà occupé', JSON.stringify(etaPartage));
+  unePlace.resolve();
+  await Promise.all(runsPartagees);
+  for (let i = 0; i < 80 && db.getTask(partagees[1].id).essais === 0; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  check('moteur : la seconde tâche part quand le dossier est libéré', db.getTask(partagees[1].id).essais > 0);
+  for (let i = 0; i < 80 && moteur.tachesActives().actives.length; i++) await new Promise(resolve => setTimeout(resolve, 25));
 } catch (e) { ko++; console.log('ÉCHEC exception', e.stack); }
 finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 console.log(`\n${ok} OK, ${ko} échec(s)`);

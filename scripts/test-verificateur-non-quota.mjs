@@ -24,10 +24,12 @@ const { createContexte } = await imp('contexte.mjs');
 const { createRunner } = await imp('runner.mjs');
 const { createArchive } = await imp('archive.mjs');
 const regles = YAML.parse(readFileSync(join(ROOT, 'config', 'regles.yaml'), 'utf8'));
-// L'exécutant est un faux moteur (réponse immédiate) ; la chaîne du vérificateur reste celle de regles.yaml.
-regles.roles = { ...regles.roles, tache: ['exec:'], chat: ['exec:'] };
+// Scénario historique #68 avant 53318944. Les cas de secours ont besoin
+// d'un Claude en tête. La chaîne actuelle est exercée séparément ci-dessous.
+const actuelle = regles.roles.verification;
+regles.roles = { ...regles.roles, tache: ['exec:'], chat: ['exec:'], verification: ['claude:sonnet','claude:haiku','lmstudio:qwen/qwen3.6-27b'] };
 const verifChaine = (regles.roles.verification || []).map(x => String(x).split(':')[0]);
-check('chaîne du vérificateur (regles.yaml) : Claude et LM Studio, ni Antigravity ni Codex', verifChaine.includes('claude') && !verifChaine.includes('antigravity') && !verifChaine.includes('codex'), verifChaine);
+check('chaîne historique du vérificateur : Claude et LM Studio, ni Antigravity ni Codex', verifChaine.includes('claude') && verifChaine.includes('lmstudio') && !verifChaine.includes('antigravity') && !verifChaine.includes('codex'), verifChaine);
 
 const db = openDb(join(process.env.JACQUARD_TEST_DIR, 'j.db'));
 // Table des comptes (créée au démarrage par server/securite.mjs) : l’utilisateur (« moi ») et une autre personne.
@@ -47,15 +49,19 @@ const appels = [];
 const moteur = (id, type, extra = {}) => ({
   id, nom: { claude: 'Claude', lmstudio: 'LM Studio', antigravity: 'Google (Antigravity)', codex: 'ChatGPT (Codex)', exec: 'Exécutant' }[id], type, modele_defaut: '', ...extra,
   status: async () => (sc[id] === 'absent' ? { ok: false, detail: 'injoignable' } : { ok: true }),
-  async *chat({ prompt, history }) {
+  async *chat({ prompt, history, agent }) {
     const txt = prompt || history?.at(-1)?.content || '';
     const verif = /VÉRIFICATEUR de Jacquard/.test(txt);
-    appels.push({ id, verif, tache: /Travaille jusqu.à ce que TOUT soit fait|Le vérificateur a relu ton travail/.test(txt) && !/leçon/i.test(txt) });
+    appels.push({ id, verif, mcp: agent?.tacheMcp && !!agent?.mcpConfig?.mcpServers?.jacquard, tache: /Travaille jusqu.à ce que TOUT soit fait|Le vérificateur a relu ton travail/.test(txt) && !/leçon/i.test(txt) });
     if (!verif) { yield { type: 'text', text: 'Fait. **Rapport de preuve** : fichier a.txt créé.' }; yield { type: 'done' }; return; }
     if (sc[id] === 'echec') throw new Error('délai dépassé (3 s) : connect ETIMEDOUT');
     if (sc[id] === 'quota') throw new Error("You've hit your weekly limit · resets 1pm (Europe/Paris)");
     if (sc[id] === 'muet') { yield { type: 'text', text: 'je ne sais pas' }; yield { type: 'done' }; return; }
-    yield { type: 'text', text: VERDICT_OK }; yield { type: 'done' };
+    if (sc[id] === 'livraison') {
+      yield {type:'text', text:JSON.stringify({complet:false, regles_respectees:true, preuves:'Commit vérifié', livrable_principal_verifie:true,
+        manque:['Livrer ou intégrer le commit dans la branche en service `master`']})};
+    } else yield { type: 'text', text: VERDICT_OK };
+    yield { type: 'done' };
   },
 });
 const prov = {
@@ -84,6 +90,12 @@ const lancer = async (project_id, titre, { avant = null, aFaire = false } = {}) 
   return { fin, acts, msgs, verifs: [...new Set(appels.filter(a => a.verif).map(a => a.id))], execs: appels.filter(a => !a.verif && a.tache).length };
 };
 
+const historique = regles.roles.verification;
+regles.roles.verification = actuelle;
+Object.assign(sc, { claude: 'absent', lmstudio: 'absent', antigravity: 'absent', codex: 'ok' });
+const direct = await lancer('perso', 'Chaîne configurée sans Claude');
+check('règles actuelles : vérification Codex sans Claude', direct.fin.etat === 'fait' && direct.verifs.join() === 'codex', direct.verifs);
+regles.roles.verification = historique;
 // 1. Le cas de la tâche #68 : LM Studio absent, Claude à sa limite → Antigravity vérifie.
 Object.assign(sc, { claude: 'quota', lmstudio: 'absent', antigravity: 'ok', codex: 'ok' });
 let r = await lancer('perso', 'Tâche #68 rejouée');
@@ -161,5 +173,17 @@ Object.assign(sc, { claude: 'quota', lmstudio: 'absent', antigravity: 'ok', code
 r = await lancer('perso', 'Antigravity bloqué', { avant: x => x.bloquerFournisseur('antigravity', Date.now() + 60000, 'test') });
 check('fournisseur bloqué : pas pris en secours (Codex à la place)', !r.verifs.includes('antigravity') && r.verifs.includes('codex') && r.fin.etat === 'fait', r.verifs);
 
+// NAS sans bac natif et sans relevé de commande. Le rapport seul ne suffit pas.
+regles.roles.tache = ['codex:'];
+regles.roles.verification = actuelle;
+Object.assign(sc, { claude:'absent', antigravity:'absent', lmstudio:'absent', codex:'ok' });
+sc.codex = 'livraison';
+r = await lancer('perso', 'Commit seulement');
+check('Livraison ajoutée par le vérificateur : revue sans relance', r.execs === 1 && r.fin.etat === 'bloque' && r.acts.some(x=>x.includes('Aucun déploiement')), r.acts);
+sc.codex = 'ok';
+prov.codex.status = async () => ({ok:true, capacites:{natif:{ok:false}, verificationNas:true}});
+r = await lancer('perso', 'Aucun relevé');
+check('Tâche hors code : outils MCP du fil transmis à Codex', appels.some(a => a.id === 'codex' && a.tache && a.mcp), appels);
+check('NAS sans preuve : ni vérification sur parole ni relance', !r.verifs.length && r.execs === 1 && r.fin.etat === 'bloque', r.verifs);
 console.log(`\n${ok} réussis, ${ko} échecs`);
 process.exit(ko ? 1 : 0);

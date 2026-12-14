@@ -50,6 +50,16 @@ try {
   const maj = createMisesAJour({ root: R, dataDir, getConfig: () => cfg, journal: t => journal.push(t) });
   const promo = createPromotion({ maj, root: R, dataDir, port: 7822, journal: t => journal.push(t), verifierPhrase: (u, p) => u === 'proprio' && p === PHRASE, redemarrer: id => redem.push(id) });
 
+  const promotionEnCours = { id: 'suivi', statut: 'en_cours', journal: [] };
+  maj.ecrire('tache.json', promotionEnCours);
+  const tacheAvantLecture = readFileSync(join(maj.dir, 'tache.json'), 'utf8');
+  const observateur = createPromotion({ maj, root: R, dataDir });
+  check('Consulter une promotion active conserve son état et son journal',
+    observateur.etat().tache.statut === 'en_cours' && readFileSync(join(maj.dir, 'tache.json'), 'utf8') === tacheAvantLecture);
+  const apresRedemarrage = createPromotion({ maj, root: R, dataDir, reprendreTacheInterrompue: true });
+  check('Le serveur qui redémarre signale la tâche interrompue',
+    apresRedemarrage.etatTache().statut === 'interrompue' && maj.lire('tache.json').journal.length === 1);
+
   // ---------- Lot mixte : la partie hors noyau passe, le noyau attend ----------
   sur('next', { 'server/a.mjs': 'export const a = 2;\n', 'web/app.js': 'console.log(2);\n' }, 'Orchestration : reprise du fil');
   sur('next', { 'server/garde.mjs': '// garde v2\n', 'config/regles.yaml': 'garde: { strict: true }\n' }, 'Sécurité : garde plus strict');

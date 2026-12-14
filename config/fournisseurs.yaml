@@ -85,9 +85,9 @@ defaut: claude
 # Aucune clé API : quotas lus via les outils officiels (codex app-server, statusline, événements rate_limit).
 abonnements:
   claude:
-    plan: ultra
+    plan: Max 20x
     prix_mensuel_eur: null # à renseigner : prix de ton abonnement, pour l'équivalent en euros
-    fenetres: [ five_hour, seven_day, seven_day_fable ] # Ultra : 5 h + hebdo tous modèles + hebdo Fable
+    fenetres: [ five_hour, seven_day, seven_day_fable ] # 5 h + hebdo tous modèles + hebdo Fable
     # Estimation de repli (confiance estime) sans mesure récente : budgets en tokens (entrée + sortie) par fenêtre.
     # Vide = pas d estimation. Exemple : budgets: { five_hour: 2000000, seven_day: 20000000 }
     budgets: {}

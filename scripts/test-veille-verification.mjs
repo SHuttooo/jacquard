@@ -102,3 +102,59 @@ test('#82 rejouée avec onze fichiers de travail et le rapport, de l’exécutio
   assert.match(message.content, new RegExp(reserve));
   assert.deepEqual(trierTachesFond([terminee]).aToi, []);
 });
+
+test('Un lot dont seule la vérification hors bac reste à faire passe à la porte', async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const dir = mkdtempSync(join(tmpdir(), 'jacquard-lot-porte-'));
+  process.env.JACQUARD_TEST_DIR = dir;
+  const { openDb } = await import('../server/db.mjs');
+  const { createContexte } = await import('../server/contexte.mjs');
+  const { createArchive } = await import('../server/archive.mjs');
+  const { createRunner } = await import('../server/runner.mjs');
+  const db = openDb(join(dir, 'jacquard.db'));
+  const regles = YAML.parse(readFileSync(join(root, 'config', 'regles.yaml'), 'utf8'));
+  regles.roles = { ...regles.roles, chat: ['exec:'], tache: ['exec:'], verification: ['verif:'] };
+  db.createProject({ id: 'lot', name: 'Chantier de test' });
+  db.raw.exec('CREATE TABLE evolution_lots(task_id INTEGER, thread_id TEXT, etat TEXT)');
+  const contexte = createContexte({ root, projetsDir: join(dir, 'projets'), db, getRegles: () => regles });
+  const e6 = 'E6 : validation complète non faite — 11 suites ciblées sur 13 passent ; `test-codex-bac-chantier` échoue sur EROFS et `test-commandes-lieu` sur `fetch failed`. La consigne exige de lancer `node scripts/tests-cibles.mjs` et de terminer les vérifications.';
+  const rapport = 'Rapport de preuve : /tmp en lecture seule dans le bac. La seconde suite échoue en joignant son serveur local sur le port 7841.';
+  for (const [manque, porte, tracePort = 'listen EPERM 127.0.0.1:7841'] of [
+    [[e6], true],
+    [[e6], false, 'connect ECONNREFUSED 127.0.0.1:7841'],
+    [[e6, 'E1 : correctif absent'], false],
+    [[e6.replace('11 suites', '10 suites')], false],
+    [[e6 + ' Le livrable reste incomplet.'], false],
+    [['fetch failed'], false],
+    [['connect ECONNREFUSED 127.0.0.1:7841'], false],
+    [['Chromium indisponible dans le bac', 'Docker absent dans le bac', 'le garde réel indisponible dans le bac', 'le réseau coupé par le bac'], true],
+  ]) {
+    const fil = db.createThread({ project_id: 'lot', title: 'Vérifier le correctif', kind: 'tache' });
+    const tache = db.createTask({ titre: 'Vérifier le correctif', consigne: 'Vérifie le code et lance les tests.', project_id: 'lot', thread_id: fil.id, max_essais: 3 });
+    db.raw.prepare("INSERT INTO evolution_lots VALUES (?, ?, 'travail')").run(tache.id, fil.id);
+    let essais = 0;
+    const moteur = (id, reponse) => ({
+      id, nom: id, type: 'test-exec', modele_defaut: '', status: async () => ({ ok: true }),
+      async *chat() {
+        if (id === 'exec') {
+          for (const [suite, sortie] of [['test-codex-bac-chantier', "EROFS: read-only file system, mkdtemp '/tmp/x'"], ['test-commandes-lieu', tracePort]]) {
+            yield { type: 'tool', id: suite, name: 'Bash', input: { command: `node scripts/${suite}.mjs` } };
+            yield { type: 'tool_result', id: suite, error: true, text: sortie };
+          }
+        }
+        yield { type: 'text', text: reponse() };
+        yield { type: 'done' };
+      },
+    });
+    const byId = {
+      exec: moteur('exec', () => { essais++; return rapport; }),
+      verif: moteur('verif', () => JSON.stringify({ complet: false, livrable_principal_verifie: true, manque, preuves: 'code relu', regles_respectees: true, probleme: 'Aucune violation de règle ou modification hors périmètre constatée dans les éléments vérifiés. La tâche reste incomplète parce que la validation obligatoire n’est pas entièrement établie.' })),
+    };
+    const runner = createRunner({ db, archive: createArchive({ localDir: join(dir, 'archive') }), contexte, getRegles: () => regles, getProviders: () => ({ byId, list: Object.values(byId), abonnements: {} }), root, token: 'x', port: 1 });
+    await runner.runTask(tache.id);
+    const fin = db.getTask(tache.id);
+    assert.equal(fin.etat, porte ? 'fait' : 'bloque');
+    assert.equal(essais, porte ? 1 : 2);
+    assert.equal(JSON.parse(fin.verdict).a_la_porte === true, porte);
+  }
+});

@@ -56,6 +56,7 @@ function optionConnue(b, opt) {
   return !!aideCli && aideCli.includes(opt);
 }
 let cacheEtat = { at: 0, val: null };
+let generationEtat = 0;
 // Serveurs MCP du compte claude.ai vus au démarrage des agents (pour ne garder ensuite que ceux qui sont activés).
 const serveursVus = new Set(['claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Slack', 'claude_ai_Claude_Docs', 'claude_ai_Higgsfield']);
 // Nom affiché d'un connecteur claude.ai (celui de deniedMcpServers) depuis son préfixe d'outils : claude_ai_Google_Drive → « claude.ai Google Drive ».
@@ -108,13 +109,14 @@ export function createClaudeCli(cfg) {
     supportsHistory: false, // garde sa propre conversation via --resume
     supportsTools: true,
 
-    async status() {
-      if (cacheEtat.val && Date.now() - cacheEtat.at < 60000) return cacheEtat.val;
+    async status({ rafraichir = false } = {}) {
+      if (!rafraichir && cacheEtat.val && Date.now() - cacheEtat.at < 60000) return cacheEtat.val;
+      const generation = ++generationEtat;
       const b = bin();
       if (!b) return { ok: false, detail: 'commande « claude » introuvable', models: cfg.modeles || [] };
       const val = await new Promise(res => execFile(b, ['--version'], { encoding: 'utf8', timeout: 15000, windowsHide: true, env: envAgent() }, (err, out) =>
         res(err ? { ok: false, detail: String(err.message).slice(0, 200), models: cfg.modeles || [] } : { ok: true, detail: out.trim(), models: cfg.modeles || [] })));
-      cacheEtat = { at: Date.now(), val };
+      if (generation === generationEtat) cacheEtat = { at: Date.now(), val };
       return val;
     },
 
@@ -261,7 +263,7 @@ export function createClaudeCli(cfg) {
       const texteInjecte = x => x.auteur === 'jacquard' ? `[Message automatique de Jacquard, pas de l’utilisateur] ${x.texte}` : x.texte;
       const ecrireInjections = ({ urgent = false } = {}) => {
         if (!inj || ferme || !enfant) return;
-        const l = inj.prendre(urgent ? { urgent: true } : {});
+        const l = inj.prendre(urgent ? { urgent: true, systemeSeulement: !lotComplet } : {});
         if (!l.length) return;
         const ok = [], ko = [];
         for (const x of l) { try { enfant.stdin.write(ligne(texteInjecte(x))); ok.push(x.id); } catch { ko.push(x.id); } }
@@ -292,7 +294,7 @@ export function createClaudeCli(cfg) {
         } else if (ev.type === 'stream_event') {
           if (ev.parent_tool_use_id) continue;
           if (ev.event?.type === 'message_start') lotComplet = false;
-          else if (ev.event?.type === 'message_stop') { lotComplet = true; if (outilsEnVol.size) ecrireInjections(); }
+          else if (ev.event?.type === 'message_stop') { lotComplet = true; ecrireInjections({ urgent: !outilsEnVol.size }); }
           // Nouveau bloc de texte (après un outil ou un autre bloc) : séparé du précédent par une ligne vide. Sans ça, les
           // phrases d'étape se collaient dans le message final (« …autrement).Je lis le fichier… », essai TP4).
           if (ev.event?.type === 'content_block_start' && ev.event.content_block?.type === 'text') sepAttendu = !!finTexte && !/\s$/.test(finTexte);

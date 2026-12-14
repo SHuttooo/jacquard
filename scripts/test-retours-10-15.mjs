@@ -53,7 +53,10 @@ const tmp = mkdtempSync(join(tmpdir(), 'jacquard-r1015-'));
   const { createClaudeCli } = await imp('providers/claude-cli.mjs').catch(() => ({}));
   if (!createClaudeCli) check('claude-cli : module chargé', false);
   else {
-    const bin = join(tmp, 'claude14'); const ev = o => JSON.stringify(o);
+    const windows = process.platform === 'win32';
+    const script = join(tmp, windows ? 'claude14.cjs' : 'claude14');
+    const bin = windows ? join(tmp, 'claude14.cmd') : script;
+    const ev = o => JSON.stringify(o);
     const lignes = [
       ev({ type: 'system', subtype: 'init', session_id: 's1', tools: [] }),
       ev({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }),
@@ -64,7 +67,8 @@ const tmp = mkdtempSync(join(tmpdir(), 'jacquard-r1015-'));
       ev({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Je lis le fichier.' } } }),
       ev({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: 's1', usage: {} }),
     ];
-    writeFileSync(bin, `#!${process.execPath}\nprocess.stdin.resume();process.stdin.on('data',()=>{});\nfor (const l of ${JSON.stringify(lignes)}) console.log(l);\nsetTimeout(()=>process.exit(0),50);\n`); chmodSync(bin, 0o755);
+    writeFileSync(script, `#!${process.execPath}\nprocess.stdin.resume();process.stdin.on('data',()=>{});\nfor (const l of ${JSON.stringify(lignes)}) console.log(l);\nsetTimeout(()=>process.exit(0),50);\n`); chmodSync(script, 0o755);
+    if (windows) writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${script}"\r\n`);
     let txt = '';
     try {
       const p = createClaudeCli({ id: 'claude', nom: 'Claude', type: 'claude-cli', commande: bin, modele_defaut: 'sonnet' });
@@ -79,7 +83,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'jacquard-r1015-'));
   const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
   const iJ = app.indexOf("e.key.toLowerCase() === 'j' && !$('#login')"), iModal = app.indexOf("if (!$('#modal').hidden) { if (e.key === 'Escape'");
   check('Ctrl+J traité AVANT que la fenêtre ouverte n\'avale les touches, et il la ferme', iJ > 0 && iModal > 0 && iJ < iModal && /closeModal\(\{ nav: true \}\)/.test(app.slice(iJ, iJ + 300)));
-  check('Clic sur un projet : signe immédiat « Ouverture de … »', /function apercuOuverture/.test(app) && /Ouverture de \$\{nom/.test(app));
+  check('Clic sur un projet : signe immédiat « Ouverture de … »', /function apercuOuverture/.test(app) && /Ouverture de (?:« )?\$\{nom/.test(app));
   check('Clic sur un projet : projet et fil chargés en même temps (fil du coordinateur mémorisé)', /const pThread = tidVoulu/.test(app) && /S\.projCache/.test(app));
   check('Clic récent prioritaire : une réponse lente d\'un projet quitté est ignorée', /seq !== S\.navSeq/.test(app) && /réponse lente d'un projet quitté/.test(app));
 }

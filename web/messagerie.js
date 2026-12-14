@@ -1,6 +1,7 @@
+import { relireMail } from './relire-mail.js';
 // Page « Messagerie » (#/messagerie, lot 5) : une seule boîte pour Gmail perso et pro (Discord plus tard), lecture d'un
 // mail, et réponses en BROUILLONS. Rien ne part sans le bouton « Envoyer » d'un brouillon, qui passe par la route habituelle
-// des envois (POST /api/envois/:id, session de l’utilisateur, phrase de confiance sur le téléphone) ; les agents n'ont pas ce
+// des envois (POST /api/envois/:id, session de l’utilisateur et relecture du mail) ; les agents n'ont pas ce
 // bouton : ils ne peuvent que proposer un brouillon (proposer_envoi avec reponse_a), qui arrive ici et dans « En attente ».
 // Sans compte connecté : bouton « Voir un exemple » (données simulées, aucun brouillon possible).
 const E = { q: '', compte: '', demo: false, liste: null, sources: [], brouillons: [], non_lus: 0, ouvert: null, erreur: null };
@@ -137,10 +138,10 @@ export async function renderMessagerie(v, { api, esc, toast, confirmer = async t
       try {
         // Les champs modifiés sont enregistrés d'abord : c'est exactement ce texte-là qui part (ou va dans Gmail).
         // Empreinte du contenu affiché (garde, 29/11) : si le contenu a changé depuis, le serveur n'envoie rien (409).
-        let emp = b?.empreinte || null;
-        if (b && (champs.destinataires !== b.destinataires || champs.objet !== (b.objet || '') || champs.texte !== b.texte)) { const m = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: 'modifier', ...champs } }); emp = m?.envoi?.empreinte || emp; }
-        if (dec === 'envoyer' && !(await confirmer(`Envoyer ce mail à ${champs.destinataires} depuis ta boîte ${NOMS[b?.compte] || b?.compte || 'Gmail'} ? Il partira tout de suite.`))) return;
-        if (dec !== 'modifier') { const r = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: dec, ...(dec === 'envoyer' ? { empreinte: emp } : {}) } }); toast(r.resultat || 'Fait'); } else toast('Brouillon enregistré');
+        let version = b;
+        if (b && (champs.destinataires !== b.destinataires || champs.objet !== (b.objet || '') || champs.texte !== b.texte)) { const m = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: 'modifier', ...champs } }); version = m.envoi; }
+        if (dec === 'envoyer' && !await relireMail(version)) return;
+        if (dec !== 'modifier') { const r = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: dec, ...(dec === 'envoyer' ? { empreinte: version?.empreinte, relu: true } : {}) } }); toast(r.resultat || 'Fait'); } else toast('Brouillon enregistré');
       } catch (err) { toast(err.message, 'bad'); }
       await toutRecharger();
     }

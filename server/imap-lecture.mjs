@@ -177,7 +177,7 @@ export async function chercherImap(compte, requete = '', max = 10, o = {}) {
     if (r.statut !== 'OK') throw new Error(`IMAP : recherche refusée (${r.message.slice(0, 80)})`);
     const uids = (r.reponses.find(x => /^\* SEARCH/i.test(x.texte))?.texte.replace(/^\* SEARCH/i, '').trim().split(/\s+/) || []).filter(x => /^\d+$/.test(x)).map(Number).sort((a, b) => a - b).slice(-max).reverse();
     if (!uids.length) return [];
-    const f = await S.commande(`UID FETCH ${uids.join(',')} (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] BODY.PEEK[TEXT]<0.600>)`);
+    const f = await S.commande(`UID FETCH ${uids.join(',')} (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES)] BODY.PEEK[TEXT]<0.600>)`);
     const parUid = new Map();
     for (const x of f.reponses) {
       const uid = /UID (\d+)/i.exec(x.texte)?.[1]; if (!uid) continue;
@@ -185,7 +185,7 @@ export async function chercherImap(compte, requete = '', max = 10, o = {}) {
       const lit = re => { const i = x.etiquettes.findIndex(e => re.test(e)); return i >= 0 ? x.litteraux[i].toString('utf8') : ''; };
       const h = lireEntetes(lit(/HEADER\.FIELDS/i));
       const brut = lit(/BODY\[TEXT\]/i);
-      parUid.set(Number(uid), { id: uid, de: decoderEntete(h.from), a: decoderEntete(h.to), objet: decoderEntete(h.subject), date: h.date || '', extrait: brut.replace(/=\r?\n/g, '').replace(/<[^>]+>/g, ' ').replace(/^[A-Za-z-]+:.*$/gm, '').replace(/--[\w=._-]{6,}/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200), libelles: /\\Seen/i.test(x.texte) ? [] : ['UNREAD'] });
+      parUid.set(Number(uid), { id: uid, message_id: h['message-id'] || '', references: h.references || '', de: decoderEntete(h.from), a: decoderEntete(h.to), objet: decoderEntete(h.subject), date: h.date || '', extrait: brut.replace(/=\r?\n/g, '').replace(/<[^>]+>/g, ' ').replace(/^[A-Za-z-]+:.*$/gm, '').replace(/--[\w=._-]{6,}/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200), libelles: /\\Seen/i.test(x.texte) ? [] : ['UNREAD'] });
     }
     return uids.map(u => parUid.get(u)).filter(Boolean);
   });

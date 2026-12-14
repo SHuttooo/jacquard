@@ -20,6 +20,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import YAML from 'yaml';
 import { citeN3, detecteurN3, confPrive } from './prive.mjs';
+import { defaireLiens } from './retrait-chantier.mjs';
 
 // ---------- Configuration ----------
 export function lireConfCloud(root, fichier = join(root, 'config', 'cloud.yaml')) {
@@ -407,12 +408,12 @@ export function createCloudClaude({ root, dossier, bin = 'claude', env = process
       return { branche, commit, fichiers: touches };
     } catch (e) {
       // Worktree retiré AVANT la branche (git refuse d'effacer une branche encore extraite).
-      await g(etat.depot, 'worktree', 'remove', '--force', wt);
+      if (!defaireLiens(wt).length) await g(etat.depot, 'worktree', 'remove', '--force', wt); // server/retrait-chantier.mjs
       await g(etat.depot, 'branch', '-D', branche);
       noter(id, 'erreur', { projet: etat.projet, fil: etat.fil, statut: 'erreur', erreur: e.message });
       throw e;
     } finally {
-      if (existsSync(wt)) await g(etat.depot, 'worktree', 'remove', '--force', wt);
+      if (existsSync(wt) && !defaireLiens(wt).length) await g(etat.depot, 'worktree', 'remove', '--force', wt);
     }
   }
 

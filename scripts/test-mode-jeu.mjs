@@ -75,8 +75,8 @@ function fauxNAS() {
   return { file, posts, arreter, fetchF };
 }
 const nas = fauxNAS();
-const ex = EX.creerExecuteur({ origin: 'http://nas.test', jetonFichier: join(dir, 'jeton'), racine, root: code, node: process.execPath, journal: join(dir, 'commandes.jsonl'), plateforme: 'linux', fetch: nas.fetchF, modeJeu, pasJeu: 100, attenteJeuMax: 60000 });
-const travail = (id, commande) => ({ id, mode: 'executer', langage: 'bash', origine: 'agent', commande });
+const ex = EX.creerExecuteur({ origin: 'http://nas.test', jetonFichier: join(dir, 'jeton'), racine, root: code, node: process.execPath, journal: join(dir, 'commandes.jsonl'), plateforme: process.platform, fetch: nas.fetchF, modeJeu, pasJeu: 100, attenteJeuMax: 60000 });
+const travail = (id, commande) => ({ id, mode: 'executer', langage: process.platform === 'win32' ? 'powershell' : 'bash', origine: 'agent', commande });
 const fin = id => (nas.posts.get(id) || []).find(b => !b.partiel);
 const attendreFin = async (id, s = 15) => { for (let i = 0; i < s * 20 && !fin(id); i++) await sleep(50); return fin(id); };
 ex.demarrer();
@@ -99,7 +99,7 @@ try {
   ex.arreter();
   // Délai dépassé : pas lancée.
   const nas2 = fauxNAS();
-  const ex2 = EX.creerExecuteur({ origin: 'http://nas.test', jetonFichier: join(dir, 'jeton'), racine, root: code, node: process.execPath, journal: join(dir, 'commandes.jsonl'), plateforme: 'linux', fetch: nas2.fetchF, modeJeu, pasJeu: 50, attenteJeuMax: 300 });
+  const ex2 = EX.creerExecuteur({ origin: 'http://nas.test', jetonFichier: join(dir, 'jeton'), racine, root: code, node: process.execPath, journal: join(dir, 'commandes.jsonl'), plateforme: process.platform, fetch: nas2.fetchF, modeJeu, pasJeu: 50, attenteJeuMax: 300 });
   ex2.demarrer(); nas2.file.push(travail(4, 'echo ne-doit-pas-tourner # blender -b x.blend'));
   let f4 = null; for (let i = 0; i < 200 && !f4; i++) { await sleep(50); f4 = (nas2.posts.get(4) || []).find(b => !b.partiel); }
   check('toujours en jeu au bout du délai : pas lancée, « Relance-la plus tard »', f4 && /Pas lancée : l’utilisateur joue encore \(mode jeu, rendu Blender\)/.test(f4.sortie || '') && !/ne-doit-pas-tourner\n/.test(f4.sortie || ''), JSON.stringify(f4));
@@ -108,10 +108,10 @@ try {
   check('journal du PC : l’attente du mode jeu est notée', /"etape":"mode_jeu"/.test(j));
 } catch (e) { check('déroulé sans exception', false, e.stack); }
 finally { ex.arreter(); }
-check('capacité « modejeu » annoncée au NAS (format accepté par le serveur)', EX.CAPACITES.includes('modejeu') && EX.CAPACITES.every(c => /^[a-z][a-z0-9]{1,19}$/.test(c)));
+check('capacité « modejeu » annoncée au NAS (format accepté par le serveur)', EX.CAPACITES.includes('modejeu') && EX.CAPACITES.every(c => /^[a-z][a-z0-9_]{1,19}$/.test(c)));
 
 // ---------------------------------------------------------------- branchement dans l'appli (sans la lancer)
-const main = readFileSync(join(ROOT, 'electron', 'main.cjs'), 'utf8');
+const main = readFileSync(join(ROOT, 'electron', 'main.cjs'), 'utf8').replace(/\r\n/g, '\n');
 check('appli : exécuteur créé avec le mode jeu', /creerExecuteur\(\{ modeJeu: demarrerModeJeu\(\)/.test(main));
 check('appli : menu de l’icône « Mode jeu » (automatique, toujours, jamais)', /label: 'Game mode \(nothing heavy or visible\)'/.test(main) && /\['auto', 'Automatic/.test(main) && /\['jamais', 'Never'\]/.test(main));
 check('appli : aucune question ni notification d’association pendant le jeu', /async function confirmerAssociation\(\) \{\n  \/\/ Mode jeu[^\n]*\n  while \(jeuEnCours\(\)\)/.test(main));

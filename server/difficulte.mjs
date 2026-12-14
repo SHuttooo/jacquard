@@ -30,8 +30,33 @@ const RELAIS_RESULTAT = /^\s*(✓ Le fil|↻ Suite du fil|\d+ fils ont répondu)
  *  - tests rouges → seulement la commande (la sortie collée n'est pas la demande).
  * Un message de l’utilisateur ne commence pas par ces modèles : il est rendu tel quel.
  */
+// Lot 4 (08/12) : 83 % des tâches Claude restaient « difficile ». Le gabarit d'une tâche (« Travaille jusqu'à ce que TOUT
+// soit fait… rapport de preuve… comment vérifier »), la méthode fixe d'un chantier Évolution (« REPRODUIS / CORRIGE hors
+// noyau / TESTE… Auditeur… ») et la fin fixe d'une consigne de fil (« ## Compte rendu », « Fin de tour ») valaient à eux
+// seuls +4 (preuve, auditeur, vérifier, liste de points, très long). Une consigne écrite par un agent est en plus TOUJOURS
+// longue, cite des fichiers et numérote ses étapes : c'est le format, pas la difficulté. Rejeu : _audit-tokens/lot4.md.
+const QUEUE_TACHE = /\n*Travaille jusqu'à ce que TOUT soit fait\.[\s\S]*$/;
+const TRAVAIL_RECHERCHE = /\n*Utilise « telecharger » pour les sources publiques[^\n]*/;
+const METHODE_EVOLUTION = /\n*Ton dossier de travail : [\s\S]*$/;
+const FIN_SECONDE_PASSE = /\n*Corrige ce qui est fondé dans ton chantier[\s\S]*$/;
+const FIN_DE_TOUR = /\n*Fin de tour : ne finis jamais un tour[^\n]*/g;
+const SECTION_COMPTE_RENDU = /\n*## Compte rendu\n[\s\S]*?(?=\n## |$)/;
+// Consigne écrite par un agent ou par Jacquard : tâche, rôle, brief de fil (« ## But »), message d'un fil, chantier Évolution.
+const BRIEF = /^\s*(# Tâche #\d+ :|# Ton r[ôo]le\s*:|## But\b|📨 Message du fil|Chantier Évolution automatique|Seconde passe \(relecture croisée)/u;
+export const estBrief = (texte = '') => BRIEF.test(String(texte || ''));
+// Chemins, noms de fichiers et code entre accents graves : « architecture/ARCHITECTURE.md » n'est pas un mot de raisonnement.
+// Et noms de produits (« même méthode que Claude Code »), ligne fixe « Fiche complète (lis-la d'abord) » d'Évolution.
+// Noms d'outils (« chercher_conversations ») et étiquette fixe des remarques d'une seconde passe (« VÉRIFIE-LA dans le code
+// avant de corriger… »).
+const sansChemins = t => t.replace(/\[[^\]\n]*VÉRIFIE-LA dans le code avant de corriger[^\]\n]*\]/g, ' ').replace(/\b\w+_\w+\b/g, ' ').replace(/claude code|visual studio code/gi, 'outil').replace(/^Fiche complète \(lis-la d'abord\)[^\n]*$/gm, '').replace(/`[^`\n]*`/g, ' ').replace(/(?:[\w.-]+\/)+[\w.-]*|\b[\w-]+\.(mjs|js|ts|py|md|yaml|yml|json|ps1|txt|png|csv)\b/gi, ' ');
+
 export function partieUtile(texte = '') {
   let t = String(texte || '');
+  // Lot 4 : gabarit de tâche, méthode fixe d'un chantier Évolution, fin fixe d'une seconde passe ou d'une consigne de fil.
+  if (/^\s*# Tâche #\d+ :/.test(t)) t = t.replace(QUEUE_TACHE, '').replace(TRAVAIL_RECHERCHE, '');
+  if (/^\s*(# Tâche #\d+ :[^\n]*\n+)?Chantier Évolution automatique/.test(t)) t = t.replace(METHODE_EVOLUTION, '');
+  if (/^\s*(# Tâche #\d+ :[^\n]*\n+)?Seconde passe \(relecture croisée/.test(t)) t = t.replace(FIN_SECONDE_PASSE, '');
+  t = t.replace(FIN_DE_TOUR, '').replace(SECTION_COMPTE_RENDU, '');
   if (/^\s*# Ton r[ôo]le\s*:/.test(t)) { const l = [...t.matchAll(/\n---[ \t]*\n/g)].at(-1); if (l) t = t.slice(l.index + l[0].length); }
   if (/^\s*\(V[ée]rification de preuve/.test(t)) { const m = t.match(/Ce qui manque\s*:\s*([\s\S]*?)(\.{1,2}\s*Apporte cette preuve|$)/); return m ? m[1] : ''; }
   if (/^\s*\(Tests rouges/.test(t)) { const m = t.match(/Commande\s*:\s*(`[^`]*`)/); return m ? `tests rouges ${m[1]}` : 'tests rouges'; }
@@ -53,23 +78,33 @@ export function classerDifficulte({ texte = '', kind = 'chat', role = 'chat', ta
   const raisons = [];
   let score = 0;
   const ajoute = (pts, r) => { score += pts; raisons.push(`${pts > 0 ? '+' : ''}${pts} ${r}`); };
-  const modeleFixe = t.length < brut.length - 40;
+  // Une tâche n'est pas un « modèle fixe » au sens du routage léger (une tâche de l’utilisateur peut rester une demande simple).
+  const modeleFixe = !/^\s*# Tâche #\d+ :/.test(brut) && t.length < brut.length - 40;
   if (modeleFixe) raisons.push('modèle fixe de Jacquard retiré');
-  const forts = [...new Set((t.match(FORT) || []).map(m => m.toLowerCase()))];
-  const moyens = [...new Set((t.match(MOYEN) || []).map(m => m.toLowerCase()))];
+  // Lot 4 : consigne écrite par un agent ou par Jacquard → mots comptés hors chemins et code, format non compté (ci-dessous).
+  const brief = estBrief(brut);
+  const tm = brief ? sansChemins(t) : t;
+  const forts = [...new Set((tm.match(FORT) || []).map(m => m.toLowerCase()))];
+  const moyens = [...new Set((tm.match(MOYEN) || []).map(m => m.toLowerCase()))];
   if (forts.length) ajoute(Math.min(4, 2 * forts.length), `raisonnement (${forts.slice(0, 3).join(', ')})`);
   if (moyens.length) ajoute(Math.min(2, moyens.length), `travail (${moyens.slice(0, 3).join(', ')})`);
+  if (brief && /\b(?:page|interface|application|maquette)\s+(?:web\s+)?(?:animée|interactive)\b/iu.test(tm)) {
+    ajoute(1, 'livrable visuel interactif');
+  }
   if (n < 80) ajoute(-1, 'message court');
-  if (n > 600) ajoute(1, 'message long');
-  if (n > 2000) ajoute(1, 'très long');
+  if (n > 600 && !brief) ajoute(1, 'message long');
+  if (n > 2000 && !brief) ajoute(1, 'très long');
   if (SIMPLE.test(t) && n < 80) ajoute(-2, 'salutation ou réponse brève');
   if (QUESTION_EXPRESS.test(t) && n < 120) ajoute(-1, 'question express');
   if (/```|^\s{4}\S|\bat \S+ \(.*:\d+:\d+\)|Traceback \(most recent/m.test(t)) ajoute(1, 'code ou trace');
-  if (/\[Pièces jointes|\b[\w-]+\.(mjs|js|ts|py|m|cpp|c|h|yaml|yml|json|md|tex|pdf|csv|xlsx)\b/i.test(t)) ajoute(1, 'fichiers');
+  if (!brief && /\[Pièces jointes|\b[\w-]+\.(mjs|js|ts|py|m|cpp|c|h|yaml|yml|json|md|tex|pdf|csv|xlsx)\b/i.test(t)) ajoute(1, 'fichiers');
   if ((t.match(/\?/g) || []).length >= 3) ajoute(1, 'plusieurs questions');
-  if ((t.match(/^\s*(\d+[.)]|[-*•])\s+\S/gm) || []).length >= 3) ajoute(1, 'liste de points');
+  if (!brief && (t.match(/^\s*(\d+[.)]|[-*•])\s+\S/gm) || []).length >= 3) ajoute(1, 'liste de points');
+  if (brief) raisons.push("consigne d'agent : longueur, fichiers et étapes non comptés (c'est le format)");
   if (tache || kind === 'tache' || ['tache', 'code', 'redaction'].includes(role)) ajoute(1, 'tâche');
   let niveau = score <= -1 ? 'simple' : score >= 3 ? 'difficile' : 'courant';
+  // Consigne d'agent = vrai travail délégué : jamais « simple » (pas de Haiku pour un travail mal reconnu).
+  if (brief && niveau === 'simple') { raisons.push("consigne d'agent : simple → courant"); niveau = 'courant'; }
   // Tâche du spécialiste « resume » (routines Suivi, Faits des conversations, Résumé de la journée) : relevé et résumé de
   // données collées dans la consigne, pas du raisonnement ; au plus « courant » (comme le genre « extraction » de #54).
   if (niveau === 'difficile' && /^\s*# Tâche #\d+ : [^\n]*\(spécialiste : (resume|extraction)\)/.test(brut)) { raisons.push('spécialiste résumé : difficile → courant'); niveau = 'courant'; }
@@ -129,8 +164,10 @@ const PLANCHER_CLAUDE = { coordination: 'opus', code: 'sonnet' };
 const PLANCHER_GOOGLE = { coordination: 'argon', code: 'argon' }; // motif cherché dans les familles agy
 
 /** Rôle de plancher du tour : 'coordination', 'code' ou null. */
-export function rolePlancher({ role, kind, chantier = false } = {}) {
-  if (role === 'coordination' || kind === 'coordinateur') return 'coordination';
+export function rolePlancher({ role, kind, chantier = false, coordinateur = false } = {}) {
+  // Lot 4 (08/12) : « kind » est le type du TOUR (chat, tache…), pas celui du fil ; un Pilote (fil « coordinateur » d'un
+  // projet, rôle « chat ») n'était donc jamais reconnu et descendait sur Haiku/Sonnet selon la difficulté. → coordinateur.
+  if (role === 'coordination' || kind === 'coordinateur' || coordinateur) return 'coordination';
   if (role === 'code' || (chantier && !['simple', 'resume'].includes(role))) return 'code';
   return null;
 }
@@ -139,10 +176,13 @@ export function rolePlancher({ role, kind, chantier = false } = {}) {
  * « claude:auto » / « antigravity:auto » / « local:auto » → choix concret pour ce tour.
  * Rend { sel, effort, niveau, raisons, modele } ; effort seulement si l’utilisateur l'a laissé sur Auto.
  */
-export async function choisirAuto(sel, { texte, kind, role, tache, chantier = false, effort = null, providers = {} } = {}) {
+export async function choisirAuto(sel, { texte, kind, role, tache, chantier = false, coordinateur = false, pilote = false, effort = null, providers = {} } = {}) {
   const fid = String(sel).split(':')[0];
+  if (fid !== 'local' && Object.keys(providers).length && (!providers[fid] || providers[fid].actif === false)) {
+    throw new Error('Fournisseur absent ou désactivé : ' + fid);
+  }
   const c = classerDifficulte({ texte, kind, role, tache });
-  const rp0 = rolePlancher({ role, kind, chantier });
+  const rp0 = rolePlancher({ role, kind, chantier, coordinateur: coordinateur || pilote });
   // #54 : genre léger → niveau plafonné (jamais pour la coordination ; le plancher du code s'applique ensuite).
   const genre = rp0 === 'coordination' ? null : genreTravail(texte);
   if (genre && RANG_NIVEAU.indexOf(c.niveau) > RANG_NIVEAU.indexOf(PLAFOND_GENRE[genre])) { c.raisons.push(`travail ${genre.replace('_', ' ')} : ${c.niveau} → ${PLAFOND_GENRE[genre]}`); c.niveau = PLAFOND_GENRE[genre]; }
@@ -152,7 +192,9 @@ export async function choisirAuto(sel, { texte, kind, role, tache, chantier = fa
   // plancher Opus de la coordination ne s'y applique pas. Le plancher du code (≥ Sonnet / Argon) reste.
   // Texte de Jacquard (relance, compte rendu, consigne de rôle ; lot 3) : la suite d'un travail ou une consigne d'agent, jamais
   // une « demande simple » de l’utilisateur (pas de Haiku pour un pilote) ; le routage léger reste réservé à ses messages.
-  const leger = c.relance || c.modele_fixe ? null : typeDemande(texte, { score: c.score });
+  // Lot 4 (08/12, règle de l’utilisateur « Opus pour décider et coordonner ») : un Pilote garde son moteur, même pour une
+  // demande simple ; le routage léger reste à la conversation principale (messages de l’utilisateur, 03/12).
+  const leger = c.relance || c.modele_fixe || pilote ? null : typeDemande(texte, { score: c.score });
   if (leger) { c.raisons.push(`type ${leger.nom} → ${leger.modele}, effort ${leger.effort}`); c.niveau = leger.niveau; }
   c.type_leger = leger?.type || null;
   const rp = leger && rp0 === 'coordination' ? null : rp0;
@@ -201,8 +243,9 @@ const CHEAP_ROLES = new Set(['chat', 'code', 'redaction', 'tache', 'recherche', 
  *     Haiku ou Sonnet avec effort bas, y compris pour un coordinateur (ce n'est pas un travail de coordination) ;
  *   - coordination, coordinateur (principal ou pilote) sans type simple → inchangé (plancher Opus).
  */
-export function allegerChaine(chain, { texte = '', role = 'chat', kind = 'chat', tache = false, coordinateur = false, chantier = false } = {}) {
+export function allegerChaine(chain, { texte = '', role = 'chat', kind = 'chat', tache = false, coordinateur = false, pilote = false, chantier = false } = {}) {
   if (!Array.isArray(chain) || !chain.length) return null;
+  if (pilote) return null; // lot 4 : un Pilote garde sa chaîne (Opus par défaut) ; seule la bascule sur quota réel la change
   const coord = coordinateur || role === 'coordination';
   if (!coord && !CHEAP_ROLES.has(role)) return null;
   const tete = chain[0];
@@ -227,3 +270,7 @@ export function allegerChaine(chain, { texte = '', role = 'chat', kind = 'chat',
   const reste = chain.filter((x, i) => !(i > 0 && x.provider === tete.provider && x.model === vers));
   return { chain: [nouveau, ...reste], de: tete.model, vers, raison, genre, niveau: c.niveau, effort, type_leger: leger?.type || null };
 }
+
+/** Pilote d'un projet (lot 4, 08/12) : fil « coordinateur » d'un projet qui n'est pas la racine (la racine = conversation
+ *  principale de Jacquard). Il garde son moteur choisi (Opus par défaut) : ni routage par difficulté, ni routage léger. */
+export const estPilote = (thread, project) => !!thread && thread.kind === 'coordinateur' && !!project?.parent_id;

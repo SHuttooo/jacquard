@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('jacquardDesktop', {
   },
   // Dictée transcrite sur ce PC (whisper lancé par l'appli), sans passer par le serveur.
   transcrire: (wav, contexte, partiel) => ipcRenderer.invoke('jacquard:transcrire', wav, contexte || '', !!partiel),
+  dicteeEtat: () => ipcRenderer.invoke('jacquard:dictee-etat'),
   // Exécuteur PC : enregistre le jeton d'association (donné une fois par Jacquard) ; état de l'exécuteur.
   associerPC: jeton => ipcRenderer.invoke('jacquard:pc-associer', String(jeton || '')),
   etatPC: () => ipcRenderer.invoke('jacquard:pc-etat'),
@@ -23,6 +24,8 @@ contextBridge.exposeInMainWorld('jacquardDesktop', {
   preparerFichier: (pid, rel) => ipcRenderer.invoke('jacquard:fichier-preparer', String(pid || ''), String(rel || '')),
   glisserFichier: (pid, rel) => ipcRenderer.send('jacquard:fichier-glisser', String(pid || ''), String(rel || '')),
   copierFichier: (pid, rel) => ipcRenderer.invoke('jacquard:fichier-copier', String(pid || ''), String(rel || '')),
+  // « Ouvrir dans Chrome » : le fichier (projet, chemin relatif) est copié sur le PC puis ouvert dans Chrome.
+  ouvrirDansChrome: (pid, rel) => ipcRenderer.invoke('jacquard:fichier-ouvrir-chrome', String(pid || ''), String(rel || '')),
   // « Coller » du menu contextuel : vrai collage dans la page (texte, image, fichier), comme Ctrl+V.
   coller: () => ipcRenderer.invoke('jacquard:coller'),
   // Mise à jour automatique de l'appli (03/12) : état, et avis quand une version est prête (appliquée à la prochaine ouverture).
@@ -36,5 +39,12 @@ contextBridge.exposeInMainWorld('jacquardDesktop', {
   // Barre de titre de Jacquard (07/12) : la fenêtre est sans barre Windows ; la page dessine la sienne et donne ici les
   // couleurs du thème pour les boutons réduire / agrandir / fermer du système.
   barreTitre: c => ipcRenderer.send('jacquard:barre-titre', { couleur: String(c?.couleur || ''), symboles: String(c?.symboles || '') }),
+  // La page distante peut placer la surface native locale, sans accéder au shell.
+  terminalLocal: {
+    afficher: o => ipcRenderer.invoke('jacquard:terminal-local:afficher', {
+      theme: o?.theme, fil: o?.fil, x: o?.x, y: o?.y, width: o?.width, height: o?.height,
+    }),
+    masquer: () => ipcRenderer.invoke('jacquard:terminal-local:masquer'),
+  },
   version: process.versions.electron,
 });

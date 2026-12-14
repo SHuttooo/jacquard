@@ -164,6 +164,8 @@ try {
   let REG = { essai: { actif: false }, relecture_croisee: { petit_lot_lignes: 1 }, quota: { part_max: 0.15, plancher_jetons: 2000000 }, preuve_avant_correctif: false }; // preuve testée à part (test-lot-base-preuve)
   const P = createPiloteEvolution({ db, runner, autoAm, root, chantiers, dossierEvolution: () => evoDir, reglages: () => REG, classement, typesFournisseurs: () => TYPES,
     executer: async () => { enCoursTests++; maxTests = Math.max(maxTests, enCoursTests); await sleep(15); enCoursTests--; return { code: 0, sortie: 'ok' }; },
+    // Le dépôt jetable vient d’être créé. Simuler un next calme pour isoler la relecture.
+    maintenant: () => Date.now() + 11 * 60_000,
     essaiDemarrage: async () => ({ ok: true, sante: true }),
     appelerMoteur: async o => { appelsP.push(o); return fauxAppeler(reponses, { delai: 120 })(o); } });
   const ficheJ = id => JSON.parse(readFileSync(join(evoDir, `${id}.json`), 'utf8'));
@@ -358,19 +360,27 @@ try {
   // ================================================================== 5. Codage concurrent
   console.log('5. Codage concurrent');
   REG = { ...REG, relecture_croisee: { petit_lot_lignes: 1 }, codage_concurrent: { actif: true, moteurs: ['claude', 'codex'], gravites: ['bloquant'] } };
+  const nextK = join(root, 'data', 'jacquard-next');
+  const contexteK = '\n// contexte 1\n// contexte 2\n// contexte 3\n// contexte 4\n';
+  writeFileSync(join(nextK, 'server', 'a.mjs'), 'export const a = 5;\n' + contexteK);
+  g(['add', 'server/a.mjs'], nextK);
+  g(['commit', '-qm', 'préparer la base des concurrents'], nextK);
   const fK = nouvelleFiche('Deux fichiers à corriger ensemble', 'bloquant');
   const K = P.lancerLot(fK);
   vrai(K.concurrents?.length === 2 && K.concurrents[0].groupe === K.concurrents[1].groupe && db.getThread(K.concurrents[1].thread_id).provider === 'codex', 'fiche bloquante : deux chantiers concurrents (Claude, Codex), même groupe', JSON.stringify(K));
   const [K1, K2] = K.concurrents;
   // Relectures : Codex reproche e.mjs au chantier Claude ; Claude ne reproche rien au chantier Codex.
   reponses = { codex: { texte: 'REMARQUES :\n- [server/e.mjs] valeur 7 arbitraire\nVERDICT : OK', modele: 'gpt-6.2-sol' }, antigravity: { texte: OKT, modele: 'gemini-4-argon-high' }, claude: { texte: OKT, modele: 'claude-sonnet-5' } };
-  const dK1 = chantiers.dirDe(K1.thread_id); writeFileSync(join(dK1, 'server', 'a.mjs'), 'export const a = 7;\n'); writeFileSync(join(dK1, 'server', 'e.mjs'), 'export const e = 7;\n'); g(['add', '-A'], dK1); g(['commit', '-qm', 'claude'], dK1);
+  const dK1 = chantiers.dirDe(K1.thread_id); writeFileSync(join(dK1, 'server', 'a.mjs'), 'export const a = 7;\n' + contexteK); writeFileSync(join(dK1, 'server', 'e.mjs'), 'export const e = 7;\n'); g(['add', '-A'], dK1); g(['commit', '-qm', 'claude'], dK1);
   db.addRun({ project_id: 'jacquard-next', thread_id: K1.thread_id, task_id: K1.task_id, kind: 'tache', provider: 'claude', model: 'opus', modele_exact: 'claude-opus-5-5' }); db.updateTask(K1.task_id, { etat: 'fait' });
   const dK2 = chantiers.dirDe(K2.thread_id); writeFileSync(join(dK2, 'server', 'e.mjs'), 'export const e = 8;\n'); g(['add', '-A'], dK2); g(['commit', '-qm', 'codex'], dK2);
   db.addRun({ project_id: 'jacquard-next', thread_id: K2.thread_id, task_id: K2.task_id, kind: 'tache', provider: 'codex', model: 'gpt-5.5', modele_exact: 'gpt-5.5' }); db.updateTask(K2.task_id, { etat: 'fait' });
   await P.surTache(db.getTask(K1.task_id));
   await attendre(() => P.lot(K1.lot).etat === 'vert' ? 1 : null);
   vrai(P.lot(K1.lot).etat === 'vert', 'premier chantier vert : il attend l’autre (pas livré seul)', P.lot(K1.lot).etat);
+  writeFileSync(join(nextK, 'server', 'a.mjs'), 'export const a = 5;\n' + contexteK + 'export const integration = true;\n');
+  g(['add', 'server/a.mjs'], nextK);
+  g(['commit', '-qm', 'modification indépendante dans next'], nextK);
   await P.surTache(db.getTask(K2.task_id));
   const comp = await attendre(() => db.raw.prepare(`SELECT * FROM evolution_lots WHERE groupe = ? AND compose_de IS NOT NULL`).get(K1.groupe), 10000);
   vrai(!!comp, 'deux versions vertes avec des parties différentes → composition dans un 3e chantier');
@@ -379,6 +389,7 @@ try {
   const nextA = g(['show', 'next:server/a.mjs']), nextE = g(['show', 'next:server/e.mjs']);
   vrai(nextA.includes('a = 7') && nextE.includes('e = 8'), 'meilleures parties : a.mjs du chantier Claude, e.mjs du chantier Codex (moins critiqué)', `${nextA} | ${nextE}`);
   vrai(['abandonne'].includes(P.lot(K1.lot).etat) && P.lot(K2.lot).etat === 'abandonne' && /composition/.test(P.lot(K1.lot).erreur), 'chantiers sources abandonnés et notés (parties reprises dans la composition)');
+  vrai(nextA.includes('export const integration = true;'), 'la composition conserve la modification de next intégrée après le départ des sources', nextA);
   const cK = JSON.parse(L3?.contributions || '{}');
   const parM = Object.fromEntries((cK.code || []).map(x => [x.moteur, x]));
   vrai(parM['claude:']?.parties_gardees.join() === 'server/a.mjs' && parM['codex:']?.parties_gardees.join() === 'server/e.mjs' && parM['codex:'].modele_exact === 'codex:gpt-5.5', 'rapport du lot : parties de code gardées par moteur, avec le modèle exact', JSON.stringify(cK));

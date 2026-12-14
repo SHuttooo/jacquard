@@ -29,8 +29,10 @@ try {
   { const n = fenetreEssai(parisA(3)), j = fenetreEssai(parisA(14)), m = fenetreEssai(parisA(23));
     vrai(n.nuit && heureParis(n.debut) === 0 && parisA(3) - n.debut === 3 * 3600e3 && !j.nuit && heureParis(j.debut) === 7 && parisA(14) - j.debut === 7 * 3600e3 && heureParis(m.debut) === 7, 'fenetreEssai : nuit depuis 0 h, journée depuis 7 h (heure de Paris)'); }
   vrai(ficheEssai({ gravite: 'genant', titre: 'La page des tâches clignote' }) && !ficheEssai({ gravite: 'bloquant', titre: 'La page des tâches clignote' }) && !ficheEssai({ gravite: 'idee', titre: 'x' }), 'seulement les fiches « gênant »');
-  vrai(!ficheEssai({ gravite: 'genant', titre: 'Refus du garde sur git status' }) && !ficheEssai({ gravite: 'genant', titre: 'x', constat: 'à corriger dans config/regles.yaml' }) && !ficheEssai({ gravite: 'genant', titre: 'L’appli Electron du PC ne se lance pas' })
-    && !ficheEssai({ gravite: 'genant', titre: 'x', cause: 'PC' }) && !ficheEssai({ gravite: 'genant', titre: 'executer_sur_pc coupe la sortie' }), 'cause garde, regles.yaml, PC ou Electron (champ ou mots) : écartée');
+  vrai(!ficheEssai({ gravite: 'genant', titre: 'Refus du garde sur git status' }) && !ficheEssai({ gravite: 'genant', titre: 'x', constat: 'à corriger dans config/regles.yaml' })
+    && !ficheEssai({ gravite: 'genant', titre: 'x', cause: 'server/garde.mjs' }), 'cause noyau (refus du garde, regles.yaml, garde.mjs) : écartée');
+  // 08/12 (fiche 9f4ef1d4410f) : exclusion par chemin du noyau, plus par mots ; le code du PC hors noyau passe.
+  vrai(ficheEssai({ gravite: 'genant', titre: 'L’appli Electron du PC ne se lance pas' }) && ficheEssai({ gravite: 'genant', titre: 'x', cause: 'PC' }) && ficheEssai({ gravite: 'genant', titre: 'executer_sur_pc coupe la sortie' }), 'PC, Electron, executer_sur_pc hors noyau : plus écartés');
   vrai(ficheEssai({ gravite: 'genant', titre: 'Il regarde mal les dates' }), '« regarde » ne compte pas comme « garde »');
   vrai(heureParis(Date.parse('2026-12-02T02:00:00Z')) === 3 && heureParis(Date.parse('2026-07-01T12:00:00Z')) === 14, 'heure de Paris lue même quand l’ICU écrit « 03 h » (avant : la nuit n’était jamais reconnue)');
   vrai(/essai:\s*\n\s*actif: true\s*\n\s*par_nuit: 8\b[^\n]*\n\s*par_jour: 2\s*\n\s*simultanes: 1/.test(readFileSync(join(ROOT, 'config', 'jacquard.yaml'), 'utf8')), 'jacquard.yaml › evolution.essai : actif, 8 par nuit (enchaînés, 06/12), 2 par journée, 1 à la fois');
@@ -144,6 +146,10 @@ try {
     const d = await D.verifier();
     vrai(!d.ok && d.etat === 'ko' && !d.controles.mini_tour.ok, `mini-tour, ${cas} : ko (machinerie de Jacquard)`, JSON.stringify(d.controles.mini_tour));
   }
+  vrai(causeEchecTour("bwrap: Can't mount proc on /newroot/proc: Operation not permitted") === 'isolement', 'Refus de montage proc classé à part (isolement), jugé par la sonde native de maj.sh');
+  { const s = createSanteProfonde({ controles: {}, mcp: async () => ({ ok: true, detail: 'ok' }), miniTour: async () => { throw new Error("aucun petit modèle disponible (codex : bwrap: Can't mount proc on /newroot/proc: Operation not permitted)"); } });
+    const d = await s.verifier();
+    vrai(d.ok && d.etat === 'degrade' && /commandes natives Codex/.test(d.controles.mini_tour.raison), 'mini-tour, isolement Codex : dégradé, pas de retour arrière par la santé', JSON.stringify(d.controles.mini_tour)); }
   vrai(causeEchecTour('spawn claude ENOENT') === 'machinerie' && causeEchecTour('rate limit exceeded') === 'fournisseur' && causeEchecTour('erreur inconnue xyz') === 'fournisseur', 'causeEchecTour : machinerie seulement si Jacquard est en cause ; inconnu = fournisseur');
   { const M = createSanteProfonde({ controles: {}, mcp: async () => ({ ok: false, detail: 'pas de réponse à tools/list en 20 s' }), miniTour: async () => { throw new Error('quota'); }, cacheMs: 0 });
     const d = await M.verifier(); vrai(!d.ok && d.etat === 'ko', 'serveur MCP muet : ko même si le mini-tour n’est que dégradé', JSON.stringify(d)); }

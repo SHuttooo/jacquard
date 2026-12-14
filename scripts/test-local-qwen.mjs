@@ -73,6 +73,29 @@ async function tour(p, { history = [{ role: 'system', content: 'sys' }, { role: 
 const p = createOpenAILocal({ url, modele_defaut: 'qwen/qwen3.6-27b' });
 
 try {
+  // Le délai du tour doit aussi couper l'initialisation des outils, avant tout appel au modèle.
+  const controleur = new AbortController();
+  const raison = new Error('délai du tour');
+  let signalerDemarrage, finirPreparation;
+  const demarrage = new Promise(resolve => { signalerDemarrage = resolve; });
+  const preparation = new Promise(resolve => { finirPreparation = resolve; });
+  let ferme = false;
+  const chat = p.chat({
+    history: [{ role: 'user', content: 'go' }],
+    signal: controleur.signal,
+    agent: { localTools: {
+      ...outils(),
+      preparer: () => { signalerDemarrage(); return preparation; },
+      fermer: () => { ferme = true; finirPreparation(); },
+    } },
+  });
+  const resultat = chat.next().then(() => null, e => e);
+  await demarrage;
+  controleur.abort(raison);
+  const fermeAuDelai = ferme;
+  finirPreparation(); // débloque la régression si le pont est resté ouvert
+  check('Le délai ferme le pont MCP pendant son initialisation', fermeAuDelai && await resultat === raison);
+
   // 1. Fonctions pures
   const R = reglagesFenetre(32768);
   check('Fenêtre 32 k : 25 % protégés, gain 5 %, limite 85 %', R.protegerTokens === 8192 && R.gainMinTokens === 1638 && R.limiteTokens === 27853, JSON.stringify(R));

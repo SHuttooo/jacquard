@@ -3,7 +3,7 @@
 // base (table pc_en_attente), visible par l’utilisateur dans « En attente de toi » (un geste d'information qu'il peut écarter
 // avec « Plus besoin » pour l'annuler), et l'agent continue tout de suite.
 //
-// Rejeu : quand l'appli du PC est de nouveau en ligne (sondé toutes les 3 s par server/index.mjs), les demandes non
+// Rejeu : quand l'appli du PC signale son retour, les demandes non
 // expirées sont rejouées DANS L'ORDRE, UNE À LA FOIS :
 //   1. le garde est réinterrogé au moment du rejeu (refus → « refusé par le garde au rejeu », rien n'est lancé) ;
 //   2. l'action repasse par le MÊME chemin serveur que l'appel d'origine (requête interne /api/agent/<action>, jeton de
@@ -68,7 +68,7 @@ export function libelle(action, a = {}) {
  *   reglages: () => ({ expiration_h }), maintenant: () => ms
  * }
  */
-export function createPcEnAttente({ db, attente = null, runner = null, pcEnLigne = () => false, jeuEnCours = () => false, appelInterne, executeur = null, garde, deposerAccord = null, prevenir = () => {}, reglages = () => ({}), maintenant = () => Date.now() }) {
+export function createPcEnAttente({ db, attente = null, runner = null, pcEnLigne = () => false, jeuEnCours = () => false, appelInterne, executeur = null, garde, deposerAccord = null, prevenir = () => {}, surDepot = () => {}, reglages = () => ({}), maintenant = () => Date.now() }) {
   const R = db.raw;
   R.exec(`CREATE TABLE IF NOT EXISTS pc_en_attente (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, project_id TEXT, thread_id TEXT, voie TEXT NOT NULL DEFAULT 'route',
@@ -119,6 +119,7 @@ export function createPcEnAttente({ db, attente = null, runner = null, pcEnLigne
       } catch (e) { console.error('pc-en-attente', e.message); }
     }
     journal({ project_id: from, thread_id: th }, `PC absent : ${lib} mis en attente (PC-${id}, ${h} h)`);
+    surDepot();
     return { en_attente_pc: true, id, expire_le: expire, attente: q ? `Q${q}` : null,
       info: `PC éteint ou appli fermée : demande gardée (PC-${id}${q ? `, visible par l’utilisateur en Q${q}` : ''}), rejouée toute seule quand le PC revient, au plus tard avant ${expire}. Continue ton travail : le résultat arrivera dans ce fil. Ne la redemande pas.` };
   }
@@ -136,7 +137,7 @@ export function createPcEnAttente({ db, attente = null, runner = null, pcEnLigne
   // Expire les demandes trop vieilles et annule celles que l’utilisateur a fermées dans « En attente de toi ». Rien n'est lancé.
   function menage() {
     let n = 0;
-    for (const rec of R.prepare(`SELECT * FROM pc_en_attente WHERE statut = 'attente' ORDER BY id LIMIT 200`).all()) {
+    for (const rec of R.prepare(`SELECT * FROM pc_en_attente WHERE statut = 'attente' ORDER BY id`).all()) {
       const sa = statutAttente(rec);
       if (sa !== 'ouverte') { if (terminer(rec, 'annulee', { annulee: true }, `${entete(rec)} : annulée par l’utilisateur dans « En attente de toi » (rien n’a été lancé sur le PC). Ne la redemande pas sans lui en parler.`, 'annulée par l’utilisateur')) n++; continue; }
       if (Date.parse(rec.expire_le) <= maintenant()) { if (terminer(rec, 'expiree', { expiree: true }, `${entete(rec)} : expirée (${rec.expire_le}) sans que le PC revienne : rien n’a été lancé. Si c’est encore utile, redemande-la ou dis-le à l’utilisateur.`, 'expirée : le PC n’est pas revenu à temps (rien n’a été lancé)')) n++; }
@@ -224,7 +225,7 @@ export function createPcEnAttente({ db, attente = null, runner = null, pcEnLigne
   }
 
   /**
-   * Appelée toutes les quelques secondes (server/index.mjs) : ménage (expiration, annulation) ; quand le PC est en ligne et
+   * Appelée sur événement ou à l'échéance : ménage (expiration, annulation) ; quand le PC est en ligne et
    * que des demandes attendent, une passe de rejeu (reconnexion, ou fin du jeu).
    */
   function tic() {
@@ -238,7 +239,11 @@ export function createPcEnAttente({ db, attente = null, runner = null, pcEnLigne
   }
 
   const lister = ({ statut = null, limite = 50 } = {}) => R.prepare(`SELECT * FROM pc_en_attente ${statut ? 'WHERE statut = ?' : ''} ORDER BY id DESC LIMIT ?`).all(...(statut ? [statut, limite] : [limite]));
-  return { mettreEnAttente, rejouer, tic, menage, lire, lister, enCours: () => !!verrou };
+  function prochaineExpiration() {
+    const date = R.prepare("SELECT min(expire_le) AS date FROM pc_en_attente WHERE statut = 'attente'").get().date;
+    return date == null ? null : Date.parse(date);
+  }
+  return { mettreEnAttente, rejouer, tic, menage, prochaineExpiration, lire, lister, enCours: () => !!verrou };
 }
 
 // ---------- Branchements par défaut (server/index.mjs) ----------

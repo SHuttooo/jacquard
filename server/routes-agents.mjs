@@ -1,3 +1,4 @@
+import { heureSuivante } from './images.mjs';
 // Routes des OUTILS DES AGENTS (/api/agent/<outil>, jeton de l'instance) : tout ce que les agents appellent par le MCP de
 // Jacquard (lancer_fil, demander_permission, lire_fil, chantiers, Google, envois proposés…).
 // Découpage de server/index.mjs (amélioration autonome du 30/11, étape 6) : code recopié tel quel, sans changement de
@@ -53,16 +54,22 @@ import { reponseLirePage, paragraphesCorrespondants } from './lire-page.mjs'; //
 import { NOMS_OUTILS_FILE_NEXT, routeFileNext, refusTourDeployer, noterDeploiement } from './routes-file-next.mjs'; // file de déploiement (03/12)
 import { demandeAttente, messageAbsent } from './pc-en-attente.mjs'; // point C : gestes PC en attente (03/12)
 import { texteContexteFil } from './contexte-fil-ouvert.mjs'; // ouvrir_fil : la demande de l’utilisateur prime, ajouts facultatifs (02/12)
+import { googleDisponible, regimeGoogle, estCleGoogle, listeJson } from './google-partout.mjs'; // Google sans interrupteur par projet (08/12)
 import { estPassageDeMain } from './orchestration.mjs'; // passage de main entre pilotes (fiche 9, 07/12)
+import { TYPES_MESSAGE_FIL, lireMessageEntreFils } from './messages-entre-fils.mjs';
 
 // lire_fil (30/11) : limites de lecture d'un fil. Le compte rendu d'un sous-fil (dernier message de l'agent) est rendu
 // entier jusqu'à « dernier » caractères ; les autres messages sont coupés ; la réponse reste sous « total ».
 export const LIRE_FIL = { dernier: 15000, autres: 2500, court: 1500, total: 40000, ancien: 400, morceau: 20000 };
+const resumeMessage = (m, texte) => {
+  const fil = lireMessageEntreFils(m);
+  return { n: m.id, de: m.author, le: m.created_at, texte, ...(fil ? { message_fil: fil } : {}) };
+};
 /** Un message par morceaux de LIRE_FIL.morceau caractères à partir de « depuis ». Pur. */
 export function morceauMessage(m, depuis = 0) {
   const texte = String(m.content || ''), d = Math.min(texte.length, Math.max(0, Math.floor(Number(depuis) || 0)));
   const part = texte.slice(d, d + LIRE_FIL.morceau), a = d + part.length;
-  return { message: { n: m.id, de: m.author, le: m.created_at, texte: part, de_car: d, a_car: a, total_car: texte.length }, suite: a < texte.length ? a : null };
+  return { message: { ...resumeMessage(m, part), de_car: d, a_car: a, total_car: texte.length }, suite: a < texte.length ? a : null };
 }
 /** Messages d'une lecture de fil, du plus ancien au plus récent, sous la limite totale. Pur. */
 export function rendreMessages(liste, { entiers = new Set(), autres = LIRE_FIL.autres, fil = '' } = {}) {
@@ -77,9 +84,9 @@ export function rendreMessages(liste, { entiers = new Set(), autres = LIRE_FIL.a
   const coupes = [];
   const messages = liste.map((x, i) => {
     const c = String(x.content || '');
-    if (c.length <= lim[i]) return { n: x.id, de: x.author, le: x.created_at, texte: c };
+    if (c.length <= lim[i]) return resumeMessage(x, c);
     coupes.push(x.id);
-    return { n: x.id, de: x.author, le: x.created_at, texte: c.slice(0, lim[i]), coupe: { montre: lim[i], total: c.length, suite: `lire_fil { fil: '${fil}', message: ${JSON.stringify(x.id)}, depuis: ${lim[i]} }` } };
+    return { ...resumeMessage(x, c.slice(0, lim[i])), coupe: { montre: lim[i], total: c.length, suite: `lire_fil { fil: '${fil}', message: ${JSON.stringify(x.id)}, depuis: ${lim[i]} }` } };
   });
   return { messages, ...(coupes.length ? { note_coupe: `${coupes.length} message(s) coupé(s) (champ « coupe ») : pour lire la suite d'un message, lire_fil avec message: n et depuis: le nombre de caractères déjà lus (morceaux de ${LIRE_FIL.morceau}).` } : {}) };
 }
@@ -130,7 +137,7 @@ const preuvesDe = ROOT => (preuvesRoutines ||= createPreuvesRoutines({ dataDir: 
 // Tâche de routine (suivi / extraire-faits) du fil, ou null.
 const tacheRoutine = (db, th, ROUTINES_SUIVI) => { if (!th) return null; try { const t = db.raw.prepare('SELECT id, origine FROM tasks WHERE thread_id = ? ORDER BY id DESC LIMIT 1').get(th); return t && ROUTINES_SUIVI.includes(t.origine) ? t : null; } catch { return null; } };
 
-export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES_TOUR, LOCAL, PC, RETOUR_MAX_TOKENS, ROOT, ROUTINES_SUIVI, RefusHarnais, TOKEN, abs, absence = null, accords, accordsDeploiement, adressesProches, agentQuota, allocationDemandee, allocationEffort, appendFileSync, archive, arrondiPct, attente, autoAm, briefManquant, carte, catalogue, choisirModele, choixModeles, classerDifficulte, cloud, cloudPret, cmdPC, competences, vivants, composerConsigne, compteExiste, compteParDefaut, conf, confPrive, consigneAvecRole, contexte, corbeille, createHarnais, createProjectFlow, creerSousHarnais, db, deciderLieu, decisionDe, decrire, decrireAllocation, deliverMail, demande, demanderAccord, droitsParent, ecrireClassement, enrichirChantiers, erreurBrief, estExterieur, estimerPortee, environnements, etatAcces, eurTexte, executerBac, executeurs, existsSync, gardeBac, getProviders, getRegles, gmail, images, importerConversations, isAbsolute, join, journalGarde, json, lireConfCloud, lireDemandeGarde, lireEnvironnement, lireInstructions, lirePlafond, listeComptes, maj, mkdirSync, modeleParType, normaliserDossiers, noterEmpreinteEnvoi, notifierDemande, orchestration, ownerOf, permissions, piecesEnvoi, prefixeExterieur, promo, quotaSemaineClaude, randomBytes, readBody, readFileSync, readdirSync, realpathSync, referencesImages, refusOccupee, regleDe, relative, remontees, renameSync, renforcer, reponseGoogle, reponsePourAgent, resolve, resoudreFil, reveiller, rmSync, rolesBib, rolesPermanents, routeGoogleApis, routines, runner, selDe, server, spawn, statSync, suiteParDefaut, titresProches, tours, trouverInstructions, verifierDestinataires, verifierDossier, versions, workflows, writeFileSync, yaml, retours = null, pilote = null, brouillon = null, deuxiemeAvis = null, objectifs = null, skillsModule = null, telechargerFn = telechargerFichier }, req, res, { m, p, principal, q, controle, navigateurPC = null }) {
+export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES_TOUR, LOCAL, PC, RETOUR_MAX_TOKENS, ROOT, ROUTINES_SUIVI, RefusHarnais, TOKEN, abs, absence = null, accords, accordsDeploiement, adressesProches, agentQuota, allocationDemandee, allocationEffort, appendFileSync, archive, arrondiPct, attente, autoAm, briefManquant, carte, catalogue, choisirModele, choixModeles, classerDifficulte, cloud, cloudPret, cmdPC, competences, vivants, composerConsigne, compteExiste, compteParDefaut, conf, confPrive, consigneAvecRole, contexte, corbeille, createHarnais, createProjectFlow, creerSousHarnais, db, deciderLieu, decisionDe, decrire, decrireAllocation, deliverMail, demande, demanderAccord, droitsParent, ecrireClassement, enrichirChantiers, erreurBrief, estExterieur, estimerPortee, environnements, etatAcces, eurTexte, executerBac, executeurs, existsSync, gardeBac, getProviders, getRegles, gmail, pourAgent, images, importerConversations, isAbsolute, join, journalGarde, json, lireConfCloud, lireDemandeGarde, lireEnvironnement, lireInstructions, lirePlafond, listeComptes, maj, mkdirSync, modeleParType, normaliserDossiers, noterEmpreinteEnvoi, notifierDemande, orchestration, ownerOf, permissions, piecesEnvoi, prefixeExterieur, promo, quotaSemaineClaude, randomBytes, readBody, readFileSync, readdirSync, realpathSync, referencesImages, refusOccupee, regleDe, relative, remontees, renameSync, renforcer, reponseGoogle, reponsePourAgent, resolve, resoudreFil, reveiller, rmSync, rolesBib, rolesPermanents, routeGoogleApis, routines, runner, selDe, server, spawn, statSync, suiteParDefaut, titresProches, tours, trouverInstructions, verifierDestinataires, verifierDossier, versions, workflows, writeFileSync, yaml, retours = null, pilote = null, brouillon = null, deuxiemeAvis = null, objectifs = null, skillsModule = null, telechargerFn = telechargerFichier }, req, res, { m, p, principal, q, controle, navigateurPC = null }) {
       if (req.headers['x-jacquard-token'] !== TOKEN) return json(res, 403, { error: 'jeton invalide' });
       const b = await readBody(req);
       const from = b._project, th = b._thread;
@@ -144,13 +151,18 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
       // comme bug du harnais (server/remontees.mjs), sans réveiller personne.
       { const fin = res.end.bind(res); res.end = (corps, ...r) => { if (res.statusCode >= 500 && !res._pasBugHarnais) { try { let e = ''; try { e = JSON.parse(String(corps || '{}')).error || ''; } catch { e = String(corps || '').slice(0, 300); } remontees.remonter({ source: 'serveur', outil: action, erreur: `HTTP ${res.statusCode} : ${e || 'erreur interne'}`, arguments: b, from, th }); } catch {} } return fin(corps, ...r); }; }
       // Reprise exacte (lot G, server/etapes-tour.mjs) : un outil à effet déjà réussi dans le tour coupé que ce tour reprend
-      // n'est pas refait ; commencé sans résultat connu, il attend que l'agent ait vérifié. Puis l'appel est noté AVANT de
+      // n'est pas refait ; commencé sans résultat connu, il reste suspendu pendant la reprise. Puis l'appel est noté AVANT de
       // s'exécuter, et son résultat à la réponse.
       if (th && ACTIONS_A_EFFET.has(action)) {
         const d = runner.dejaFaitAvantCoupure?.(th, action, b);
         if (d?.etat === 'ok') return json(res, 409, { error: `Déjà fait avant la coupure de Jacquard (tour ${d.tour}) : ${action} n'est pas refait.${d.resultat ? ` Résultat d'alors : ${d.resultat}` : ''} Passe à la suite.`, deja_fait: true });
-        if (d?.etat === 'inconnu' && d.premiere) return json(res, 409, { error: `${action} avec ces mêmes arguments avait commencé juste avant la coupure de Jacquard (tour ${d.tour}), sans résultat connu. Vérifie d'abord par une lecture s'il a eu lieu ; s'il n'a pas eu lieu, rappelle-le à l'identique : il s'exécutera.`, deja_fait: 'inconnu' });
-        const finEtape = runner.etapeRoute?.(th, action, b) || (() => {});
+        if (d?.etat === 'inconnu') return json(res, 409, { error: `${action} avec ces mêmes arguments avait commencé juste avant la coupure de Jacquard (tour ${d.tour}), sans résultat connu. Vérifie le résultat en lecture seule. Ne répète pas cette action dans la reprise. Si le doute persiste, demande une décision.`, deja_fait: 'inconnu' });
+        let finEtape;
+        try { finEtape = runner.etapeRoute?.(th, action, b) || (() => {}); }
+        catch {
+          res._pasBugHarnais = true;
+          return json(res, 503, {error:"Journal d’étapes indisponible. Action suspendue avant exécution."});
+        }
         const fin = res.end.bind(res);
         res.end = (corps, ...r) => { try { finEtape(res.statusCode < 400, masquerSortie(String(corps ?? ''))); } catch {} return fin(corps, ...r); };
       }
@@ -188,7 +200,9 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'etat_chantiers': {
           if (proprio !== 'proprio') return json(res, 403, { error: 'réservé aux projets de l’utilisateur' });
           // fil_id complet et titre ajoutés (le nom du chantier n'a que 8 caractères) : l'agent enchaîne avec lire_fil.
-          try { return json(res, 200, enrichirChantiers(db, runner.chantiers.etat({ fil: th || null }))); } catch (e) { return json(res, 500, { error: e.message }); }
+          try { const etat = enrichirChantiers(db, runner.chantiers.etat({ fil: th || null }));
+            const lot = th && pilote?.etatLot?.(th);
+            return json(res, 200, lot ? { ...etat, lot_evolution: lot } : etat); } catch (e) { return json(res, 500, { error: e.message }); }
         }
         // Fils de délégation visibles par l'agent (même compte), d'après l'instantané de l'orchestration (vue Manager).
         case 'lister_objectifs': {
@@ -218,12 +232,23 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'livrer_chantier': {
           if (from !== 'jacquard-next' || !th) return json(res, 403, { error: 'livrer_chantier : seulement depuis un fil du projet « Jacquard — évolution »' });
           // Chantier d'un lot du Pilote Évolution : livré par le serveur après ses vérifications (server/pilote-evolution.mjs).
-          { const refus = pilote?.refusLivraison?.(th); if (refus) return json(res, 409, { error: refus }); }
           try {
-            const r = await runner.chantiers.livrer(th, { note: b.note });
-            runner.logActivity({ project_id: from, thread_id: th, agent: 'jacquard', texte: r.ok ? (r.rien ? 'Chantier : rien à livrer' : `Chantier livré dans next (${r.livre} commit(s), ${r.next_avant} → ${r.next_apres})`) : `Livraison du chantier refusée : ${r.erreur}`, detail: r, niveau: r.ok ? 'info' : 'alerte' });
-            if (r.ok && !r.rien) { try { runner.emit({ type: 'chantier_livre', thread_id: th, project_id: from }); } catch {} } // → file next (server/file-next-auto.mjs, 03/12)
-            if (r.ok && !r.rien) { try { const n = attente.fermerCodeLivre(th, `code livré dans next par le chantier (${r.next_apres})`); if (n) r.attentes_fermees = n; } catch {} try { contexte.journal('jacquard-next', `Chantier du fil ${String(th).slice(0, 8)} livré dans next : ${r.next_avant} → ${r.next_apres}${b.note ? ' — ' + String(b.note).slice(0, 200) : ''}`); } catch {} runner.emit({ type: 'version', partie: 'next' }); }
+            const lot = await pilote?.livrerDepuisFil?.(th);
+            if (lot) return json(res, lot.ok ? 200 : 409, lot.ok ? lot : { ...lot, error: lot.erreur });
+            const annoncer = r => {
+              const texte = r.en_file ? `Livraison du chantier mise en file : ${r.erreur}`
+                : r.ok ? (r.rien ? 'Chantier : rien à livrer' : `Chantier livré dans next (${r.livre} commit(s), ${r.next_avant} → ${r.next_apres})`)
+                  : `Livraison du chantier refusée : ${r.erreur}`;
+              runner.logActivity({ project_id: from, thread_id: th, agent: 'jacquard', texte, detail: r, niveau: r.ok || r.en_file ? 'info' : 'alerte' });
+              if (!r.ok || r.rien) return;
+              try { runner.emit({ type: 'chantier_livre', thread_id: th, project_id: from }); } catch {} // → file next
+              try { const n = attente.fermerCodeLivre(th, `code livré dans next par le chantier (${r.next_apres})`); if (n) r.attentes_fermees = n; } catch {}
+              try { contexte.journal('jacquard-next', `Chantier du fil ${String(th).slice(0, 8)} livré dans next : ${r.next_avant} → ${r.next_apres}${b.note ? ' — ' + String(b.note).slice(0, 200) : ''}`); } catch {}
+              runner.emit({ type: 'version', partie: 'next' });
+            };
+            const r = await runner.chantiers.livrer(th, { note: b.note, apresReport: annoncer, attendreIntegration: () => pilote?.attenteLivraison?.(th) });
+            annoncer(r);
+
             return json(res, 200, r);
           } catch (e) { return json(res, 500, { error: e.message }); }
         }
@@ -249,7 +274,7 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
               consigne: passages.length ? "Réponds SEULEMENT d'après ces passages. Après chaque phrase qui s'appuie sur un passage, mets son numéro entre crochets ([2]) ; termine par la liste des numéros cités : « [2] `source`, p. X ». Ce que les passages ne disent pas : dis-le, ne le complète pas de mémoire." : 'Aucun passage ne correspond : reformule (autres mots, synonymes) ou dis que les sources ne le disent pas.',
             });
           }
-          return json(res, 200, db.search(String(b.question || '').split(/\s+/).filter(Boolean).map(w => `"${w.replace(/"/g, '')}"`).join(' ') || '""', { project_id: b.projet || null, limit: 15, inclureSensible: !!db.getProject(from)?.sensible, owner: proprio || '__aucun__' }));
+          return json(res, 200, db.searchArchive(b.question, { project_id: b.projet || null, limit: 15, inclureSensible: !!db.getProject(from)?.sensible, owner: proprio || '__aucun__' }));
         }
         // Import d'un export de conversations dans Brut : le serveur écrit (processus enfant), jamais l'agent. Projets de l’utilisateur seulement.
         case 'importer_conversations': {
@@ -280,7 +305,7 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
               try { r = lireConversation(abs(conf.brut), join(ROOT, 'data', 'conversations-recherche.db'), String(b.fil).trim(), { decalage: b.decalage, limite: Math.min(Number(b.limite) || 100, 200), prive: confPrive(ROOT), tout_voir: toutVoir, apres: b.apres || null, auteur: auteurLu }); }
               catch (e) { return json(res, e.code === 'INTROUVABLE' ? 404 : 400, { error: `${e.message} (fil = la clé « dossier|id » donnée par la routine ou par une recherche)` }); }
               const lus = r.decalage + r.messages.length;
-              { const tr = tacheRoutine(db, th, ROUTINES_SUIVI); if (tr) preuvesDe(ROOT).lectureFil(tr.id, String(b.fil).trim(), { decalage: r.decalage, n: r.messages.length, total: r.total, auteur: auteurLu, apres: b.apres || null }); }
+              { const tr = tacheRoutine(db, th, ROUTINES_SUIVI); if (tr && toutVoir) preuvesDe(ROOT).lectureFil(tr.id, String(b.fil).trim(), { decalage: r.decalage, n: r.messages.length, total: r.total, auteur: auteurLu, apres: b.apres || null }); }
               return json(res, 200, { ...r, ...(lus < r.total ? { suite: { decalage: lus, reste: r.total - lus } } : { fin: true }),
                 ...(b.tout_voir && !toutVoir ? { note: 'tout_voir refusé : réservé aux routines suivi et extraire-faits' } : {}) });
             }
@@ -296,7 +321,7 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
               try {
                 const r = lireLignesBrut(abs(conf.brut), String(b.fichier).trim(), { de: b.de_ligne, a: b.a_ligne, prive: confPrive(ROOT), tout_voir: toutVoir, maxTexte: Math.max(100, Math.min(Number(b.max_car) || 1500, 8000)) });
                 const voulu = Number(b.a_ligne) || r.lignes_du_fichier;
-                preuvesDe(ROOT).lectureFichier(tache.id, String(b.fichier).trim(), { de: r.de, a: r.a });
+                if (toutVoir) preuvesDe(ROOT).lectureFichier(tache.id, String(b.fichier).trim(), { de: r.de, a: r.a });
                 return json(res, 200, { ...r, ...(r.a < Math.min(voulu, r.lignes_du_fichier) ? { suite: { de_ligne: r.a + 1 } } : { fin: true }) });
               } catch (e) { return json(res, e.code === 'INTROUVABLE' ? 404 : 400, { error: e.message }); }
             }
@@ -335,11 +360,11 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'lire_fil': {
           if (!b.fil) return json(res, 400, { error: 'paramètre fil requis (identifiant du fil à relire)' });
           // Id complet, ou préfixe d'au moins 8 caractères s'il est unique (ids courts de etat_chantiers, des journaux…).
-          const rf = resoudreFil(db, b.fil, { filtre: x => !x.incognito && memeCompte(x.project_id) });
+          const rf = resoudreFil(db, b.fil, { filtre: x => memeCompte(x.project_id) && !db.filDeLigneePrivee(x) });
           if (rf?.erreur) return json(res, 400, { error: rf.erreur, ...(rf.candidats ? { candidats: rf.candidats } : {}) });
           const t = rf?.thread || null;
-          if (!t || t.incognito || !memeCompte(t.project_id)) return json(res, 404, { error: 'fil introuvable : utilise l’identifiant complet du fil (ou un préfixe d’au moins 8 caractères) obtenu par lister_fils, chercher_archive ou etat_chantiers' });
-          if (db.getProject(t.project_id)?.sensible && !db.getProject(from)?.sensible) return json(res, 403, { error: 'fil d\'un projet sensible : non lisible depuis ce projet' });
+          if (!t) return json(res, 404, { error: 'fil introuvable : utilise l’identifiant complet du fil (ou un préfixe d’au moins 8 caractères) obtenu par lister_fils, chercher_archive ou etat_chantiers' });
+          if (db.ancestors(t.project_id).some(p => p.sensible) && !db.getProject(from)?.sensible) return json(res, 403, { error: 'fil d\'un projet sensible : non lisible depuis ce projet' });
           const tous = db.listMessages(t.id).filter(x => x.role !== 'evenement');
           // Un message en entier, par morceaux (30/11 : un coordinateur ne lisait que 2 500 caractères du compte rendu d'un
           // sous-fil) : { message: n, depuis: caractère } ; la réponse dit où reprendre.
@@ -731,14 +756,27 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
           if (cible.sensible) return json(res, 403, { error: 'projet sensible : aucun connecteur' });
           const cat = getRegles().connecteurs || {};
           let cur = []; try { cur = JSON.parse(cible.connecteurs || '[]'); } catch {}
-          const nv = new Set(cur); for (const c of b.activer || []) if (cat[c]) nv.add(c); for (const c of b.retirer || []) nv.delete(c);
-          const phrase = `Connecteurs de « ${cible.parent_id ? cible.name : 'Jacquard'} » : ${[...nv].map(c => cat[c]?.nom || c).join(', ') || 'aucun'}`;
-          if (DIFFERE) { const r = accords.deposer({ proprio, from, th, outil: 'connecteurs', input: { projet: cible.id, connecteurs: [...nv] }, phrase, raison: 'changement des connecteurs (accès à tes comptes)', cible: phrase }); return json(res, 200, { ok: false, en_attente: true, demande: r.numero, info: r.texte }); }
-          const d = { id: randomBytes(6).toString('hex'), owner: proprio, project_id: from, thread_id: th, outil: 'connecteurs', input: { projet: cible.id, connecteurs: [...nv] }, phrase, raisons: ['changement des connecteurs (accès à tes comptes)'], suppression: false, cible: phrase, at: new Date().toISOString() };
+          // 08/12 : projet ordinaire = Google disponible partout. Activer un connecteur Google n'y change rien (sauf s'il
+          // était désactivé ici : on le réactive) ; le retirer = le désactiver sur ce projet (connecteurs_off).
+          const reg = regimeGoogle(db, cible.id), partout = reg.partout;
+          const curOff = listeJson(cible.connecteurs_off), nvOff = new Set(curOff);
+          const nv = new Set(cur);
+          for (const c of b.activer || []) { if (!cat[c] && !estCleGoogle(c)) continue; if (partout && estCleGoogle(c)) nvOff.delete(c); else if (cat[c]) nv.add(c); }
+          for (const c of b.retirer || []) { nv.delete(c); if (partout && estCleGoogle(c)) nvOff.add(c); }
+          const memeListe = (a, l) => a.length === l.size && a.every(x => l.has(x));
+          if (memeListe(cur, nv) && memeListe(curOff, nvOff)) {
+            const dejaG = (b.activer || []).filter(c => partout && estCleGoogle(c) && !reg.off.has(c));
+            return json(res, 200, { ok: true, inchange: true, info: dejaG.length ? `${dejaG.map(c => cat[c]?.nom || c).join(', ')} : déjà disponible${dejaG.length > 1 ? 's' : ''} dans tous les projets (aucune carte). S'il manque un droit, l'outil Google le dit et Jacquard dépose lui-même la carte « Reconnecter le compte ».` : 'rien ne change (aucune carte)' });
+          }
+          const offTxt = partout && nvOff.size ? ` ; Google désactivé ici : ${[...nvOff].map(c => cat[c]?.nom || c).join(', ')}` : '';
+          const phrase = `Connecteurs de « ${cible.parent_id ? cible.name : 'Jacquard'} » : ${[...nv].map(c => cat[c]?.nom || c).join(', ') || 'aucun'}${offTxt}`;
+          const entree = { projet: cible.id, connecteurs: [...nv], ...(partout ? { connecteurs_off: [...nvOff] } : {}) };
+          if (DIFFERE) { const r = accords.deposer({ proprio, from, th, outil: 'connecteurs', input: entree, phrase, raison: 'changement des connecteurs (accès à tes comptes)', cible: phrase }); return json(res, 200, { ok: false, en_attente: true, demande: r.numero, info: r.texte }); }
+          const d = { id: randomBytes(6).toString('hex'), owner: proprio, project_id: from, thread_id: th, outil: 'connecteurs', input: entree, phrase, raisons: ['changement des connecteurs (accès à tes comptes)'], suppression: false, cible: phrase, at: new Date().toISOString() };
           const rep = await new Promise(ok => { permissions.set(d.id, { ...d, resolve: ok }); runner.emit({ type: 'permission', permission: d, project_id: from, thread_id: th }); setTimeout(() => ok({ behavior: 'deny', message: 'pas de réponse en 30 min' }), 30 * 60e3); });
           permissions.delete(d.id); runner.emit({ type: 'permission_fin', id: d.id, project_id: from, thread_id: th });
           if (rep.behavior !== 'allow') return json(res, 200, { ok: false, info: rep.message || 'refusé par l’utilisateur' });
-          db.updateProject(cible.id, { connecteurs: [...nv] });
+          db.updateProject(cible.id, { connecteurs: [...nv], ...(partout ? { connecteurs_off: [...nvOff] } : {}) });
           runner.emit({ type: 'project', project: db.getProject(cible.id) });
           runner.logActivity({ project_id: from, thread_id: th, agent: 'jacquard', texte: phrase });
           return json(res, 200, { ok: true, connecteurs: [...nv], info: 'actif dès le prochain message de ce projet' });
@@ -889,10 +927,11 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
           return json(res, r.status, r.corps);
         }
         case 'fournisseurs': {
-          const { list } = getProviders();
+          const { list, pauses = {}, configures = {} } = getProviders();
           // Fournisseurs désactivés sur cette machine (ex. Codex non connecté, Antigravity sans version Linux sur le NAS) : listés aussi.
           const desactives = (yaml('fournisseurs.yaml').fournisseurs || []).filter(f => (LOCAL.fournisseurs || {})[f.id]?.actif === false).map(f => ({ id: f.id, nom: f.nom, type: f.type, repond: false, detail: 'désactivé sur cette machine (config/local.yaml)' }));
-          return json(res, 200, [...desactives, ...await Promise.all(list.map(async pv => { const st = await pv.status().catch(e => ({ ok: false, detail: e.message })); return { id: pv.id, nom: pv.nom, type: pv.type, local: !!pv.local, repond: !!st.ok, detail: st.detail || '', modeles: (st.models || []).slice(0, 20), bloque: runner.blocages?.has?.(pv.id) || false }; }))]);
+          const suspendus = Object.values(configures).filter(f => pauses[f.id]).map(f => ({ ...f, repond: false, pause: pauses[f.id], detail: 'désactivé temporairement' }));
+          return json(res, 200, [...desactives, ...suspendus, ...await Promise.all(list.map(async pv => { const st = await pv.status().catch(e => ({ ok: false, detail: e.message })); return { id: pv.id, nom: pv.nom, type: pv.type, local: !!pv.local, repond: !!st.ok, detail: st.detail || '', modeles: (st.models || []).slice(0, 20), bloque: runner.blocages?.has?.(pv.id) || false }; }))]);
         }
         case 'modele_local': {
           if (agentQuota(from, 'local', 30)) return json(res, 429, { error: 'trop d\'appels au modèle local cette heure-ci' });
@@ -1026,15 +1065,14 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'docker_nas':
         case 'mes_capacites': {
           const { routeNas } = await import('./nas-routes.mjs');
-          const [code, corps] = await routeNas(action, b, { root: ROOT, from, th, proprio, accords, agentQuota, sensible: !!db.getProject(from)?.sensible, db, journalGarde, incognito: !!db.getThread(th)?.incognito });
+          const [code, corps] = await routeNas(action, b, { root: ROOT, base: contexte.projectDir(from), from, th, proprio, accords, agentQuota, sensible: !!db.getProject(from)?.sensible, db, journalGarde, incognito: !!db.getThread(th)?.incognito });
           return json(res, code, corps);
         }
         // Photos de famille (02/12, server/photos-routes.mjs) : pièces jointes Gmail (lecture seule) → projet → Immich.
         case 'telecharger_pieces_jointes':
         case 'immich_importer': {
           const { routePhotos } = await import('./photos-routes.mjs');
-          const conns = new Set(db.ancestors(from).flatMap(pp => { try { return JSON.parse(db.getProject(pp.id)?.connecteurs || '[]'); } catch { return []; } }));
-          const [code, corps] = await routePhotos(action, b, { root: ROOT, from, base: contexte.projectDir(from), gmail, mailPermis: conns.has('mail') || conns.has('gmail'), sensible: !!db.getProject(from)?.sensible, agentQuota, journal: (p, t) => contexte.journal(p, t), ErreurGoogle });
+          const [code, corps] = await routePhotos(action, b, { root: ROOT, from, base: contexte.projectDir(from), gmail, mailPermis: googleDisponible(db, from, 'mail').ok, sensible: !!db.getProject(from)?.sensible, agentQuota, journal: (p, t) => contexte.journal(p, t), ErreurGoogle });
           return json(res, code, corps);
         }
         case 'bibliotheque': {
@@ -1144,10 +1182,11 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'mails': case 'mail': case 'brouillon_mail': case 'agenda': case 'proposer_evenement': {
           // Gmail et Agenda par l'API Google de Jacquard : même chose quel que soit le modèle de l'agent (29/11).
           // Mail : connecteur « mail » (ou « gmail ») du projet ou d'un parent ; agenda : connecteur « agenda ».
-          const conns = new Set(db.ancestors(from).flatMap(pp => { try { return JSON.parse(db.getProject(pp.id)?.connecteurs || '[]'); } catch { return []; } }));
+          // 08/12 : disponible dans tous les projets (le droit du compte est vérifié à l'appel) ; désactivable par projet ;
+          // projet sensible ou d'une autre personne : liste explicite comme avant (server/google-partout.mjs).
           const estAgenda = action === 'agenda' || action === 'proposer_evenement';
-          if (!(estAgenda ? conns.has('agenda') : conns.has('mail') || conns.has('gmail')) || db.getProject(from)?.sensible)
-            return json(res, 403, { error: estAgenda ? 'agenda non activé pour ce projet (Contexte › Connecteurs › Google Agenda)' : 'messagerie non activée pour ce projet (Contexte › Connecteurs › Gmail ou Mail)' });
+          const dispo = googleDisponible(db, from, estAgenda ? 'agenda' : 'mail');
+          if (!dispo.ok) return json(res, 403, { error: dispo.raison, connecteur: dispo.code });
           // Comptes externes (lot D, server/comptes-externes.mjs) : boîte IMAP, agenda CalDAV ou .ics, en lecture seule.
           // Même porte (connecteur du projet, projet non sensible) ; le secret reste dans le serveur.
           const { comptesExternesPartages } = await import('./comptes-externes.mjs');
@@ -1160,8 +1199,11 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
             if (agentQuota(from, 'compte_externe', 120)) return json(res, 429, { error: 'trop de lectures de comptes externes cette heure-ci' });
             try {
               const c = CE.pourConnexion(ext.id);
-              if (action === 'mails') { const { chercherImap } = await import('./imap-lecture.mjs'); return json(res, 200, await chercherImap(c, String(b.requete || ''), b.max)); }
-              if (action === 'mail') { const { lireImap } = await import('./imap-lecture.mjs'); return json(res, 200, await lireImap(c, String(b.id || ''))); }
+              if (ext.type === 'imap') {
+                const { chercherImap, lireImap } = await import('./imap-lecture.mjs');
+                const imap = pourAgent({ chercher: (_, ...args) => chercherImap(c, ...args), lire: (_, id) => lireImap(c, id) }, 'mail');
+                return json(res, 200, action === 'mails' ? await imap.chercher(ext.id, String(b.requete || ''), b.max) : await imap.lire(ext.id, String(b.id || '')));
+              }
               const { evenementsExterne } = await import('./agenda-externe.mjs');
               return json(res, 200, await evenementsExterne(c, { debut: b.debut, fin: b.fin, requete: b.requete, max: b.max }));
             } catch (e) { return json(res, 502, { error: `${ext.nom} : ${String(e.message || e).slice(0, 300)}`, compte: ext.id }); }
@@ -1442,10 +1484,27 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'ecrire_fil': {
           // Message d'un fil à un autre (comme entre les fils d'un projet Claude). Le texte d'un agent n'est jamais un accord de
           // l’utilisateur : il est marqué comme tel. Un message de l’utilisateur peut être joint, recopié depuis la base (jamais reformulé).
-          const cible = db.getThread(String(b.fil || ''));
-          if (!cible || cible.incognito || !memeCompte(cible.project_id)) return json(res, 404, { error: 'fil introuvable' });
+          const cible = b.fil ? db.getThread(String(b.fil)) : null;
+          if (!cible || !memeCompte(cible.project_id) || db.filDeLigneePrivee(cible)) return json(res, 404, { error: 'fil introuvable' });
           if (cible.id === th) return json(res, 400, { error: 'c\'est ton propre fil' });
-          if (db.getProject(cible.project_id)?.sensible && !db.getProject(from)?.sensible) return json(res, 403, { error: 'fil d\'un projet sensible' });
+          const sensibleDest = db.ancestors(cible.project_id).some(p => p.sensible);
+          if (sensibleDest && !db.getProject(from)?.sensible) return json(res, 403, { error: 'fil d\'un projet sensible' });
+          const src = th ? db.getThread(th) : null;
+          const type = b.type ?? null;
+          if (type !== null && (typeof type !== 'string' || !Object.hasOwn(TYPES_MESSAGE_FIL, type))) return json(res, 400, { error: 'type attendu : question, reponse, passation, statut ou escalade' });
+          if (type && (typeof b.texte !== 'string' || !b.texte.trim())) return json(res, 400, { error: 'texte vide : aucun message enregistré' });
+          if (type && (!src || src.project_id !== from || db.filDeLigneePrivee(src))) return json(res, 403, { error: 'fil source non autorisé' });
+          if (type && !sensibleDest && db.ancestors(from).some(p => p.sensible)) return json(res, 403, { error: 'message d’un projet sensible vers un projet non sensible' });
+          if (type && type !== 'passation' && (b.passer_la_main === true || Array.isArray(b.rattacher_sous_fils))) return json(res, 400, { error: 'le transfert explicite de pilotage requiert un message de type passation' });
+          if (type !== 'reponse' && b.repond_a != null) return json(res, 400, { error: 'repond_a est réservé aux messages de type reponse' });
+          let repondA = null;
+          if (type === 'reponse') {
+            repondA = b.repond_a;
+            if (!Number.isSafeInteger(repondA) || repondA < 1) return json(res, 400, { error: 'repond_a : numéro du message reçu, donné par lire_fil' });
+            const recu = db.raw.prepare(`SELECT author, meta FROM messages WHERE id = ? AND thread_id = ? AND role = 'user' AND masque IS NULL`).get(repondA, th);
+            const fil = lireMessageEntreFils(recu);
+            if (!fil || fil.source !== cible.id || fil.type === 'reponse') return json(res, 404, { error: 'message d’origine introuvable pour ce destinataire' });
+          }
           let cite = '';
           if (b.message_proprio) {
             const mm = db.raw.prepare(`SELECT content, created_at FROM messages WHERE thread_id = ? AND author = 'proprio' ORDER BY id DESC LIMIT 1`).get(th);
@@ -1455,13 +1514,28 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
           }
           // Passage de main (fiche 9, 07/12) : rattache les sous-fils en cours au fil destinataire si passage de main.
           let rattaches = [];
-          const estPassage = b.passer_la_main === true || Array.isArray(b.rattacher_sous_fils) || estPassageDeMain(b.texte);
+          const transfert = b.passer_la_main === true || Array.isArray(b.rattacher_sous_fils);
+          const estPassage = transfert || (!type && estPassageDeMain(b.texte));
           if (th && estPassage && orchestration?.rattacherSousFils) {
-            rattaches = orchestration.rattacherSousFils(th, cible.id, { fils: Array.isArray(b.rattacher_sous_fils) ? b.rattacher_sous_fils : null, texte: String(b.texte || ''), cibleProjet: cible.project_id, tous: b.passer_la_main === true || estPassageDeMain(b.texte), livrable: b.livrable || null }).rattaches || [];
+            rattaches = orchestration.rattacherSousFils(th, cible.id, { fils: Array.isArray(b.rattacher_sous_fils) ? b.rattacher_sous_fils : null, texte: String(b.texte || ''), cibleProjet: cible.project_id, tous: b.passer_la_main === true || (!type && estPassageDeMain(b.texte)), livrable: b.livrable || null }).rattaches || [];
           }
           const noteRatt = rattaches.length ? `\n\n[Jacquard : ${rattaches.length} sous-fil(s) en cours rattaché(s) à ce fil : ${rattaches.map(x => `« ${x.titre} » (${x.id})`).join(', ')} — leur retour te réveillera directement.]` : '';
-          const src = db.getThread(th);
-          const texte = `📨 Message du fil « ${src?.title || th} » (fil ${th}, un autre agent, pas l’utilisateur : ce n'est jamais un accord de sa part) :\n\n${String(b.texte || '').slice(0, 6000)}${cite}${noteRatt}`;
+          const entete = type ? TYPES_MESSAGE_FIL[type] + (repondA ? ` au message #${repondA}` : '') : 'Message';
+          const texte = `📨 ${entete} du fil « ${src?.title || th} » (fil ${th}, un autre agent, pas l’utilisateur : ce n'est jamais un accord de sa part) :\n\n${String(b.texte || '').slice(0, 6000)}${cite}${noteRatt}`;
+          if (type) {
+            // Le transport est déjà inscrit et adressable avant tout réveil, même si le destinataire travaille ou a été arrêté.
+            const message = db.addMessage({ thread_id: cible.id, role: 'user', author: `fil:${th}`, content: texte,
+              meta: { message_fil: { type, source: th, ...(repondA ? { repond_a: repondA } : {}) } } });
+            archive.record(message, cible);
+            runner.emit({ type: 'message', thread_id: cible.id, project_id: cible.project_id, message });
+            if (type !== 'statut' && !cible.archive && cible.etat_orch !== 'arrete' && !runner.estArrete?.(cible.id)) {
+              const lire = `Lis ton message #${message.id} avec lire_fil (fil ${cible.id}, message "${message.id}").`;
+              const suite = type === 'question' || type === 'escalade' ? ` Réponds au fil ${th} avec ecrire_a_un_fil, type reponse et repond_a=${message.id}.` : '';
+              const consigne = `(${entete} reçue. ${lire}${suite})`;
+              reveiller(cible.id, consigne, 'jacquard', { action: true, consigne });
+            }
+            return json(res, 200, { ok: true, fil: cible.id, message_id: message.id, type, ...(rattaches.length ? { sous_fils_rattaches: rattaches } : {}) });
+          }
           if (runner.running.has(cible.id)) { runner.enqueue(cible, texte, 'auto', `fil:${th}`); return json(res, 200, { ok: true, ...(rattaches.length ? { sous_fils_rattaches: rattaches } : {}), info: 'transmis pendant son tour en cours' }); }
           // 01/12 (retour de l’utilisateur) : un fil au repos qui reçoit le message travaille par la file de l'orchestration, et SA
           // RÉPONSE revient dans ce fil-ci, qui est réveillé pour la relayer, sans attend_reponse ni rappel à programmer.
@@ -1504,8 +1578,8 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
           // lu par Jacquard (connecteur mail du projet requis, comme lire_mail). Reste une proposition : rien ne part.
           let reponseA = null;
           if (b.reponse_a) {
-            const conns = new Set(db.ancestors(from).flatMap(pp => { try { return JSON.parse(db.getProject(pp.id)?.connecteurs || '[]'); } catch { return []; } }));
-            if (!(conns.has('mail') || conns.has('gmail')) || db.getProject(from)?.sensible) return json(res, 403, { error: 'messagerie non activée pour ce projet (Contexte › Connecteurs › Gmail ou Mail)' });
+            const dispoMail = googleDisponible(db, from, 'mail'); // 08/12 : disponible partout (server/google-partout.mjs)
+            if (!dispoMail.ok) return json(res, 403, { error: dispoMail.raison, connecteur: dispoMail.code });
             try { const x = await reponsePourAgent(gmail, b); b.canal = 'gmail'; b.compte = x.compte; b.destinataires = b.destinataires || x.destinataires; b.objet = b.objet || x.objet; b.texte = x.texte; reponseA = JSON.stringify(x.reponse_a); }
             catch (err) { return reponseGoogle(res, err, { from, th, proprio, compte: b.compte || compteParDefaut() }); }
           }
@@ -1674,12 +1748,14 @@ export async function routesAgents({ DIFFERE, EXECUTEURS, ErreurGoogle, LECTURES
         case 'generer_image': {
           if (proprio !== 'proprio') return json(res, 403, { error: 'abonnements de l’utilisateur : réservé à ses projets' });
           if (db.getProject(from)?.sensible) return json(res, 403, { error: 'projet sensible : la description partirait chez Google ou OpenAI, refusé' });
-          if (agentQuota(from, 'image', 20)) return json(res, 429, { error: 'trop d\'images cette heure-ci : demande à l’utilisateur' });
+          { const lim = images.reglagesAgents?.().limite_horaire_agents || 0; // 0 = pas de plafond maison (13/12)
+            if (lim > 0 && agentQuota(from, 'image', lim)) { const h = heureSuivante(); return json(res, 429, { error: `plafond de ${lim} images par heure réglé par l’utilisateur (page Images › Réglages) atteint pour ce projet ; nouvel essai possible à ${h}. Ce n'est pas une question pour l’utilisateur : programme un réveil vers ${h} et reprends seul, ou continue le reste du travail d'ici là.`, reprendre_a: h }); } }
           try {
             const refs = referencesImages(b.references, { owner: proprio, project_id: from });
-            const { image, fin } = images.generer({ owner: proprio, project_id: from, thread_id: th, prompt: b.description || b.prompt, fournisseur: b.fournisseur || 'auto', references: refs, parent_id: b.retouche_de || null });
+            const { image, fin, enFile } = images.generer({ owner: proprio, project_id: from, thread_id: th, prompt: b.description || b.prompt, fournisseur: b.fournisseur || 'auto', references: refs, parent_id: b.retouche_de || null });
             if (b.attendre === false) return json(res, 200, { id: image.id, statut: 'en_cours', note: 'Elle apparaîtra dans la bibliothèque d\'images (menu Images).' });
-            const r = await fin;
+            const r = await Promise.race([fin, (enFile || new Promise(() => {})).then(f => ({ statut: 'en_file', ...f }))]);
+            if (r.statut === 'en_file') return json(res, 202, { id: image.id, statut: 'en_file', reprendre_a: r.reprendre_a, note: `Limite de l'abonnement atteinte : l'image est en file et repartira seule (${r.note}). Elle apparaîtra dans la bibliothèque d'images. Ne la redemande pas et ne demande rien à l’utilisateur ; continue le reste du travail.` });
             if (r.statut !== 'pret') return json(res, 502, { error: r.erreur || 'échec de la génération', id: r.id });
             return json(res, 200, { id: r.id, fournisseur: r.fournisseur_nom, fichier: `${images.dossier}/${r.fichier}`.replace(/\\/g, '/'), lien_pour_proprio: `[voir l'image](#/images/${r.id})`, note: 'Rangée dans la bibliothèque d\'images. Donne le lien à l’utilisateur ; pour une variante, rappelle generer_image avec references: ["' + r.id + '"].' });
           } catch (e) { return json(res, 400, { error: e.message }); }

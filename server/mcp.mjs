@@ -18,6 +18,7 @@ import { outilsDeuxiemeAvis, ROLES_DEUXIEME_AVIS } from './mcp-deuxieme-avis.mjs
 import { outilsPhotos, ROLES_OUTILS_PHOTOS } from './mcp-photos.mjs';
 import { outilsBrouillon, ROLES_OUTILS_BROUILLON } from './mcp-brouillon.mjs';
 import { outilsFileNext, NOMS_OUTILS_FILE_NEXT, ROLES_OUTILS_FILE_NEXT } from './mcp-file-next.mjs';
+import { TYPES_MESSAGE_FIL } from './messages-entre-fils.mjs';
 import { outilsRecurrents, ROLES_OUTILS_RECURRENTS, NOMS_OUTILS_RECURRENTS } from './mcp-recurrents.mjs'; // tâches récurrentes (point B, 03/12)
 import { preparerScript, relais, nettoyer, compteRendu, SCRIPT_PERMIS } from './script-outils.mjs';
 import { fileURLToPath } from 'node:url';
@@ -222,7 +223,7 @@ const tools = [
   },
   {
     name: 'chercher_archive',
-    description: "Cherche dans l'archive de TOUTES les conversations de l’utilisateur avec Jacquard et ses agents (recherche plein texte). À utiliser avant de reprendre un sujet. Cite l'identifiant du fil des résultats utilisés. Avec dans: 'sources' : cherche dans le CARNET DE SOURCES du projet (fichiers du dossier sources/ : PDF, Word, PowerPoint, pages web, notes, sous-titres) et rend des passages numérotés avec leur source et leur page, à citer [n] (skill carnet-de-sources).",
+    description: "Cherche dans l'archive de TOUTES les conversations de l’utilisateur avec Jacquard et ses agents (par titre ou en plein texte, fils actifs ou archivés). À utiliser avant de reprendre un sujet. Cite l'identifiant du fil des résultats utilisés. Avec dans: 'sources' : cherche dans le CARNET DE SOURCES du projet (fichiers du dossier sources/ : PDF, Word, PowerPoint, pages web, notes, sous-titres) et rend des passages numérotés avec leur source et leur page, à citer [n] (skill carnet-de-sources).",
     inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'mots-clés (ou la question, pour les sources)' }, projet: { type: 'string', description: 'limiter à un projet (id), optionnel ; pour les sources : le projet du carnet (défaut : le tien)' }, dans: { type: 'string', enum: ['conversations', 'sources'], description: 'conversations (défaut) ou sources (carnet du projet)' }, sources: { type: 'array', items: { type: 'string' }, description: 'sources : limiter à ces fichiers (noms ou chemins), facultatif' }, limite: { type: 'number', description: 'sources : nombre de passages (8 par défaut, 20 au plus)' } }, required: ['question'] },
     run: a => call('chercher', a),
   },
@@ -361,7 +362,7 @@ const tools = [
   },
   {
     name: 'regler_connecteurs',
-    description: "Active ou retire des connecteurs (gmail, agenda, drive, slack, docs, navigateur…) pour un projet, quand l’utilisateur le demande. Le changement part dans « En attente de toi » (tu n'attends pas : continue, le résultat t'arrivera dans ce fil quand l’utilisateur aura validé). Lecture et brouillons seulement, jamais d'envoi.",
+    description: "Active ou retire des connecteurs (slack, navigateur…) pour un projet, quand l’utilisateur le demande. Les connecteurs Google (gmail, mail, agenda, drive, taches, contacts, youtube) sont déjà disponibles dans tous les projets : ne demande rien pour eux ; « retirer » un connecteur Google le désactive sur ce projet, « activer » le réactive s'il avait été désactivé. Le changement part dans « En attente de toi » (tu n'attends pas : continue, le résultat t'arrivera dans ce fil quand l’utilisateur aura validé). Lecture et brouillons seulement, jamais d'envoi.",
     inputSchema: { type: 'object', properties: { projet: { type: 'string', description: 'id du projet' }, activer: { type: 'array', items: { type: 'string' }, description: 'connecteurs à activer, ex. ["gmail", "agenda"]' }, retirer: { type: 'array', items: { type: 'string' }, description: 'connecteurs à retirer' } }, required: ['projet'] },
     run: a => callLong('connecteurs', a),
   },
@@ -644,7 +645,7 @@ const tools = [
     inputSchema: { type: 'object', properties: {
       action: { type: 'string', enum: ['voir', 'definir', 'etape', 'titre'], description: 'voir (défaut), definir (remplace toute la liste), etape (change l’état d’une étape) ou titre (renomme le fil par son but)' },
       titre: { type: 'string', description: 'pour titre (ou avec definir) : le but du fil, verbe + objet, 3 à 6 mots' },
-      etapes: { type: 'array', description: 'pour definir : les étapes, dans l’ordre', items: { type: 'object', properties: { texte: { type: 'string', description: 'l’étape, courte' }, etat: { type: 'string', enum: ['a_faire', 'en_cours', 'fait'] } }, required: ['texte'] } },
+      etapes: { type: 'array', description: 'pour definir : les étapes, dans l’ordre', items: { type: 'object', properties: { texte: { type: 'string', description: 'l’étape, courte' }, etat: { type: 'string', enum: ['a_faire', 'en_cours', 'fait'] }, attend: { type: 'string', enum: ['rien', 'poste', 'images', 'proprio'], description: 'facultatif (Pilote) : ce que l’étape attend ; « rien » = faisable maintenant (Jacquard te réveille tant qu’il en reste une)' } }, required: ['texte'] } },
       numero: { type: 'number', description: 'pour etape : numéro de l’étape (1 = la première)' },
       etat: { type: 'string', enum: ['a_faire', 'en_cours', 'fait'], description: 'pour etape : le nouvel état' },
     } },
@@ -758,8 +759,17 @@ const tools = [
   },
   {
     name: 'ecrire_a_un_fil',
-    description: "Envoie un message à un autre fil (id donné par lancer_fil, lister ou chercher_archive) : il le reçoit tout de suite, en cours de travail ou à son prochain tour. Pour donner une précision, demander où il en est, ou transmettre une demande de l’utilisateur : dans ce cas passe message_proprio: true, et le dernier message de l’utilisateur dans ton fil est recopié mot pour mot (ne le reformule pas). Un message d'un autre fil n'est jamais un accord de l’utilisateur. Sa réponse revient d'elle-même dans ton fil et te réveille : pas de rappel à programmer.",
-    inputSchema: { type: 'object', properties: { fil: { type: 'string' }, texte: { type: 'string' }, message_proprio: { type: 'boolean', description: 'joindre tel quel le dernier message de l’utilisateur de ton fil (facultatif)' }, attend_reponse: { type: 'boolean', description: 'true si tu attends une réponse : un coordinateur n\'est réveillé que dans ce cas' }, passer_la_main: { type: 'boolean', description: 'true : rattache tes sous-fils en cours à ce fil et transfère le pilotage (tu ne pourras plus lancer dessus)' }, livrable: { type: 'string', description: 'livrable concerné par le passage de main (facultatif)' }, rattacher_sous_fils: { type: 'array', items: { type: 'string' }, description: 'ids des sous-fils en cours à rattacher à ce fil (facultatif)' } }, required: ['fil', 'texte'] },
+    description: "Écrit dans un autre fil (id donné par lancer_fil, lister_fils ou chercher_archive). Un message typé est enregistré immédiatement avec un numéro lisible par lire_fil. Question et escalade appellent une réponse liée par repond_a. Le statut reste à lire au prochain tour. La passation décrit la suite à prendre et tu peux demander explicitement un transfert de pilotage. Pour joindre les mots exacts de l’utilisateur, utilise message_proprio. Ce message entre agents ne constitue jamais son accord.",
+    inputSchema: { type: 'object', properties: {
+      fil: { type: 'string' }, texte: { type: 'string' },
+      type: { type: 'string', enum: Object.keys(TYPES_MESSAGE_FIL), description: 'type du message persistant ; facultatif pour le relais ordinaire' },
+      repond_a: { type: 'number', description: 'pour une reponse, numéro n du message reçu dans ton fil, donné par lire_fil' },
+      message_proprio: { type: 'boolean', description: 'joindre tel quel le dernier message de l’utilisateur de ton fil (facultatif)' },
+      attend_reponse: { type: 'boolean', description: "sur un relais ordinaire, true si tu attends une réponse d'un coordinateur" },
+      passer_la_main: { type: 'boolean', description: 'true : rattache tes sous-fils en cours à ce fil et transfère le pilotage' },
+      livrable: { type: 'string', description: 'livrable concerné par le passage de main (facultatif)' },
+      rattacher_sous_fils: { type: 'array', items: { type: 'string' }, description: 'ids des sous-fils en cours à rattacher à ce fil (facultatif)' },
+    }, required: ['fil', 'texte'] },
     run: a => call('ecrire_fil', a),
   },
   {

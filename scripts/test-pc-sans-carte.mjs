@@ -58,7 +58,9 @@ console.log('test-pc-sans-carte (lectures) : OK');
   const RP = [{ outil: 'executer_sur_pc', prefixe: 'git push origin proto/socle', projet: 'astrolab' }];
   const oro = { id: 'astrolab', kind: 'code' };
   assert.equal(cartePC({ cmd: q254, projet: oro, niveau: 'execution', regles: RP }).carte, false);
-  assert.equal(cartePC({ cmd: 'git push origin autre', projet: oro, niveau: 'execution', regles: RP }).carte, true);
+  // 08/12-c (Q282) : une branche de travail n'a plus de carte d'office ; le garde du PC vérifie que le remote est la forge.
+  assert.equal(cartePC({ cmd: 'git push origin autre', projet: oro, niveau: 'execution', regles: RP }).carte, false);
+  assert.equal(cartePC({ cmd: 'git push origin main', projet: oro, niveau: 'execution', regles: RP }).carte, true);
   assert.equal(cartePC({ cmd: 'git push origin proto/socle; Remove-Item x', projet: oro, niveau: 'execution', regles: RP }).carte, true);
   assert.equal(cartePC({ cmd: 'git push -f origin proto/socle', projet: oro, niveau: 'execution', regles: RP }).carte, true);
   console.log('test-pc-sans-carte (push branche) : OK');

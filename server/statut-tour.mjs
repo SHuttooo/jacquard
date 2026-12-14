@@ -20,9 +20,10 @@ export function statutFinTour(der) {
   let meta = {};
   try { meta = typeof der?.meta === 'string' ? JSON.parse(der.meta || '{}') || {} : der?.meta || {}; } catch {}
   const contenu = String(der?.content || '');
-  const echec = !!meta.echec;
+  // Compatibilité avec les erreurs fournisseur enregistrées sans meta.echec.
+  const echec = !!meta.echec || /^⚠️ (?:Erreur \(|Aucun modèle)/m.test(contenu);
   const coupe = meta.interrompu || (/⏹ (Interrompu|Arrêté)/.test(contenu) ? 'arret' : null);
-  const pasFini = !echec && !coupe && meta.fin?.statut === 'pas_fini';
+  const pasFini = !echec && !coupe && (meta.fin?.statut === 'pas_fini' || !!meta.preuve?.impossible || !!meta.preuve?.en_cours);
   const lignes = contenu.split('\n').map(l => l.trim()).filter(l => l && !/^⚠️ Aucun modèle/.test(l));
   const ligne = (coupe ? lignes.filter(l => /^(⏹|⏸)/.test(l)).join(' ') : pasFini ? lignes.filter(l => /^(>\s*)?(⚠|⏸)/.test(l)).join(' ') : '') || lignes[0] || (echec ? 'Aucun modèle n’a pu répondre.' : 'Le travail est fini.');
   return {

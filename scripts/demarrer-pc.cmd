@@ -1,11 +1,11 @@
 @echo off
 rem Demarre une instance Jacquard IMPORTEE sur le PC (scripts\importer.mjs) : port de config\local.yaml (8445 par defaut).
-rem   scripts\demarrer-pc.cmd [dossier de l'instance]     defaut : %USERPROFILE%\Documents\Projets\jacquard-pc-essai
+rem   scripts\demarrer-pc.cmd [dossier de l'instance]     defaut : %USERPROFILE%\Jacquard\pc\jacquard-pc-essai
 rem Docker Desktop si l'instance a ete importee avec --machine pc-docker et que docker est la ; sinon node directement.
 rem (cmd + npm.cmd : PowerShell bloque npm.ps1.) Arret : Ctrl+C, ou scripts\arreter-pc.cmd.
 setlocal
 set "CIBLE=%~1"
-if "%CIBLE%"=="" set "CIBLE=%USERPROFILE%\Documents\Projets\jacquard-pc-essai"
+if "%CIBLE%"=="" set "CIBLE=%USERPROFILE%\Jacquard\pc\jacquard-pc-essai"
 if not exist "%CIBLE%\server\instance.mjs" ( echo Pas une instance Jacquard portable : %CIBLE% & exit /b 1 )
 if not exist "%CIBLE%\data\instance.json" ( echo Pas d'instance importee ici : lance d'abord node scripts\importer.mjs & exit /b 1 )
 findstr /b /c:"machine: pc-docker" "%CIBLE%\config\local.yaml" >nul 2>nul

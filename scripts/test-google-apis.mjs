@@ -236,7 +236,8 @@ try {
   const connecterServeur = async (id, services) => { const c = await f(`/api/mail/${id}/connexion`, { method: 'POST', body: { services } }); if (!c.url) return c; const ac = accepter(c.url, id); await fetch(`${B}/oauth/google?code=${ac.code}&state=${encodeURIComponent(ac.state)}`); return { ...c, scope: ac.scope }; };
 
   let x = await agent('drive_chercher', { requete: 'budget' }, fil.id, pr.id);
-  check('Drive sans connecteur « drive » du projet : refus clair', x._code === 403 && /Connecteurs|non activé/.test(x.error), JSON.stringify(x));
+  // 08/12 (fix/google-sans-interrupteur-projet) : plus d'interrupteur par projet, Google disponible partout (scripts/test-google-partout.mjs).
+  check('Drive sans case cochée sur le projet : plus de refus « non activé » (disponible partout)', x._code !== 403 && !/non activé/.test(x.error || ''), JSON.stringify(x));
   await f(`/api/projects/${pr.id}`, { method: 'PATCH', body: { connecteurs: ['drive', 'taches', 'contacts', 'youtube'] /* catalogue : Tâches, Contacts, YouTube s'activent par projet (intégration 29/11) */ } });
   x = await agent('drive_chercher', { requete: 'budget' }, fil.id, pr.id);
   check('Sans client Google : carte unique « créer le client » (pas de silence)', x._code === 409 && x.google === 'client_absent', JSON.stringify(x));

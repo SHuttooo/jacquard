@@ -77,6 +77,9 @@ const attendre = ms => new Promise(r => { const t = setTimeout(r, ms); reveils.p
     for (let i = 0; i < 40 && lignes.length < 2; i++) await attendre(100);
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'l1', content: 'a' }, { type: 'tool_result', tool_use_id: 'l2', content: 'b' }] } });
     texte = 'lot:avant=' + avant + ' apres=' + (lignes.length - 1) + ' ' + lignes.slice(1).join('|');
+  } else if (/ZZIMMEDIAT/.test(p)) {
+    for (let i = 0; i < 300 && lignes.length < 2; i++) await attendre(100);
+    texte = 'immediat:' + lignes.slice(1).join('|');
   } else if (/ZZLONG/.test(p)) { await new Promise(r => setTimeout(r, 60000)); texte = 'fini'; }
   else { if (/ZZLENT/.test(p)) await new Promise(r => setTimeout(r, 1500)); texte = 'recu:' + (p.match(/ZZ\\w+/g) || []).join(',') + ' lignes:' + lignes.length; }
   out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: texte } } });
@@ -124,10 +127,11 @@ const fa = join(bin, 'agy'); writeFileSync(fa, fauxAgy); chmodSync(fa, 0o755);
 const portLibre = () => new Promise(r => { const x = http.createServer().listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
 const PORT = await portLibre(), B = `http://127.0.0.1:${PORT}`;
 const HOME = join(dir, 'home'); mkdirSync(HOME);
+const TOKEN = 'test-file-messages';
 let srv = null, errSrv = '';
 const demarrer = async () => {
   srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'server', 'index.mjs')], {
-    env: { ...process.env, HOME, USERPROFILE: HOME, PATH: bin + delimiter + process.env.PATH, JACQUARD_TEST_DIR: dir, JACQUARD_PORT: String(PORT), JACQUARD_TEST_AGY: fa, JACQUARD_ACCORDS_RELANCER: '0' },
+    env: { ...process.env, HOME, USERPROFILE: HOME, PATH: bin + delimiter + process.env.PATH, JACQUARD_TEST_DIR: dir, JACQUARD_TEST_TOKEN: TOKEN, JACQUARD_PORT: String(PORT), JACQUARD_TEST_AGY: fa, JACQUARD_ACCORDS_RELANCER: '0' },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   srv.stderr.on('data', d => { errSrv += d; });
@@ -145,6 +149,54 @@ try {
   await demarrer();
   const pr = (await f('/api/projects', { method: 'POST', body: { name: 'File R15', rediger: false } })).project;
   const nouveau = async () => { rmSync(join(dir, 'demarre'), { force: true }); return (await f('/api/threads', { method: 'POST', body: { project_id: pr.id } })).id; };
+
+  // Trois relais restent en file pendant que le faux Claude attend un message sur son entrée, sans outil.
+  {
+    const t = await nouveau(), origine = await nouveau();
+    await f(`/api/threads/${t}/messages`, { method: 'POST', body: { text: 'ZZIMMEDIAT', sel: 'claude:haiku' } });
+    if (!await occupe()) throw new Error('Le faux Claude doit être en cours pour tester les relais');
+    for (let n = 1; n <= 3; n++) {
+      const r = await fetch(B + '/api/agent/ecrire_fil', { method: 'POST', headers: { 'content-type': 'application/json', 'x-jacquard-token': TOKEN },
+        body: JSON.stringify({ _project: pr.id, _thread: origine, fil: t, texte: ('Contenu de test ' + n + '\n').repeat(5) }) });
+      if (!r.ok) throw new Error(`Relais ${n} refusé : ${r.status} ${await r.text()}`);
+    }
+    const d = await fil(t);
+    if (!d.occupe || d.attente.length !== 3) throw new Error('Trois relais doivent être visibles pendant le tour');
+    const id = d.attente[1].id;
+    if (process.argv.includes('--ui')) {
+      const { chromium } = await import('playwright');
+      const browser = await chromium.launch({ executablePath: process.env.JACQUARD_CHROMIUM });
+      try {
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+        const [name, value] = cookie.split('=');
+        await page.context().addCookies([{ name, value, url: B }]);
+        await page.goto(`${B}/#/p/${pr.id}/t/${t}`);
+        const lignes = page.locator('.m-attente-auto');
+        const ligne = lignes.nth(1);
+        const resume = ligne.locator('summary');
+        const contenu = ligne.locator('.m-attente-auto-texte');
+        await lignes.nth(2).waitFor();
+        for (const width of [1440, 390]) {
+          await page.setViewportSize({ width, height: 900 });
+          const boites = await lignes.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+          check(`Trois lignes compactes à ${width} px`, boites.length === 3 && boites[2].bottom - boites[0].top < 115 && boites.every(b => b.height <= 35 && b.right <= width));
+          check('Contenu masqué par défaut', !await contenu.isVisible());
+          await resume.click();
+          check('Clic : seul le détail choisi est visible', await contenu.isVisible() && await page.locator('.m-attente-auto details[open]').count() === 1);
+          await resume.click();
+          check('Second clic : détail replié', !await contenu.isVisible());
+        }
+        await ligne.getByRole('button', { name: 'Envoyer maintenant' }).click();
+      } finally { await browser.close(); }
+    } else {
+      const r = await f(`/api/threads/${t}/messages`, { method: 'POST', body: { attente_id: id } });
+      check('Envoyer maintenant : accepté par la route des messages', r.status === 200 && r.mode === 'livre', JSON.stringify(r));
+    }
+    const m = await reponses(t, 2), apres = await fil(t);
+    check('Seul le relais choisi atteint le tour courant et garde son auteur',
+      /^immediat:/.test(m[0]?.content || '') && m[0].content.includes('Contenu de test 2') && !/Contenu de test [13]/.test(m[0].content) &&
+      apres.messages.some(x => metaDe(x).attente_id === id && x.author === `fil:${origine}` && metaDe(x).lu_en_route));
+  }
 
   // 1. Claude : injecté pendant l'outil, puis « lu » ; annulation après livraison → 409.
   {

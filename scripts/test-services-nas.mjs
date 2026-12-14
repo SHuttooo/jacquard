@@ -207,8 +207,80 @@ const { declarationsDepuis } = await imp('services-cles.mjs');
 const cles = Object.values(declarationsDepuis(ROOT).services).map(s => s.id).filter(id => !ACTIONS[id]);
 check('MCP : enum des services = config (NAS), puis services par clé API déclarés (lot D)', JSON.stringify(enumS.slice(0, nN)) === JSON.stringify(Object.keys(ACTIONS)) && JSON.stringify(enumS.slice(nN)) === JSON.stringify(cles), JSON.stringify(enumS));
 
+// Parcours de la route réelle, sans réseau, sans profil personnel.
+{
+  const { routeNas } = await imp('nas-routes.mjs');
+  const { randomUUID } = await import('node:crypto');
+  const photo = randomUUID(), album = randomUUID(), appels = [], cartes = [];
+  let jours = 30, active = true;
+  const cle = randomUUID();
+  const clientNas = createServicesNas({ root: ROOT,
+    cles: { paperless: { cle }, immich: { cle }, n8n: { cle }, audiobookshelf: { cle }, qbittorrent: { utilisateur: randomUUID(), mot_de_passe: cle } },
+    fetchImpl: async (url, opts) => {
+      const p = new URL(url).pathname;
+      const body = opts.body instanceof FormData ? opts.body : opts.headers['content-type'] === 'application/json' ? JSON.parse(opts.body) : null;
+      appels.push({ p, methode: opts.method, body });
+      if (p === '/api/v2/auth/login') return new Response('Ok.', { headers: { 'set-cookie': 'SID=' + cle + '; HttpOnly' } });
+      if (p === '/api/v2/torrents/info' && opts.headers.cookie === 'SID=' + cle) return Response.json([{ name: 'test' }]);
+      if (p === '/api/libraries' && opts.headers.authorization === 'Bearer ' + cle) return Response.json({ libraries: [{ name: 'test' }] });
+      if (p === '/api/v1/workflows' && opts.headers['x-n8n-api-key'] === cle) return Response.json({ data: [{ name: 'test' }] });
+      if (p === '/api/documents/post_document/') return Response.json(randomUUID());
+      if (p === '/api/documents/12/') return Response.json({ id: 12, tags: [1, 2], title: 'test' });
+      if (p === '/api/server/config') return Response.json({ trashDays: jours });
+      if (p === '/api/server/features') return Response.json({ trash: active });
+      if (p === '/api/assets/' + photo || p === '/api/assets') return Response.json({ id: photo });
+      if (p === '/api/albums/' + album + '/assets') return Response.json([{ id: photo, success: true }]);
+      throw Error('requête inattendue');
+    } });
+  const ctx = { root: ROOT, clientNas, base: ROOT, agentQuota: () => false, accords: { deposer(c) { cartes.push(c); return { numero: cartes.length }; } } };
+  const faire = (service, action, args = {}) => routeNas('services_nas', { service, action, ...args }, ctx);
+  for (const [service, action, liste] of [['qbittorrent', 'torrents', 'torrents'], ['n8n', 'workflows', 'workflows'], ['audiobookshelf', 'bibliotheques', 'bibliotheques']]) {
+    const [code, r] = await faire(service, action);
+    check(service + ' lecture authentifiée', code === 200 && r[liste]?.[0].nom === 'test');
+    await rejette(service + ' guide SSH', createServicesNas({ root: ROOT, cles: {} }).lire(service, action), /ajouter-cle.sh/);
+  }
+  async function libre(service, action, args, methode, attendu) {
+    const [code, r] = await faire(service, action, args);
+    const dernier = appels.at(-1);
+    check(service + ' ' + action + ' libre', code === 200 && r.ok && !cartes.length && dernier.methode === methode &&
+      (attendu ? JSON.stringify(dernier.body) === JSON.stringify(attendu) : dernier.body?.get('document').name === 'test.pdf'));
+  }
+  await libre('paperless', 'etiqueter', { id: '12', ajouter: [3], retirer: [2] }, 'PATCH', { tags: [1, 3] });
+  await libre('paperless', 'modifier', { id: 12, titre: 'test', correspondant: 1, type_document: 2, date: '2026-12-13', owner: 9 }, 'PATCH', { title: 'test', correspondent: 1, document_type: 2, created_date: '2026-12-13' });
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const tmp = mkdtempSync(join((await import('node:os')).tmpdir(), 'nas-doc-'));
+  try {
+    ctx.base = tmp;
+    writeFileSync(join(tmp, 'test.pdf'), '%PDF-test');
+    await libre('paperless', 'deposer', { chemin: 'test.pdf' }, 'POST');
+    check('dépôt hors projet refusé', (await faire('paperless', 'deposer', { chemin: '../test.pdf' }))[0] === 400);
+  } finally { rmSync(tmp, { recursive: true }); }
+  for (const valeur of [true, false]) await libre('immich', 'favori', { id: photo, valeur }, 'PUT', { isFavorite: valeur });
+  await libre('immich', 'archiver', { id: photo }, 'PUT', { visibility: 'archive' });
+  await libre('immich', 'desarchiver', { id: photo }, 'PUT', { visibility: 'timeline' });
+  await libre('immich', 'decrire', { id: photo, description: 'test' }, 'PUT', { description: 'test' });
+  for (const action of ['ajouter_album', 'retirer_album']) await libre('immich', action, { id: photo, album_id: album }, action === 'ajouter_album' ? 'PUT' : 'DELETE', { ids: [photo] });
+  for (const [service, id] of [['paperless', 12], ['immich', photo]]) {
+    const avant = appels.length;
+    for (const action of ['vider_corbeille', 'utilisateurs', 'reglages', 'cles', 'supprimer']) check(service + ' refuse ' + action + ' forcé', (await faire(service, action, { id, force: true }))[0] === 400 && appels.length === avant);
+    const [, r] = await faire(service, 'supprimer', { id, accord: true });
+    const carte = cartes.at(-1);
+    check(service + ' attend un clic', r.en_attente && carte.suppression && carte.outil === 'service_nas_ecrire' && carte.input.id === id && appels.slice(avant).every(x => x.methode === 'GET'));
+    if (service === 'immich') {
+      jours = 12;
+      await rejette('délai court refusé', clientNas.ecrire(carte.input), /30 jours/);
+      jours = 30; active = false;
+      await rejette('corbeille désactivée refusée', clientNas.ecrire(carte.input), /30 jours/);
+      active = true;
+    }
+    await clientNas.ecrire(carte.input);
+    const d = appels.at(-1);
+    check(service + ' corbeille seule', d.methode === 'DELETE' && (service === 'immich' ? d.body.force === false : d.p === '/api/documents/12/'));
+  }
+}
+
 // ---------- 6. Compose : secrets et réseaux internes ----------
-const comp = readFileSync(join(ROOT, 'deploy', 'nas', 'docker-compose.yml'), 'utf8');
+const comp = readFileSync(join(ROOT, 'deploy', 'nas', 'docker-compose.yml'), 'utf8').replace(/\r\n/g, '\n');
 check('compose : socket monté seulement dans les deux proxys, en lecture seule', (comp.match(/docker\.sock/g) || []).length === 4 && (comp.match(/- \/var\/run\/docker\.sock:\/var\/run\/docker\.sock:ro/g) || []).length === 2);
 check('compose : réseaux Docker internes', /dockerproxy:\n\s+internal: true/.test(comp) && /dockergarde:\n\s+internal: true/.test(comp));
 check('compose : exec et build interdits au proxy', /- EXEC=0/.test(comp) && /- BUILD=0/.test(comp));

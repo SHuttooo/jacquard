@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, statSync, lstatSync, mkdirSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
+import { candidatsDuRole, selectionModele } from './moteurs-par-role.mjs';
 import { chaineDeFond, texteBascule, secoursPermis, estQuota } from './fond-secours.mjs';
 
 export const MARQUEUR_RELANCE = '(Vérification de preuve';
@@ -24,7 +25,7 @@ export function reglagesPreuve(r = {}) {
     actif: r.actif !== false && process.env.JACQUARD_PREUVE !== '0',
     relance: r.relance !== false,
     // « fournisseur:modèle » à essayer dans l'ordre ; « antigravity:flash » = la famille Flash (ou Lite) annoncée par agy.
-    modeles: Array.isArray(r.modeles) && r.modeles.length ? r.modeles.map(String) : ['claude:haiku', 'antigravity:flash'],
+    modeles: Array.isArray(r.modeles) && r.modeles.length ? r.modeles.map(selectionModele) : ['claude:haiku', 'antigravity:flash'],
     reponse_max_car: n(r.reponse_max_car, 6000),
     preuves_max_car: n(r.preuves_max_car, 6000),
     delai_s: n(r.delai_s, 120),
@@ -139,7 +140,7 @@ export function statutSansBac(lignes = [], dir = null) {
 export function brancheExistante(depot, nom) {
   const n = String(nom || '').replace(/^refs\/heads\//, '');
   if (!depot || !n) return null;
-  for (const c of [n, `chantier/${n}`]) if (git(['rev-parse', '--verify', '--quiet', `refs/heads/${c}`], depot)) return `refs/heads/${c}`;
+  for (const c of [n, `chantier/${n}`, n + '/travail', `chantier/${n}/travail`]) if (git(['rev-parse', '--verify', '--quiet', `refs/heads/${c}`], depot)) return `refs/heads/${c}`;
   return null;
 }
 /** Derniers fichiers touchés dans un dépôt (non commités d'abord, puis ceux des derniers commits) : [{ chemin, quand }]. */
@@ -158,6 +159,54 @@ export function fichiersGitRecents(dir, n = 5) {
 }
 const coupe = (t, n) => { const s = String(t || ''); return s.length > n ? `${s.slice(0, Math.round(n * 0.3))}\n(…)\n${s.slice(-Math.round(n * 0.7))}` : s; };
 
+const dansDepot = d => d && existsSync(d) && git(['rev-parse', '--is-inside-work-tree'], d) === 'true';
+
+/** Vérifie les branches et les commits cités dans les dépôts accessibles au serveur. */
+export function releveGitCites(texte, { dossierGit, racine, branchePrincipale } = {}) {
+  const sansLiens = String(texte).replace(/\]\([^)]*\)|https?:\/\/\S+|#\/\S+|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ');
+  // Branches citées par leur nom (chantier/<id>, refs/heads/…) : vérifiées comme branches, jamais comme des commits.
+  const branchesCitees = [...new Set((sansLiens.match(/(?:refs\/heads\/)?\bchantier\/[\w.-]+(?:\/travail)?/g) || []).map(b => b.replace(/^refs\/heads\//, '').replace(/[.]+$/, '')))].slice(0, 5);
+  // Hash : pas ceux qui font partie d'un nom de branche ou de chemin (« chantier/acead7c5 » : id du fil, pas un commit).
+  const hashes = [...new Set((sansLiens.replace(/(?:refs\/heads\/)?\bchantier\/[\w.-]+(?:\/travail)?/g, ' ').match(/(?<![\w/.-])[0-9a-f]{7,40}\b/g) || []).filter(h => /[a-f]/.test(h) && /\d/.test(h)))].slice(0, 5);
+  if (!branchesCitees.length && !hashes.length) return [];
+  const depots = [...new Set([dossierGit, racine])].filter(dansDepot);
+  if (!depots.length) return [];
+  const depot = depots.includes(racine) ? racine : depots[0];
+  const lignes = [];
+  if (branchesCitees.length) {
+    lignes.push('## Branches citées dans la réponse (vérifiées par le serveur)');
+    for (const b of branchesCitees) {
+      const d = depots.find(x => brancheExistante(x, b));
+      const ref = d && brancheExistante(d, b);
+      lignes.push(ref ? `- ${b} : EXISTE (${ref}, dernier commit ${git(['log', '-1', '--format=%h %s', ref], d)?.slice(0, 90) || '?'})` : `- ${b} : INTROUVABLE (ni refs/heads/${b} ni refs/heads/chantier/${b})`);
+    }
+  }
+  if (hashes.length) {
+    const principale = branchePrincipale || git(['rev-parse', '--abbrev-ref', 'HEAD'], depot) || 'master';
+    lignes.push(`## Commits cités dans la réponse (dépôts du fil et de service, branche en service = ${principale})`);
+    for (const h of hashes) {
+      let sha = null;
+      const source = depots.find(d => {
+        const oid = git(['rev-parse', '--verify', h], d);
+        if (!oid?.startsWith(h) || git(['cat-file', '-t', oid], d) !== 'commit') return false;
+        sha = oid;
+        return true;
+      });
+      if (!source) {
+        // Un id court peut être celui d'une branche (chantier/<id du fil>) : c'est alors une branche, pas un commit absent.
+        const d = depots.find(x => brancheExistante(x, h)), ref = d && brancheExistante(d, h);
+        lignes.push(ref ? `- ${h} : pas un commit, c'est la BRANCHE ${ref.replace(/^refs\/heads\//, '')} (${ref}, existe)` : `- ${h} : INTROUVABLE (ni commit ni branche)`);
+        continue;
+      }
+      const dans = b => git(['merge-base', '--is-ancestor', sha, b], depot) !== null;
+      const sujet = git(['log', '-1', '--format=%s', sha], source) || '';
+      const ou = [git(['rev-parse', '--verify', '--quiet', 'next'], depot) && dans('next') ? 'dans next' : null, dans(principale) ? 'EN SERVICE' : 'pas en service'].filter(Boolean).join(', ');
+      lignes.push(`- ${h} « ${sujet.slice(0, 80)} » : existe, ${ou}`);
+    }
+  }
+  return lignes;
+}
+
 /**
  * Preuves que le serveur peut lire LUI-MÊME, sans agent :
  * - git du dossier du fil (chantier de jacquard-next, ou dossier de travail s'il est un dépôt) : commits faits pendant le
@@ -170,7 +219,6 @@ export function collecterPreuves({ texte = '', outils = [], extraits = [], dossi
   const lignes = [];
   // Périmètre strict (#16) : la comparaison demande / diff passe EN TÊTE (jamais coupée par la troncature).
   if (perimetre) lignes.push(perimetre);
-  const dansDepot = d => d && existsSync(d) && git(['rev-parse', '--is-inside-work-tree'], d) === 'true';
   // Souci 13 (03/12) : tout ce qui suit est lu par le SERVEUR dans le vrai dépôt (hors du bac à sable de l'agent).
   if (dansDepot(dossierGit)) {
     const br = git(['rev-parse', '--abbrev-ref', 'HEAD'], dossierGit);
@@ -194,39 +242,7 @@ export function collecterPreuves({ texte = '', outils = [], extraits = [], dossi
   } else if (dossierGit) lignes.push(`## Git : le dossier du fil n'est pas un dépôt git (${dossierGit})`);
   // Bonus souci 13 : état du chantier déjà calculé par le serveur (etat_chantiers › ton_chantier), joint tel quel.
   if (etatChantier) lignes.push(`## État du chantier (etat_chantiers, calculé par le serveur)\n${coupe(typeof etatChantier === 'string' ? etatChantier : JSON.stringify(etatChantier), 900)}`);
-  // Hash cités dans la réponse : vérifiés un par un (5 au plus).
-  const depot = dansDepot(racine) ? racine : dansDepot(dossierGit) ? dossierGit : null;
-  const depots = [...new Set([dossierGit, racine].filter(d => dansDepot(d)))];
-  const sansLiens = String(texte).replace(/\]\([^)]*\)|https?:\/\/\S+|#\/\S+|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ');
-  // Branches citées par leur nom (chantier/<id>, refs/heads/…) : vérifiées comme branches, jamais comme des commits.
-  const branchesCitees = [...new Set((sansLiens.match(/(?:refs\/heads\/)?\bchantier\/[\w.-]+/g) || []).map(b => b.replace(/^refs\/heads\//, '').replace(/[.]+$/, '')))].slice(0, 5);
-  if (depots.length && branchesCitees.length) {
-    lignes.push('## Branches citées dans la réponse (vérifiées par le serveur)');
-    for (const b of branchesCitees) {
-      const d = depots.find(x => brancheExistante(x, b));
-      const ref = d && brancheExistante(d, b);
-      lignes.push(ref ? `- ${b} : EXISTE (${ref}, dernier commit ${git(['log', '-1', '--format=%h %s', ref], d)?.slice(0, 90) || '?'})` : `- ${b} : INTROUVABLE (ni refs/heads/${b} ni refs/heads/chantier/${b})`);
-    }
-  }
-  // Hash : pas ceux qui font partie d'un nom de branche ou de chemin (« chantier/acead7c5 » : id du fil, pas un commit).
-  const hashes = [...new Set((sansLiens.replace(/(?:refs\/heads\/)?\bchantier\/[\w.-]+/g, ' ').match(/(?<![\w/.-])[0-9a-f]{7,40}\b/g) || []).filter(h => /[a-f]/.test(h) && /\d/.test(h)))].slice(0, 5);
-  if (depot && hashes.length) {
-    const principale = branchePrincipale || git(['rev-parse', '--abbrev-ref', 'HEAD'], depot) || 'master';
-    lignes.push(`## Commits cités dans la réponse (dépôt ${depot}, en service = ${principale})`);
-    for (const h of hashes) {
-      const ex = git(['cat-file', '-t', h], depot) === 'commit';
-      if (!ex) {
-        // Un id court peut être celui d'une branche (chantier/<id du fil>) : c'est alors une branche, pas un commit absent.
-        const d = depots.find(x => brancheExistante(x, h)), ref = d && brancheExistante(d, h);
-        lignes.push(ref ? `- ${h} : pas un commit, c'est la BRANCHE ${ref.replace(/^refs\/heads\//, '')} (${ref}, existe)` : `- ${h} : INTROUVABLE (ni commit ni branche)`);
-        continue;
-      }
-      const dans = b => git(['merge-base', '--is-ancestor', h, b], depot) !== null;
-      const sujet = git(['log', '-1', '--format=%s', h], depot) || '';
-      const ou = [git(['rev-parse', '--verify', '--quiet', 'next'], depot) && dans('next') ? 'dans next' : null, dans(principale) ? 'EN SERVICE' : 'pas en service'].filter(Boolean).join(', ');
-      lignes.push(`- ${h} « ${sujet.slice(0, 80)} » : existe, ${ou}`);
-    }
-  }
+  lignes.push(...releveGitCites(texte, { dossierGit, racine, branchePrincipale }));
   if (racine && dansDepot(racine)) {
     const principale = branchePrincipale || git(['rev-parse', '--abbrev-ref', 'HEAD'], racine);
     const service = git(['log', '-1', '--format=%h %ad %s', '--date=format:%d/%m %H:%M'], racine);
@@ -282,16 +298,32 @@ export const SYSTEME_PREUVE = SYSTEME;
 export function lireVerdict(texte) {
   const t = String(texte || '').trim();
   if (!t) return null;
-  let j = null; const m = t.match(/\{[\s\S]*\}/); if (m) { try { j = JSON.parse(m[0]); } catch {} }
-  // Périmètre strict (#16) : « hors périmètre » vaut toujours non vérifié.
-  const HP = /hors[\s-]*p[ée]rim[eè]tre/iu;
-  if (j && typeof j.verifie === 'boolean') { const mj = String(j.manque || ''); return { verifie: j.verifie && !HP.test(mj), manque: mj.slice(0, 300), ...(HP.test(mj) ? { hors_perimetre: true } : {}) }; }
-  const l1 = t.split('\n').find(l => l.trim()) || '';
-  const non = /\bnon[\s-]*v[ée]rifi[ée]/iu.test(l1) || HP.test(l1), oui = /\bv[ée]rifi[ée]/iu.test(l1);
-  if (!non && !oui) return null;
-  const mq = (t.match(/manque\s*:\s*(.+)/i)?.[1] || '').trim();
-  const hp = HP.test(`${l1} ${mq}`);
-  return { verifie: !non && !hp, manque: /^rien\.?$/i.test(mq) ? '' : mq.slice(0, 300), ...(hp ? { hors_perimetre: true } : {}) };
+  let oui, manque = '';
+  if (t.startsWith('{')) {
+    // Objet plat strict. JSON.parse seul accepterait deux clés verifie contradictoires.
+    let j;
+    try { j = JSON.parse(t); } catch { return null; }
+    const cles = Object.keys(j);
+    const champs = t.match(/"(?:\\.|[^"\\])*"\s*:/g) || [];
+    if (champs.length !== cles.length || cles.some(k => !['verifie', 'manque'].includes(k))
+      || typeof j.verifie !== 'boolean' || ('manque' in j && typeof j.manque !== 'string')) return null;
+    oui = j.verifie;
+    manque = (j.manque || '').trim();
+  } else {
+    const [titre, suite, ...reste] = t.split(/\r?\n/);
+    const verdict = titre.trim().replace(/^\*\*(.+)\*\*$/, '$1').trim();
+    if (reste.length || !/^(?:(?:non|pas)[\s-]+)?v[ée]rifi[ée]$/iu.test(verdict)) return null;
+    oui = /^v/i.test(verdict);
+    if (suite !== undefined) {
+      const m = suite.trim().match(/^manque\s*:\s*(.+)$/iu);
+      if (!m) return null;
+      manque = m[1].trim();
+    }
+  }
+  if (/^rien\.?$/i.test(manque)) manque = '';
+  const hp = /hors[\s-]*p[ée]rim[eè]tre/iu.test(manque);
+  if (oui && manque && !hp) return null;
+  return { verifie: oui && !hp, manque: manque.slice(0, 300), ...(manque.length > 300 ? { manque_tronque: true } : {}), ...(hp ? { hors_perimetre: true } : {}) };
 }
 
 /** Raison courte d'un échec de moteur (une ligne, 160 caractères au plus) ; binaire absent = message clair. */
@@ -326,18 +358,18 @@ export function createPreuve({ db, getProviders, resolveChain, disponible = p =>
   const R = () => reglagesPreuve(reglages() || {});
   // modeles : liste « fournisseur:modèle » imposée (avis croisé des fils de code, server/fin-fiable.mjs) ; sinon le réglage.
   async function chaine(project, modeles = null) {
+    const byId = getProviders().byId || {};
+    const preferences = modeles ?? R().modeles;
+    const { candidats } = candidatsDuRole({ preferences, role: 'verification', project,
+      byId, resolveChain, secoursAuto: modeles == null, accepte: c => !ecarte(c.provider) });
     const out = [];
-    for (const sel of (modeles && modeles.length ? modeles : R().modeles)) {
-      let [id, model = ''] = String(sel).split(':');
-      const p = getProviders().byId?.[id];
-      if (!p) continue;
-      if (p.type === 'agy-cli' && /^(flash|lite|)$/i.test(model)) {
-        const st = await disponible(p).catch(() => ({}));
-        const fam = Object.keys(st?.familles || {}).find(k => /flash|lite/i.test(k));
-        if (!fam && model) continue;
-        model = fam || '';
-      }
-      try { for (const c of resolveChain(`${id}:${model}`, { role: 'verification', project })) out.push(c); } catch {}
+    for (const candidat of candidats) {
+      const { provider, model } = candidat;
+      if (provider.type === 'agy-cli' && /^(flash|lite)$/i.test(model)) {
+        const st = await disponible(provider).catch(() => null);
+        const famille = Object.keys(st?.familles || {}).find(k => /flash|lite/i.test(k));
+        if (famille) out.push({ ...candidat, model: famille });
+      } else out.push(candidat);
     }
     return out;
   }
@@ -352,18 +384,27 @@ export function createPreuve({ db, getProviders, resolveChain, disponible = p =>
     let auteur = null; try { auteur = db.raw.prepare(`SELECT provider FROM runs WHERE thread_id = ? AND kind != 'verification' ORDER BY id DESC LIMIT 1`).get(thread.id)?.provider || null; } catch {}
     let sec = []; try { sec = secours(project) || []; } catch {} // filtrés pour CE projet (sensible : aucun)
     let precedent = null, quotaVu = false;
-    const chFond = chaineDeFond(await chaine(project, modeles), { secours: sec, ecarte, auteur });
+    const chFond = chaineDeFond(await chaine(project, modeles), { secours: modeles == null ? sec : [], ecarte, auteur });
+    if (!chFond.length) return { indisponible: [{ moteur: 'vérification', raison: 'aucun moteur autorisé et disponible pour ce contrôle' }] };
     for (const [i, { provider, model }] of chFond.entries()) {
       if (signal?.aborted) break;
       if (!secoursPermis(chFond, i, { quotaVu, auteur, connuOk })) continue;
       if (precedent && !signal?.aborted) { try { logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', texte: texteBascule({ tache: 'Contrôle de preuve', de: precedent, vers: { provider, model }, raison: precedent.raison }) }); } catch {} }
       const st = await disponible(provider).catch(e => ({ ok: false, detail: e?.message }));
       if (!st?.ok) { echecs.push({ moteur: moteur(provider, model), raison: raisonCourte(st?.detail || 'non disponible') }); precedent = precedent || { provider, model, raison: st?.detail || 'non disponible' }; if (ecarte(provider)?.quota || estQuota(st?.detail)) quotaVu = true; continue; }
+      // Le contrôle sans outils MCP ne passe pas par le conteneur de chantier.
+      const verificationNas = provider.type === 'codex-cli' && st.capacites?.verificationNas === true;
+      if (!verificationNas && provider.type === 'codex-cli' && st.capacites?.natif?.ok === false) {
+        const raison = 'contrôle indépendant sans outils indisponible sur cette machine';
+        echecs.push({ moteur: moteur(provider, model), raison });
+        precedent = precedent || { provider, model, raison };
+        continue;
+      }
       const t0 = Date.now();
       let text = '', usage = null;
       try {
         const req = provider.supportsHistory ? { history: [{ role: 'system', content: SYSTEME }, { role: 'user', content: prompt }] } : { prompt };
-        const agent = provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {};
+        const agent = verificationNas ? { verificationNas: true, sandbox: 'read-only', effort: 'low' } : provider.type === 'claude-cli' ? { tools: [], ephemeral: true, effort: 'low' } : {};
         const sig = AbortSignal.any ? AbortSignal.any([AbortSignal.timeout(r.delai_s * 1000), ...(signal ? [signal] : [])]) : AbortSignal.timeout(r.delai_s * 1000);
         for await (const ev of provider.chat({ ...req, systemPrompt: SYSTEME, model, cwd, signal: sig, agent })) {
           if (ev.type === 'text') text += ev.text; else if (ev.type === 'done') { usage = ev.usage; if (!text.trim() && ev.final) text = ev.final; }

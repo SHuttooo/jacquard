@@ -3,11 +3,12 @@
 // route /api/agent/services_nas (server/routes-agents.mjs).
 //
 // - LECTURE : libre (chercher, lister, lire un document, file de téléchargement, calendrier…). Résultats courts.
-// - ÉCRITURE (demander un film, ajouter / retirer une série, activer un workflow…) : jamais directe. preparerEcriture() rend
+// - ÉCRITURE (demander un film, ajouter / retirer une série, activer un workflow…) : sur carte sauf actions libres explicites de Paperless et Immich. preparerEcriture() rend
 //   une proposition ; la route la dépose en carte « En attente de toi » (accords.deposer) et l'exécuteur service_nas_ecrire ne
 //   tourne que sur le clic de l’utilisateur. Supprimer des FICHIERS de médias n'est jamais proposé (deleteFiles=false).
 // - Clés : fichier secret hors dépôt (config/services-nas.yaml, docs/services-nas.md), jamais renvoyées aux agents ni écrites
 //   dans un journal. Un service sans clé répond « clé absente » avec l'étape à faire par l’utilisateur.
+import { documentsNas, libres } from './documents-nas.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -17,10 +18,10 @@ export const NOMS_OUTILS_SERVICES = ['services_nas'];
 export const FICHIER_CLES = process.env.JACQUARD_SERVICES_CLES || '/run/secrets/services_nas';
 const CLES_SECOURS = join(homedir(), '.jacquard', 'services-nas.json');
 
-/** Actions par service : lecture (libre) et écriture (carte). Sert à l'outil, à la doc et aux tests. */
+/** Actions par service : lecture (libre) et libre (écriture directe) et ecriture (carte). Sert à l'outil, à la doc et aux tests. */
 export const ACTIONS = {
-  immich: { lecture: { chercher: 'photos par description (recherche intelligente : « plage au coucher du soleil », « chat noir »)', recents: 'dernières photos', albums: 'liste des albums', album: 'photos d’un album (id)', stats: 'nombre de photos et vidéos' }, ecriture: {} },
-  paperless: { lecture: { chercher: 'documents en plein texte (OCR)', lire: 'texte d’un document (id)', recents: 'derniers documents', tags: 'étiquettes', correspondants: 'correspondants' }, ecriture: {} },
+  immich: { lecture: { chercher: 'photos par description (recherche intelligente : « plage au coucher du soleil », « chat noir »)', recents: 'dernières photos', albums: 'liste des albums', album: 'photos d’un album (id)', stats: 'nombre de photos et vidéos' }, libre: libres.immich, ecriture: { supprimer: 'corbeille seulement (id)' } },
+  paperless: { lecture: { chercher: 'documents en plein texte (OCR)', lire: 'texte d’un document (id)', recents: 'derniers documents', tags: 'étiquettes', correspondants: 'correspondants' }, libre: libres.paperless, ecriture: { supprimer: 'corbeille seulement (id)' } },
   jellyfin: { lecture: { chercher: 'films, séries, épisodes de la médiathèque', recents: 'derniers ajouts', en_cours: 'ce qui est en lecture en ce moment', bibliotheques: 'bibliothèques' }, ecriture: {} },
   jellyseerr: { lecture: { chercher: 'films / séries (catalogue TMDB) et leur état chez l’utilisateur', demandes: 'demandes et leur état' }, ecriture: { demander: 'demander un film ou une série (tmdb_id, type)' } },
   radarr: { lecture: { chercher: 'film dans la bibliothèque, sinon candidats à ajouter', calendrier: 'sorties à venir', file: 'téléchargements en cours' }, ecriture: { ajouter: 'ajouter un film (tmdb_id) et le chercher', retirer: 'retirer un film de Radarr (id ; les fichiers restent)' } },
@@ -76,6 +77,7 @@ export class ErreurService extends Error { constructor(code, message) { super(me
  */
 export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = null, fichierCles = null } = {}) {
   const conf = () => confServices(root);
+  const docs = documentsNas(requete, ErreurService);
   const K = () => cles || lireCles(fichierCles);
   const cache = new Map(); // petites tables (étiquettes, utilisateur Jellyfin) : 10 min
   const memo = async (k, f) => { const c = cache.get(k); if (c && Date.now() - c.t < 600e3) return c.v; const v = await f(); cache.set(k, { t: Date.now(), v }); return v; };
@@ -92,7 +94,7 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
     const k = K()[s.id] || {};
     if (s.auth === 'aucune') return k;
     if (s.auth === 'identifiants' ? !(k.utilisateur && k.mot_de_passe) : !k.cle)
-      throw new ErreurService('cle_absente', `${s.nom} : ${s.auth === 'identifiants' ? 'identifiants absents' : 'clé absente'} — l’utilisateur doit la créer : ${ETAPES_CLE[s.id] || 'voir docs/services-nas.md'}, puis la ranger dans le fichier secret (docs/services-nas.md, « Ajouter une clé »). Dis-le-lui en une ligne avec demander_a_utilisateur si ce n'est pas déjà en attente.`);
+      throw new ErreurService('cle_absente', `${s.nom} : ${s.auth === 'identifiants' ? 'identifiants absents' : 'clé absente'} — l’utilisateur doit la créer : ${ETAPES_CLE[s.id] || 'voir docs/services-nas.md'}, ${s.id === 'wealthfolio' ? 'voir docs/services-nas.md' : 'puis lancer en SSH sh deploy/nas/ajouter-cle.sh ' + s.id}. Dis-le-lui en une ligne avec demander_a_utilisateur si ce n'est pas déjà en attente.`);
     return k;
   }
   function entetes(s, k) {
@@ -108,7 +110,7 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
     }
   }
   const sidQbit = new Map();
-  async function requete(s, chemin, { methode = 'GET', corps = null, forme = null, brut = false } = {}) {
+  async function requete(s, chemin, { methode = 'GET', corps = null, forme = null, multipart = null, brut = false } = {}) {
     const k = secret(s);
     const h = { ...entetes(s, k) };
     if (s.id === 'qbittorrent') {
@@ -116,7 +118,7 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
       if (!sidQbit.get(s.url)) sidQbit.set(s.url, await connexionQbit(s, k));
       h.cookie = sidQbit.get(s.url);
     }
-    let body;
+    let body = multipart ?? undefined;
     if (corps != null) { h['content-type'] = 'application/json'; body = JSON.stringify(corps); }
     if (forme != null) { h['content-type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(forme).toString(); }
     let r;
@@ -125,12 +127,12 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
     if (r.status === 401 || r.status === 403) { if (s.id === 'qbittorrent') sidQbit.delete(s.url); throw new ErreurService('refuse', `${s.nom} refuse la clé (HTTP ${r.status}) : clé fausse ou révoquée, à refaire par l’utilisateur (${ETAPES_CLE[s.id] || 'docs/services-nas.md'})`); }
     if (r.status >= 300 && r.status < 400) throw new ErreurService('refuse', `${s.nom} renvoie vers une page de connexion (HTTP ${r.status}) : clé absente ou refusée`);
     const texte = await r.text();
-    if (!r.ok) throw new ErreurService('erreur', `${s.nom} : HTTP ${r.status} ${court(texte, 200)}`);
+    if (!r.ok) throw new ErreurService('erreur', `${s.nom} : HTTP ${r.status}`);
     if (brut) return texte;
     try { return texte ? JSON.parse(texte) : null; } catch { return texte; }
   }
   async function connexionQbit(s, k) {
-    const r = await fetchImpl(`${s.url}/api/v2/auth/login`, { method: 'POST', headers: { referer: s.url, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: k.utilisateur, password: k.mot_de_passe }).toString(), signal: AbortSignal.timeout(s.delai * 1000) });
+    const r = await fetchImpl(`${s.url}/api/v2/auth/login`, { method: 'POST', headers: { referer: s.url, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: k.utilisateur, password: k.mot_de_passe }).toString(), signal: AbortSignal.timeout(s.delai * 1000), redirect: 'manual' });
     const c = (r.headers.get('set-cookie') || '').match(/SID=[^;]+/);
     if (!r.ok || !c) throw new ErreurService('refuse', `${s.nom} refuse les identifiants`);
     return c[0];
@@ -331,7 +333,7 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
   /** Lecture : libre. */
   async function lire(id, action, args = {}) {
     const s = service(id);
-    const f = LECTURES[id]?.[action];
+    const f = Object.hasOwn(LECTURES[id] || {}, action) && LECTURES[id][action];
     if (!f) {
       if (ACTIONS[id]?.ecriture?.[action]) throw new ErreurService('ecriture', `« ${action} » modifie ${s.nom} : passe par la même commande, elle part en carte pour l’utilisateur`);
       throw new ErreurService('action', `${s.nom} : action inconnue « ${action} ». Lecture : ${Object.keys(ACTIONS[id].lecture).join(', ')}${Object.keys(ACTIONS[id].ecriture).length ? ` ; avec accord : ${Object.keys(ACTIONS[id].ecriture).join(', ')}` : ''}`);
@@ -342,8 +344,9 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
   /** Écriture : proposition à déposer en carte (rien n'est fait ici, sauf des lectures pour nommer la cible). */
   async function preparerEcriture(id, action, a = {}) {
     const s = service(id);
-    if (!ACTIONS[id]?.ecriture?.[action]) throw new ErreurService('action', `${s.nom} : « ${action} » n'est pas une action d'écriture connue`);
+    if (!Object.hasOwn(ACTIONS[id]?.ecriture || {}, action)) throw new ErreurService('action', `${s.nom} : « ${action} » n'est pas une action d'écriture connue`);
     secret(s);
+    if (action === 'supprimer' && Object.hasOwn(libres, id)) return docs.carte(s, a);
     const P = (phrase, input) => ({ phrase, input: { service: id, action, ...input } });
     switch (`${id}:${action}`) {
       case 'jellyseerr:demander': {
@@ -390,6 +393,7 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
   /** Exécution d'une écriture VALIDÉE par l’utilisateur (exécuteur de la carte). */
   async function ecrire(i) {
     const s = service(i.service);
+    if (i.action === 'supprimer' && Object.hasOwn(libres, i.service)) return docs.corbeille(s, i);
     switch (`${i.service}:${i.action}`) {
       case 'jellyseerr:demander': {
         await requete(s, '/api/v1/request', { methode: 'POST', corps: i.type === 'tv' ? { mediaType: 'tv', mediaId: i.tmdb_id, seasons: 'all' } : { mediaType: 'movie', mediaId: i.tmdb_id } });
@@ -428,13 +432,18 @@ export function createServicesNas({ root, fetchImpl = globalThis.fetch, cles = n
   /** État de chaque service : configuré, clé présente (jamais la clé). */
   function etat() {
     const c = conf(), k = K();
-    return { actif: c.actif, services: Object.values(c.services).map(s => ({ service: s.id, nom: s.nom, url: s.url, actif: s.actif, cle: s.auth === 'aucune' ? 'inutile' : (s.auth === 'identifiants' ? (k[s.id]?.utilisateur && k[s.id]?.mot_de_passe) : s.auth === 'mot_de_passe' ? (k[s.id]?.mot_de_passe || k[s.id]?.cle) : k[s.id]?.cle) ? 'présente' : `ABSENTE (${ETAPES_CLE[s.id] || 'docs/services-nas.md'})`, lecture: Object.keys(ACTIONS[s.id].lecture), avec_accord: Object.keys(ACTIONS[s.id].ecriture) })) };
+    return { actif: c.actif, services: Object.values(c.services).map(s => ({ service: s.id, nom: s.nom, url: s.url, actif: s.actif, cle: s.auth === 'aucune' ? 'inutile' : (s.auth === 'identifiants' ? (k[s.id]?.utilisateur && k[s.id]?.mot_de_passe) : s.auth === 'mot_de_passe' ? (k[s.id]?.mot_de_passe || k[s.id]?.cle) : k[s.id]?.cle) ? 'présente' : `ABSENTE (${ETAPES_CLE[s.id] || 'docs/services-nas.md'})`, lecture: Object.keys(ACTIONS[s.id].lecture), libre: ACTIONS[s.id].libre || [], avec_accord: Object.keys(ACTIONS[s.id].ecriture) })) };
   }
-  return { lire, preparerEcriture, ecrire, etat, conf };
+  async function agirLibre(id, action, a, base) {
+    const s = service(id);
+    secret(s);
+    return docs.agir(s, action, a, base);
+  }
+  return { lire, agirLibre, preparerEcriture, ecrire, etat, conf };
 }
 
 /** Description de l'outil (générée depuis ACTIONS : ne peut pas dériver). */
 export function descriptionOutil() {
-  const l = Object.entries(ACTIONS).map(([id, a]) => `${id} : ${Object.keys(a.lecture).join(', ')}${Object.keys(a.ecriture).length ? ` | avec accord : ${Object.keys(a.ecriture).join(', ')}` : ''}`).join(' ; ');
-  return `Services auto-hébergés sur le NAS de l’utilisateur : photos (Immich), documents scannés (Paperless), films et séries (Jellyfin, Jellyseerr, Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent), livres audio (Audiobookshelf), automatisations (n8n), état des services (gardien), PORTEFEUILLE BOURSE de l’utilisateur (wealthfolio : positions, comptes, resume ; lecture seule, jamais d'ordre ; sans accord : noms et pourcentages ; montants: true = montants précis après une carte oui/non de l’utilisateur, valable pour tout le fil). Lecture libre ; ce qui modifie (demander un film, ajouter une série…) part en carte « En attente de toi » et Jacquard l'exécute sur son clic. Sans service : état des services et des clés. Actions — ${l}. Exemples : { service: 'paperless', action: 'chercher', recherche: 'facture EDF' } ; { service: 'immich', action: 'chercher', recherche: 'plage coucher de soleil' } ; { service: 'wealthfolio', action: 'positions' } ; { service: 'wealthfolio', action: 'resume', montants: true } ; { service: 'jellyseerr', action: 'demander', tmdb_id: 27205, type: 'film' }. Donne à l’utilisateur les liens rendus (champ lien).`;
+  const l = Object.entries(ACTIONS).map(([id, a]) => `${id} : ${[...Object.keys(a.lecture), ...(a.libre || [])].join(', ')}${Object.keys(a.ecriture).length ? ` | avec accord : ${Object.keys(a.ecriture).join(', ')}` : ''}`).join(' ; ');
+  return `Services auto-hébergés sur le NAS de l’utilisateur : photos (Immich), documents scannés (Paperless), films et séries (Jellyfin, Jellyseerr, Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent), livres audio (Audiobookshelf), automatisations (n8n), état des services (gardien), PORTEFEUILLE BOURSE de l’utilisateur (wealthfolio : positions, comptes, resume ; lecture seule, jamais d'ordre ; sans accord : noms et pourcentages ; montants: true = montants précis après une carte oui/non de l’utilisateur, valable pour tout le fil). Lecture et modifications sans mention « avec accord » libres. Le reste (dont supprimer vers la corbeille) part en carte « En attente de toi » et Jacquard l'exécute sur son clic. Sans service : état des services et des clés. Actions — ${l}. Exemples : { service: 'paperless', action: 'chercher', recherche: 'facture EDF' } ; { service: 'immich', action: 'chercher', recherche: 'plage coucher de soleil' } ; { service: 'wealthfolio', action: 'positions' } ; { service: 'wealthfolio', action: 'resume', montants: true } ; { service: 'jellyseerr', action: 'demander', tmdb_id: 27205, type: 'film' }. Donne à l’utilisateur les liens rendus (champ lien).`;
 }

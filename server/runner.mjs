@@ -1,3 +1,4 @@
+import { seulementManquesDuBac, lotEnTravail, problemeCompatibleAvecPorte } from './manques-du-bac.mjs';
 import { eurTexte } from './euros.mjs';
 import { accesManquant, ligneNonVerifiable } from './acces-manquant.mjs'; // point 20 (07/12)
 import { estTourVide, avecConsigneVide, ligneTourVide, decisionTourVide } from './tour-vide.mjs'; // point 19 (07/12)
@@ -5,6 +6,9 @@ import { delaiTourMin } from './delai-tour.mjs';
 import { planIsolement, sandboxIsole } from './bac-isole.mjs';
 import { tmpdir, homedir } from 'node:os';
 // Moteur de Jacquard : exécute un tour (chat), une tâche avec relance + vérification, et diffuse tout en direct.
+import { createOrdonnanceur } from './ordonnanceur.mjs';
+import { quotaEpuisePerime } from './quota-fraicheur.mjs';
+import { observerProcessus, arretArbreConfirme } from './providers/proc.mjs';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { join, relative, resolve, isAbsolute, dirname, delimiter } from 'node:path';
@@ -25,12 +29,14 @@ import { roleDuFil, restreindreHarnais, blocRoleSysteme } from './roles.mjs';
 import { appliquer as appliquerEnvironnement } from './environnements.mjs';
 import { domainesAvecForge } from './forge-fils.mjs';
 import { decrire } from './activite.mjs';
-import { createPreuve, doitVerifier, collecterPreuves, ligneBadge, ligneBadgeComplete, ligneIndisponible, raisonCourte as raisonVerif, statutSansBac, consigneRelance, estTest, estLivraison, commandeDe, fichiersGitRecents, annonceResultat, MARQUEUR_RELANCE, BADGE_KO } from './preuve.mjs';
+import { createPreuve, doitVerifier, collecterPreuves, releveGitCites, ligneBadge, ligneBadgeComplete, ligneIndisponible, raisonCourte as raisonVerif, statutSansBac, consigneRelance, estTest, estLivraison, commandeDe, fichiersGitRecents, annonceResultat, MARQUEUR_RELANCE, BADGE_KO } from './preuve.mjs';
 import { garderConclusion } from './conclusions.mjs';
 import { collecterUrlsOutil, extraireUrlsOutils } from './citations.mjs';
 import { commandesFaisablesNAS, ligneCommandeNAS } from './commandes-lieu.mjs';
 import { verifierReponseAchat, MARQUEUR_VERIF_ACHAT } from './verif-achat.mjs';
 import { analyserPerimetre, changementsDuTour, ligneHorsPerimetre, consigneHorsPerimetre, MARQUEUR_PERIMETRE } from './perimetre.mjs';
+import { selTache, repriseApresQuota } from './sel-tache.mjs';
+import { chaineSecoursQuota, raisonQuotaEpuise } from './bascule-explicite.mjs';
 import { reglagesFin, texteAvis, empreinteGit, progresMesurable, lireBilan, statutAvecSousFils, executionDuTour, CONSIGNE_BILAN_ETAT, consigneBilanFin, bilanUtile, consigneSansProgres, estFilDeCode, controleTests, texteControle, consigneTestsRouges, modelesCroises, lancerCommandeTests, MARQUEUR_TESTS, MARQUEUR_BILAN_FIN, MARQUEUR_SANS_PROGRES } from './fin-fiable.mjs';
 
 const label = m => (m.role === 'user' ? (m.author === 'proprio' ? 'L’utilisateur' : m.author) : `Jacquard · ${m.author}${m.model ? ' ' + m.model : ''}`);
@@ -43,6 +49,25 @@ const transcript = msgs => {
     ...recents.map(m => `[${label(m)}]\n${m.content.length > 6000 ? m.content.slice(0, 6000) + '\n(…tronqué : lire_fil pour le texte complet)' : m.content}`),
   ].join('\n\n');
 };
+
+// Ne jamais accepter les champs de contrôle internes fournis par un modèle.
+export function verdictTache(structured, text) {
+  let v = structured;
+  if (!v) {
+    const brut = String(text || '').trim().replace(/^```(?:json)?\s*\n([\s\S]*)\n```$/i, '$1');
+    try { v = JSON.parse(brut); } catch { return null; }
+    if (!v || (brut.match(/"(?:\\.|[^"\\])*"\s*:/g) || []).length !== Object.keys(v).length) return null;
+  }
+  if (typeof v.complet !== 'boolean' || typeof v.regles_respectees !== 'boolean'
+    || !Array.isArray(v.manque) || !v.manque.every(m => typeof m === 'string')
+    || typeof v.preuves !== 'string' || (v.probleme !== undefined && typeof v.probleme !== 'string')) return null;
+  for (const k of ['livrable_principal_verifie', 'manques_secondaires_seulement']) {
+    if (Object.hasOwn(v, k) && typeof v[k] !== 'boolean') return null;
+  }
+  if (v.complet && (!v.regles_respectees || v.manque.length || !v.preuves.trim()
+    || v.livrable_principal_verifie === false)) return null;
+  return Object.fromEntries(Object.keys(VERDICT_SCHEMA.properties).filter(k => Object.hasOwn(v, k)).map(k => [k, v[k]]));
+}
 
 const VERDICT_SCHEMA = {
   type: 'object',
@@ -59,22 +84,25 @@ const VERDICT_SCHEMA = {
 };
 
 import { travailRecherche, finiAvecReserves } from './fin-fiable.mjs';
+import { createControlesTache } from './controles-tache.mjs';
 import { createHarnais } from './harnais.mjs';
 import { createSante, heureTexte } from './sante-fournisseurs.mjs';
 import { chaineDeFond, estQuota, texteBascule, delaiReprise, secoursPermis } from './fond-secours.mjs';
-import { createEtapes, cleAppel } from './etapes-tour.mjs'; // reprise exacte après un gel (lot G, 06/12)
-import { createFiabilite, decider, indiceReprise, attendre, natureLimite, RE_LIMITE, classerErreur, MAX_REPRISES_GRATUITES } from './fiabilite.mjs';
+import { createEtapes } from './etapes-tour.mjs'; // reprise exacte après un gel (lot G, 06/12)
+import { createFiabilite, decider, indiceReprise, attendre, natureLimite, RE_LIMITE, classerErreur, erreurMontageProc, sansEffet, MAX_REPRISES_GRATUITES } from './fiabilite.mjs';
 import { remplacantDe } from './remplacement-fil.mjs';
 import { createCompetences } from './competences.mjs';
 import { createBudgets, FILET_FACTEUR } from './budgets.mjs';
 import { ligneChangementMoteur, raisonChangement } from './changement-moteur.mjs';
+import { equivalentsPause } from './pause-fournisseur.mjs';
 import { createPartQuota } from './part-quota.mjs';
 import { creerFilet, RAISONS_FILET, textePause, lignesErreurs } from './filet.mjs';
 import { createFilContexte, consigneArret, ficheDepuisTexte, tokensDe } from './fil-contexte.mjs';
 import { createFileMessages } from './file-messages.mjs';
 import { createContexteProjet } from './contexte-projet.mjs';
 import { tokensComptes, poidsAppel } from './comptage.mjs';
-import { choisirAuto, allegerChaine, classerDifficulte } from './difficulte.mjs';
+import { choisirAuto, allegerChaine, classerDifficulte, estPilote } from './difficulte.mjs';
+import { estSelAuto, moteurRetenu, aRetenir, texteEcart } from './constance-moteur.mjs';
 import { createRelancesAuto, texteRelances, progresRelance, chaineFond, verificationIndisponible, usageDeErreur } from './gaspillage.mjs';
 import { fusionnerSeuils, reordonnerParQuota, niveauPourQuota, seuilUtilise, phraseBascule } from './seuils-quota.mjs';
 import { messagesNonTraites, avecEntete } from './non-transmis.mjs';
@@ -98,6 +126,8 @@ import { traceModele, ligneModele } from './modele-trace.mjs'; // modèle exact 
 import { analyserSuiteTour } from './suite-tour.mjs';
 import { besoinsDuTour, ordonnerParCapacites, nomCapacite, trierSecours, moteurPeut } from './capacites-moteurs.mjs'; // routage par capacité (vision, recherche web), 02/12
 import { decisionReprise, inactiviteSession, texteRepriseBornee, contexteDeSession, SESSION_CUMULEE, statsSession, decisionRepriseCumulee, texteRepriseCumulee } from './reprise-bornee.mjs'; // session au-dessus du seuil non reprise (03/12) ; Codex : plafonds de reprise (lot 3 tokens, 07/12)
+import { estPilote as estPiloteVeille } from './veille-pilote.mjs'; // fiche 4395978fc337 : le plan d'un Pilote reste sa feuille de route en fin de tour
+import { connecteursEffectifs, estCleGoogle } from './google-partout.mjs'; // connecteurs Google disponibles partout (08/12)
 import { createIndices } from './indices-outils.mjs'; // indices à l'agent : schémas agy illisibles, search_web pour lire une URL, reformulations (02/12) // tour coupé : vraie réponse ou nouvelle demande après lui ? (02/12)
 // Lecture des dossiers verrouillés (Suivi/_prive, Brut/conversations, Brut/corpus/proprio) : seulement les tâches créées
 // par le PLANIFICATEUR pour les routines « suivi » et « extraire-faits » (origine posée par routines.mjs, jamais par un agent :
@@ -136,6 +166,13 @@ function causeQuota(lignes, maintenant = Date.now()) {
     ? ` : quota atteint (forfait épuisé) sur tous les modèles disponibles${quand}. Rien n’est perdu : « Relancer » après la remise à zéro, ou choisis un autre modèle.`
     : ' : quota atteint sur tous les modèles disponibles. Rien n’est perdu : « Relancer » plus tard, ou choisis un autre modèle.';
 }
+const causeBacCodex = 'Codex ne peut pas démarrer sur ce serveur. Linux refuse le montage /proc dans son environnement isolé.';
+/** Retire de la chaîne, après le rang courant, les entrées du même fournisseur (même lanceur). Rend le nombre retiré. Pur. */
+export function retirerMemeLanceur(chain, rang, provider) {
+  let n = 0;
+  for (let i = chain.length - 1; i > rang; i--) if (chain[i]?.provider?.id === provider?.id) { chain.splice(i, 1); n++; }
+  return n;
+}
 export function resumeEchecs(echecs = []) {
   const t = echecs.join('\n');
   const reseau = /EAI_AGAIN|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|Connection error|Can't reach|connect through your proxy|ERR_PROXY|fetch failed|socket hang up|injoignable|network/i;
@@ -143,7 +180,8 @@ export function resumeEchecs(echecs = []) {
   const lignes = echecs.length ? echecs : ['aucun fournisseur disponible'];
   const tous = re => lignes.every(l => re.test(l));
   const auth = /\b401\b|authenticat|OAuth|not logged in|re-?authenticate/i;
-  const cause = tous(auth) ? ' : connexion du compte expirée. Reconnecte-le (Réglages › Modèles) ; en attendant, choisis un autre moteur dans le sélecteur.'
+  const cause = lignes.every(erreurMontageProc) ? '. ' + causeBacCodex
+    : tous(auth) ? ' : connexion du compte expirée. Reconnecte-le (Réglages › Modèles) ; en attendant, choisis un autre moteur dans le sélecteur.'
     : tous(reseau) ? ' : connexion coupée (réseau ou Internet). Rien n’est perdu : clique « Relancer » quand ça revient.'
     : tous(quota) ? causeQuota(lignes)
     : reseau.test(t) || quota.test(t) ? ' (connexion ou quota). Rien n’est perdu : « Relancer » pour réessayer.' : '. « Relancer » pour réessayer.';
@@ -154,6 +192,7 @@ export function resumeEchecs(echecs = []) {
 // « Failed to authenticate. API Error: 401 OAuth access token has expired… » brut dans la conversation principale).
 export function erreurLisible(message = '', langue = 'fr') {
   const m = String(message || '');
+  if (erreurMontageProc(m)) return causeBacCodex;
   if (/\b401\b|authenticat|OAuth|not logged in|log ?in again|re-?authenticate/i.test(m) && langue === 'en')
     return `sign-in expired or missing: reconnect this account (Settings › Models, or run « claude » then /login in a terminal). Meanwhile, pick another engine in the model selector. (Details: ${m.slice(0, 200)})`;
   if (/\b401\b|authenticat|OAuth|not logged in|log ?in again|re-?authenticate/i.test(m))
@@ -223,21 +262,35 @@ export function sandboxBash({ root, ecriture = [], tmp, patron = false, racines 
 }
 
 // reglages : réglages NON noyau (jacquard.yaml / local.yaml) : { preuve, compaction } (29/11).
-// Priorité des tâches (#69, 30/11) : une tâche demandée par l’utilisateur (ou par un de ses fils) passe devant les tâches de
-// fond (routines, Évolution, audits, conseils bourse) ; si le fond occupe toutes les places, elle en prend une de plus.
+// Les demandes directes gardent la priorité dans la file, dans la limite des places disponibles.
 export const estFondTache = t => /^(routine|pilote-evolution|role|bourse)[:-]/.test(String(t?.origine || ''));
-/** actives : Map tâche -> projet. Jamais deux tâches du même projet ; max places, +1 pour une tâche directe si le fond est là. */
-export function placeLibreTache(t, { actives, max = 2, getTask }) {
-  if ([...actives.values()].includes(t.project_id)) return false;
-  if (actives.size < max) return true;
-  return !estFondTache(t) && actives.size < max + 1 && [...actives.keys()].some(id => estFondTache(getTask(id)));
+function raisonAttenteTache(t, { actives, max = 2, chantiers = new Map(), chantier = null }) {
+  if (actives.size >= max) return 'Plafond des agents atteint';
+  for (const [id, projet] of actives) {
+    const occupe = chantiers.get(id);
+    if (chantier && chantier === occupe) return 'Chantier déjà occupé';
+    if (!chantier && !occupe && projet === t.project_id) return 'Dossier du projet déjà occupé';
+  }
+  return null;
+}
+export function placeLibreTache(t, options) {
+  return raisonAttenteTache(t, options) === null;
+}
+/**
+ * Chaîne Auto d'un projet qui touche au dossier central (données perso). Avant le 10/12 : seulement claude-cli, openai-local
+ * et agy-cli, d'où « aucun fournisseur disponible » quand Claude et le local étaient coupés. Désormais (accord de l’utilisateur) :
+ * tout fournisseur actif (déjà filtré par getProviders sur actif: false) reste dans la chaîne. Les projets sensibles et les
+ * personnes « autre » gardent leurs règles propres (plus bas dans resolveChain). Pur.
+ */
+export function chaineAutoDonneesPerso(chain, { sel = 'auto', personne = 'moi', racines = [], sensible = false } = {}) {
+  return Array.isArray(chain) ? chain : [];
 }
 /** File des tâches dans l'ordre de départ : les directes d'abord, puis le fond ; ordre d'arrivée à égalité. */
 export function ordreFileTaches(file, getTask) {
   return file.map((x, i) => ({ x, i, fond: estFondTache(getTask(x.id)) })).sort((a, b) => (a.fond - b.fond) || (a.i - b.i));
 }
 
-export function createRunner({ db, archive, contexte, getRegles, getProviders, root, token, port, journaux = join(root, 'data'), lectureInterdite = [], journalGarde = null, demanderAccord = null, reglages = () => ({}), executerTests = lancerCommandeTests, environnements = null, controle = null }) {
+export function createRunner({ db, archive, contexte, getRegles, getProviders, root, token, port, journaux = join(root, 'data'), lectureInterdite = [], journalGarde = null, demanderAccord = null, reglages = () => ({}), executerTests = lancerCommandeTests, environnements = null, controle = null, simultanesTaches = null, ordonnanceur = null, repriseSuspendue = () => false, identifierProcessus }) {
   // Journaux du garde (refus, demandes) : Brut/logs/jacquard/garde sur le NAS, data/ par défaut.
   const GARDE_REFUS = join(journaux, 'garde-refus.jsonl'), GARDE_DEMANDES = join(journaux, 'garde-demandes.jsonl');
   const harnais = createHarnais({ db, contexte });
@@ -288,7 +341,19 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   const bus = new EventEmitter();
   bus.setMaxListeners(100);
   // Fiabilité : événements numérotés (rejouables après une coupure SSE), journal des tours, reprises.
-  const fia = createFiabilite({ db });
+  const fia = createFiabilite({ db, identifierProcessus });
+  // Le message et l'état du tour doivent survivre ensemble, même si le processus est tué entre deux écritures.
+  function transactionTour(fn) {
+    db.raw.exec('SAVEPOINT cycle_tour');
+    try {
+      const resultat = fn();
+      db.raw.exec('RELEASE cycle_tour');
+      return resultat;
+    } catch (e) {
+      db.raw.exec('ROLLBACK TO cycle_tour; RELEASE cycle_tour');
+      throw e;
+    }
+  }
   // Journal d'étapes (lot G) : chaque appel d'outil noté AVANT son exécution, puis son résultat ; relu à la reprise.
   const etapes = createEtapes({ dir: join(process.env.JACQUARD_TEST_DIR || join(root, 'data'), 'etapes') });
   // Aperçu (01/12, retour de l’utilisateur : un PNG intermédiaire du fil designer de l'oral s'est ouvert tout seul sur son PC) :
@@ -335,6 +400,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   // Copie PLAN.md à côté du CARNET.md du fil (mémoire en arbre, server/carnet.mjs), 01/12.
   const planFil = createPlanFil({ db, emit, fichier: (t, plan) => ecrirePlan({ db, projectDir: contexte.projectDir }, t, planMarkdown(plan, t.title)) });
 
+  const controlesTache = createControlesTache(db.raw);
   db.raw.exec(`CREATE TABLE IF NOT EXISTS activity (
     id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT, thread_id TEXT, task_id INTEGER,
     agent TEXT, texte TEXT NOT NULL, detail TEXT, niveau TEXT NOT NULL DEFAULT 'info', at TEXT NOT NULL)`);
@@ -349,12 +415,18 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   const ctxProjet = createContexteProjet({ db, contexte, resolveChain: (...a) => resolveChain(...a), emit, logActivity, getRegles,
     secours: projet => secoursPour(projet), ecarte: p => misALEcart(p), noterEchec: (p, m) => sante.noterEchec(p, m) });
   const filCtx = createFilContexte({ db, getRegles, resolveChain: (...a) => resolveChain(...a), contexte, emit, logActivity,
+    socleFil: id => socles.get(id) || 0,
     contexteProjet: pid => ctxProjet.pourAgent(pid, 3000).contexte, apresCompaction: pid => ctxProjet.signaler(pid, 'compaction'),
     reglages: () => (reglages() || {}).compaction || {},
     // Fichiers touchés dans le chantier git du fil (relus après un résumé) : non commités, puis derniers commits.
     fichiersRecents: thread => (thread?.project_id === PROJET_CHANTIERS && !thread.incognito ? fichiersGitRecents(chantiers.dirDe(thread.id), 5) : []) });
   // Pas de « fait » sans preuve pour les fils (server/preuve.mjs) : petit modèle, preuves lues par le serveur.
-  const preuve = createPreuve({ db, getProviders, resolveChain: (...a) => resolveChain(...a), disponible: p => disponible(p), reglages: () => (reglages() || {}).preuve || {},
+  const preuve = createPreuve({ db, getProviders: () => {
+    const { byId, pauses, configures } = getProviders();
+    // Le vérificateur consulte le type pour les alias Gemini avant de passer au routeur.
+    // Un fournisseur en pause n'est pas sondé ; resolveChain en sélectionne l'équivalent.
+    return { byId: { ...Object.fromEntries(Object.keys(pauses || {}).filter(id => configures?.[id]).map(id => [id, { id }])), ...byId } };
+  }, resolveChain: (...a) => resolveChain(...a), disponible: p => disponible(p), reglages: () => (reglages() || {}).preuve || {},
     secours: projet => secoursPour(projet), ecarte: p => misALEcart(p), noterEchec: (p, m) => sante.noterEchec(p, m), logActivity, connuOk: p => sante.okRecent(p.id) });
   // Fin de tour fiable (server/fin-fiable.mjs, lot 1 du 29/11) : tests + avis croisé des fils de code, avis à 80 % du délai,
   // bilan sans outils, arrêt des suites automatiques sans progrès, bilan explicite.
@@ -403,7 +475,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   function chargeQuota(providerId, model = '') {
     const q = quotasConnus.find(x => x.provider === providerId);
     if (!q) return null;
-    const vivantes = (q.fenetres || []).filter(w => w.usedPct != null && (!w.resetsAt || Date.parse(w.resetsAt) > Date.now()))
+    const vivantes = (q.fenetres || []).filter(w => w.usedPct != null && !quotaEpuisePerime(w) && (!w.resetsAt || Date.parse(w.resetsAt) > Date.now()))
       // Jauge propre à un modèle (ex. « Semaine, Opus ») : seulement pour ce modèle.
       .filter(w => { const m = /seven_day_(opus|sonnet|fable|haiku)$/.exec(w.id || ''); return !m || String(model).includes(m[1]); });
     if (!vivantes.length) return null;
@@ -496,7 +568,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   // puis Codex, pris parmi les fournisseurs configurés (même hors de la chaîne du rôle), jamais un modèle local.
   function secoursHorsClaude({ exclure = null, besoins = [] } = {}) {
     const { byId } = getProviders();
-    return Object.values(byId || {}).filter(p => !p.local && ['agy-cli', 'codex-cli'].includes(p.type) && p.id !== exclure?.id && !fournisseurBloque(p.id) && !misALEcart(p) && !agySature(p)
+    return Object.values(byId || {}).filter(p => p.actif !== false && !p.local && ['agy-cli', 'codex-cli'].includes(p.type) && p.id !== exclure?.id && !fournisseurBloque(p.id) && !misALEcart(p) && !agySature(p)
       && besoins.every(c => moteurPeut(p, c))).map(p => ({ provider: p, model: p.modele_defaut || '' }));
   }
   // Secours hors Claude pour UN projet (06/12) : les tâches de fond (vérification, preuve, contexte, suggestion,
@@ -512,13 +584,13 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     try { if (racine?.owner_id) personne = db.raw.prepare('SELECT personne FROM users WHERE id = ?').get(racine.owner_id)?.personne || 'moi'; } catch { return []; }
     if (personne === 'autre') return [];
     const s = secoursHorsClaude();
-    return contexte.racines?.length ? s.filter(c => c.provider.type === 'agy-cli') : s;
+    return contexte.racines?.length && !getProviders().pauses?.claude ? s.filter(c => c.provider.type === 'agy-cli') : s;
   }
   // Outil absent chez le moteur courant (04/12) : la suite de la chaîne est refaite, Gemini d'abord, Claude en dernier.
   function chaineApresOutilAbsent(chain, rang, { role, project, echoue, thread, task_id }) {
     let auto = []; try { auto = filtrerLocaux(resolveChain('auto', { role, project }), { thread, project, task_id, role }).chain; } catch {}
     const cle = c => `${c.provider.id}:${c.model}`, vus = new Set();
-    const reste = [...chain.slice(rang + 1), ...secoursHorsClaude({ exclure: echoue }), ...auto]
+    const reste = [...chain.slice(rang + 1), ...secoursPour(project), ...auto]
       .filter(c => c.provider.id !== echoue.id && !misALEcart(c.provider) && !vus.has(cle(c)) && vus.add(cle(c)));
     chain.splice(rang + 1, chain.length, ...trierSecours(reste));
     return chain.length > rang + 1;
@@ -527,8 +599,14 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   const ligneBascule = (b, provider) => `↪ ${String(b.de.nom).replace(/ \(.*\)$/, '')} n'a pas pu répondre (${b.raison}) : réponse par ${String(provider.nom).replace(/ \(.*\)$/, '')}.`;
 
   function resolveChain(sel, { role = 'chat', project }) {
-    const { byId } = getProviders();
+    const fournisseurs = getProviders();
+    const { byId, pauses = {} } = fournisseurs;
     const regles = getRegles();
+    const ancetres = project ? db.ancestors(project.id) : [];
+    const racine = ancetres[0];
+    const personne = racine?.owner_id ? db.raw.prepare(`SELECT personne FROM users WHERE id = ?`).get(racine.owner_id)?.personne : 'moi';
+    const sensible = !!project?.sensible || ancetres.some(a => a?.sensible);
+    const auto = !sel || sel === 'auto' || sel === 'local:auto';
     // « fournisseur:modèle » ; en YAML, « antigravity: » sans modèle devient un objet { antigravity: null }.
     const parse = s => {
       if (s && typeof s === 'object') { const [id, model] = Object.entries(s)[0]; return { id, model: model ?? '' }; }
@@ -536,7 +614,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     };
     let chain;
     if (!sel || sel === 'auto') {
-      const r = project?.sensible ? 'sensible' : role;
+      const r = sensible ? 'sensible' : role;
       chain = (regles.roles?.[r] || regles.roles?.chat || []).map(parse);
     } else if (sel === 'local:auto') {
       // « Auto » de l'onglet Local : les modèles locaux configurés, dans l'ordre (un seul ⇒ toujours lui).
@@ -545,7 +623,17 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       chain = [parse(sel)];
       if (chain[0].model === 'auto') chain[0].model = ''; // « claude:auto » (validation) : résolu au tour selon la difficulté
     }
-    chain = chain.filter(c => byId[c.id]).map(c => ({ provider: byId[c.id], model: c.model || byId[c.id].modele_defaut || '' }));
+    const pauseDemandee = !auto && pauses[chain[0]?.id];
+    const avecPause = chain.some(c => pauses[c.id]);
+    const expand = c => pauses[c.id] ? equivalentsPause(c, fournisseurs, { local: sensible || personne === 'autre' }) : [c];
+    const materialiser = l => l.flatMap(expand).filter(c => byId[c.id] && byId[c.id].actif !== false).map(c => ({ provider: byId[c.id], model: c.model || byId[c.id].modele_defaut || '' }));
+    const vus = new Set();
+    chain = materialiser(chain).filter(c => {
+      const cle = `${c.provider.id}:${c.model}`;
+      if (vus.has(cle)) return false;
+      vus.add(cle);
+      return true;
+    });
     // Moteur principal (server/moteurs.mjs) : en Auto, les moteurs non installés sont sautés et le moteur choisi passe en tête.
     // Tests : seulement avec JACQUARD_TEST_MOTEURS=1 (leurs chaînes attendues supposent Claude).
     if ((!sel || sel === 'auto') && (!process.env.JACQUARD_TEST_DIR || process.env.JACQUARD_TEST_MOTEURS === '1')) chain = adapterChaine(chain, { byId });
@@ -555,18 +643,18 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     chain = chain.filter(c => !bloque(c.provider.id));
     if (avant && !chain.length) { const b = [...blocages.values()][0]; throw new Error(`fournisseur bloqué : ${b?.raison || 'dépassement'} (jusqu'à ${new Date(b?.jusqua || Date.now()).toLocaleString('fr-FR')})`); }
     // Une autre personne que l’utilisateur n'utilise jamais ses abonnements (conditions des fournisseurs) : modèles locaux.
-    const racine = project ? db.ancestors(project.id)[0] : null;
-    const personne = racine?.owner_id ? db.raw.prepare(`SELECT personne FROM users WHERE id = ?`).get(racine.owner_id)?.personne : 'moi';
-    // Chaînes automatiques : dans les projets qui accèdent au dossier central (données perso), seulement Claude (garde) ou un modèle local.
-    if ((!sel || sel === 'auto') && personne !== 'autre' && contexte.racines?.length && !project?.sensible) chain = chain.filter(c => ['claude-cli', 'openai-local', 'agy-cli'].includes(c.provider.type));
-    if (personne === 'autre') chain = chain.filter(c => c.provider.local).length ? chain.filter(c => c.provider.local) : (getRegles().roles?.sensible || []).map(parse).filter(c => byId[c.id]).map(c => ({ provider: byId[c.id], model: c.model || byId[c.id].modele_defaut || '' }));
-    if (project?.sensible) {
+    // Données perso (10/12, phrase noyau de l’utilisateur « ok noyau données perso ») : en Auto, tout moteur qu'il a activé dans
+    // Jacquard peut lire ses données perso (dossier central), plus seulement Claude, Antigravity ou le local.
+    chain = chaineAutoDonneesPerso(chain, { sel, personne, racines: contexte.racines, sensible });
+    if (personne === 'autre') chain = chain.some(c => c.provider.local) ? chain.filter(c => c.provider.local) : materialiser((regles.roles?.sensible || []).map(parse)).filter(c => c.provider.local && !bloque(c.provider.id));
+    if (sensible) {
       const refused = chain.filter(c => !c.provider.local);
       if (refused.length && chain.length === refused.length)
         throw new Error(`Projet sensible : ${refused.map(c => c.provider.nom).join(', ')} refusé (les données ne quittent pas le PC). Choisis un modèle local.`);
       chain = chain.filter(c => c.provider.local);
     }
-    if (!chain.length) throw new Error('aucun fournisseur disponible pour ce rôle');
+    if (avecPause) chain = chain.filter(c => (chargeQuota(c.provider.id, c.model)?.pct ?? 0) < 100);
+    if (!chain.length) throw new Error(avecPause ? 'Fournisseur temporairement désactivé : aucun moteur de remplacement disponible pour ce rôle.' : 'aucun fournisseur disponible pour ce rôle');
     // Quotas (A11) : en chaîne automatique, un abonnement presque épuisé passe en dernier ; épuisé, il est retiré
     // (sauf s'il ne reste rien d'autre). Un choix explicite de l’utilisateur n'est pas modifié.
     if ((!sel || sel === 'auto') && chain.length > 1) {
@@ -587,9 +675,10 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     }
     // Santé (lot 1) : en chaîne automatique, premier fournisseur DISPONIBLE ; un lent passe après, un hors service (quota épuisé,
     // injoignable) est retiré tant qu'il reste mieux. Un choix explicite de l’utilisateur n'est jamais modifié.
-    if ((!sel || sel === 'auto' || sel === 'local:auto') && chain.length > 1) {
+    if (!sel || sel === 'auto' || sel === 'local:auto') {
       const { chain: ordonnee, ecartes } = sante.ordonner(chain);
-      chain = ordonnee;
+      chain = ordonnee.filter(c => sante.etat(c.provider, { model: c.model }).etat !== 'injoignable' && c.provider.actif !== false);
+      if (!chain.length) throw new Error('Aucun fournisseur joignable pour ce rôle.');
       for (const x of ecartes) {
         const k = `sante:${x.provider.id}:${x.etat.etat}:${new Date().toISOString().slice(0, 13)}`;
         if (routageNote.has(k)) continue; routageNote.set(k, 1);
@@ -598,9 +687,9 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     }
     // Quota RÉELLEMENT épuisé (limite renvoyée par le CLI, 100 %) : aucune dépense n'est possible. Choix explicite → refus clair
     // (rien ne part) ; chaîne automatique → l'abonnement est retiré s'il reste un autre modèle (voir plus haut).
-    if (sel && sel !== 'auto' && chain.length === 1) {
+    if (sel && sel !== 'auto' && !pauseDemandee && chain.length === 1) {
       const q = chargeQuota(chain[0].provider.id, chain[0].model);
-      if (q && q.pct >= 100) throw new Error(`Quota ${chain[0].provider.nom} épuisé (${q.fenetre} : 100 %${q.resetsAt ? `, remise à zéro ${new Date(q.resetsAt).toLocaleString('fr-FR', { timeZone: 'Europe/Paris', weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}) : rien n'est envoyé. Choisis un autre modèle (Auto bascule seul sur un autre abonnement).`);
+      if (q && q.pct >= 100) throw Object.assign(new Error(`Quota ${chain[0].provider.nom} épuisé (${q.fenetre} : 100 %${q.resetsAt ? `, remise à zéro ${new Date(q.resetsAt).toLocaleString('fr-FR', { timeZone: 'Europe/Paris', weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}) : rien n'est envoyé. Choisis un autre modèle (Auto bascule seul sur un autre abonnement).`), { quotaEpuise: { fournisseur: chain[0].provider.id, fenetre: q.fenetre, resetsAt: q.resetsAt ? new Date(q.resetsAt).toISOString() : null } });
     }
     return chain;
   }
@@ -632,7 +721,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       const { chain: c2, bascule } = reordonnerParQuota(chain, { niveau, seuils, charge: c => chargeQuota(c.provider.id, c.model), secours: fournisseursSecours(seuils), sensible: !!project?.sensible, personne, exclu: p => fournisseurBloque(p.id) || !!misALEcart(p) || !!agySature(p, { fond }) });
       if (!bascule) return null;
       if (bascule.vers?.autoQuota) {
-        const a = await choisirAuto(`${bascule.vers.provider.id}:auto`, { texte: text, kind, role, tache: !!task_id, chantier: thread.project_id === PROJET_CHANTIERS && !thread.incognito, providers: getProviders().byId });
+        const a = await choisirAuto(`${bascule.vers.provider.id}:auto`, { texte: text, kind, role, tache: !!task_id, chantier: thread.project_id === PROJET_CHANTIERS && !thread.incognito, coordinateur: thread.kind === 'coordinateur', pilote: estPilote(thread, project), providers: getProviders().byId });
         bascule.vers.model = a.modele || '';
         bascule.raisons = a.raisons || [];
       }
@@ -658,7 +747,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     return conseilSauteParQuota(sel, { seuil: seuilUtilise(s, 'courant', 'claude'), chargeDe: chargeQuota, agyDispo: ok });
   }
 
-  function agentConfig(provider, { thread, niveau, project_id, task_id }) {
+  function agentConfig(provider, { thread, niveau, project_id, task_id, preparerChantier = false }) {
     const routineSuivi = !!task_id && lecturePriveePermise(db.getTask(task_id));
     const regles = getRegles();
     const dir = contexte.projectDir(project_id);
@@ -719,12 +808,15 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     const idsLignee = []; for (let p = projA, n = 0; p && n < 8; p = p.parent_id ? db.getProject(p.parent_id) : null, n++) idsLignee.push(p.id);
     const domainesBash = domainesAvecForge(domainesBac, { ids: idsLignee, H, envFil });
     // N4 (30/11, « ok accès ») : « Sites choisis » rend WebFetch à Claude, limité par le garde aux sites listés (JACQUARD_DOMAINES).
-    if (envFil?.reseau === 'liste' && provider.type === 'claude-cli' && H.outils_retires) H.outils_retires = H.outils_retires.filter(o => o !== 'WebFetch');
+    if (envFil?.reseau === 'liste' && provider?.type === 'claude-cli' && H.outils_retires) H.outils_retires = H.outils_retires.filter(o => o !== 'WebFetch');
     const NIV = ['lecture', 'edition', 'execution'];
     if (NIV.indexOf(niveau) > NIV.indexOf(H.niveau_max)) niveau = H.niveau_max;
     // Fil de jacquard-next : il écrit le code dans SON chantier (et commite), jamais dans la copie next partagée, dont il
     // ne garde en écriture que ses fichiers de travail (donnees/, journal, mémoire, CONTEXTE.md).
-    const chantier = !patron && niveau !== 'lecture' && !seulDonnees ? chantierDe(thread, project_id) : null;
+    const chantier = !patron && niveau !== 'lecture' && !seulDonnees
+      ? (!preparerChantier && chantiersTaches.has(task_id) ? chantiersTaches.get(task_id) : chantierDe(thread, project_id))
+      : null;
+    if (preparerChantier) return chantier;
     // Essai réel des capacités d'Évolution (30/11) : un sous-fil de jacquard-next SANS chantier (relecture en Lecture, modèle
     // sans chantier) ne pouvait pas lire le chantier du fil qui l'a lancé (« hors des dossiers autorisés »). Lecture seule
     // des chantiers (jamais d'écriture) pour ces fils-là ; pas pour l'Auditeur (rôle permanent : il reçoit le diff dans ses faits).
@@ -781,7 +873,8 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       const node = process.execPath;
       // Connecteurs claude.ai activés pour ce projet : lecture toujours, brouillons à partir d'Édition. Jamais d'envoi.
       const proj = db.getProject(project_id);
-      let ids = []; try { ids = JSON.parse(proj?.connecteurs || '[]'); } catch {}
+      // 08/12 : liste du projet + connecteurs Google partout (sauf désactivés ici ; projet sensible : liste seule).
+      let ids = []; try { ids = connecteursEffectifs(db, project_id, regles.connecteurs || {}); } catch {}
       if (H.connecteurs) ids = ids.filter(i => H.connecteurs.includes(i));
       if (H.reseau !== 'libre') ids = ids.filter(i => i !== 'navigateur_actions');
       if (H.reseau === 'aucun') ids = ids.filter(i => i !== 'navigateur');
@@ -798,7 +891,15 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       // Outils d'écriture ou de suppression des connecteurs gardés (30/11) : retirés du contexte de l'agent, jamais permis.
       const connectorDenied = connectorTools.length ? connecteursInterdits(ids.map(id => cat[id]).filter(Boolean), connectorTools) : [];
       // Fil de code (tâche, chantier, projet de code dans la chaîne) : garde ses outils de code et le mode d'emploi git de Claude Code.
-      const codeFil = filDeCode({ tache: !!task_id, chantier: !!chantier, projetCode: (() => { try { return db.ancestors(project_id).some(a => a.kind === 'code'); } catch { return projA?.kind === 'code'; } })() });
+      // Une tâche conserve ses outils natifs. Seuls les projets hors code peuvent
+      // travailler exclusivement par les MCP du fil dans le conteneur NAS.
+      let projetCode = true;
+      try {
+        const parents = db.ancestors(project_id);
+        projetCode = !projA || !parents.length || !!parents[0].parent_id || project_id === PROJET_CHANTIERS ||
+          projA.kind === 'code' || parents.some(a => a.kind === 'code' || a.sensible);
+      } catch { /* En cas de doute, garder le bac natif. */ }
+      const codeFil = filDeCode({ tache: !!task_id, chantier: !!chantier, projetCode });
       return {
         connectorTools,
         connectorDenied,
@@ -813,6 +914,10 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         // ni NotebookEdit ni TodoWrite (plan_du_fil reste). code: false allège aussi le prompt de Claude Code (claude-cli).
         tools: natifsDuFil((patron && thread.kind === 'coordinateur' && !task_id ? ['WebSearch', 'WebFetch'] : [...(regles.niveaux?.[niveau]?.outils || regles.niveaux?.lecture?.outils), ...(livrableLecture ? ['Write'] : [])].filter(o => (process.platform === 'win32' || o !== 'PowerShell') && (task_id || !['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'].includes(o)))).filter(o => !H.outils_retires.includes(o)), { code: codeFil }),
         code: codeFil,
+        tacheMcp: !!task_id && !chantier && !projetCode && !thread.incognito && !projA?.sensible,
+        // Secours (13/12) : fil de code hors chantier quand le bac natif est impossible (NAS, /proc) : le tour passe par la
+        // route conversationnelle et les outils MCP du fil, annoncé, au lieu d'échouer à chaque message.
+        secoursMcp: !chantier && !thread.incognito && !projA?.sensible,
         // Navigateur des agents (MCP Playwright officiel) : seulement si un connecteur « navigateur » est activé et le paquet installé.
         mcpConfig: { mcpServers: { ...(connectorTools.some(t => t.startsWith('mcp__playwright__')) && existsSync(join(root, 'node_modules', '@playwright', 'mcp', 'cli.js'))
           ? { playwright: { command: node, ...(process.env.ELECTRON_RUN_AS_NODE ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {}), args: [join(root, 'node_modules', '@playwright', 'mcp', 'cli.js'), ...(sessionNav ? ['--cdp-endpoint', controle.cdp()] : [...(process.platform === 'win32' ? ['--browser', 'msedge'] : ['--browser', 'chromium', '--headless', '--no-sandbox']), '--isolated']), '--output-dir', join(dir, 'navigateur')] } } : {}),
@@ -833,6 +938,8 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         } } } },
         // Règles « deny » natives de Claude Code : si le garde ne démarrait pas, elles tiennent encore (audit G9).
         permissionTool: patron,
+        // Codex (09/12) : il reprend ce plan pour son propre bac seulement s'il vient de l'isolement (planIsolement).
+        planBacIsole: !!planBac, chantierFil: !!chantier,
         hooksSettings: { permissions: { deny: [
           ...(routineSuivi ? ['Bash', ...OUTILS_RETIRES_ROUTINES.map(o => `mcp__jacquard__${o}`)] : []),
           'Read(**/.ssh/**)', 'Read(**/.env*)', 'Read(**/.jacquard/**)', 'Read(**/.codex/**)', 'Read(**/.gemini/**)', 'Read(**/*credentials*)',
@@ -879,16 +986,21 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     if (provider.type === 'codex-cli') {
       const base = { sandbox: niveau === 'execution' ? 'workspace-write' : 'read-only' };
       if (provider.outils_jacquard === false) return base;
-      try { const g = agentConfig({ ...provider, type: 'agy-cli' }, { thread, niveau, project_id, task_id }); return g?.mcpConfig?.mcpServers?.jacquard ? { ...base, mcpConfig: g.mcpConfig, tools: g.tools, hooksSettings: g.hooksSettings, env: g.env, ...(g.extraSystem ? { extraSystem: g.extraSystem } : {}) } : base; }
+      try { const g = agentConfig({ ...provider, type: 'agy-cli' }, { thread, niveau, project_id, task_id }); return g?.mcpConfig?.mcpServers?.jacquard ? { ...base, mcpConfig: g.mcpConfig, tools: g.tools, hooksSettings: g.hooksSettings, planBacIsole: !!g.planBacIsole,
+        code: g.code, chantierFil: g.chantierFil, tacheMcp: g.tacheMcp, secoursMcp: g.secoursMcp,
+        // Chantier (09/12) : en Édition, Codex écrit dans son chantier comme Claude (sinon bac en lecture seule : aucun lot possible).
+        ...(niveau === 'edition' && g.chantierFil ? { sandbox: 'workspace-write' } : {}), env: g.env, ...(g.extraSystem ? { extraSystem: g.extraSystem } : {}) } : base; }
       catch (e) { console.error('codex : outils de Jacquard', e.message); return base; }
     }
     // Modèles locaux : outils exécutés par Jacquard (fichiers du projet, archive), mêmes règles que le garde.
     if (provider.type === 'openai-local') {
       const proj = db.getProject(project_id);
       const racine = db.ancestors(project_id)[0];
+      const dirLocal = chantier?.dir || dir;
       // Lot 2 (29/11) : + outils de Jacquard en mode différé (server/outils-jacquard-local.mjs), pour les projets de l’utilisateur
       // non sensibles et hors incognito (ailleurs : les 5 outils de fichiers, comme avant).
-      const pontJacquard = !thread.incognito && !proj?.sensible && racine?.owner_id === 'proprio' && thread.id !== 'verif' && regles.moteur?.outils_jacquard_local !== false;
+      const pontsNeutralisesPourTest = process.env.JACQUARD_TEST_DIR && process.env.JACQUARD_TEST_SANS_PONTS_LOCAUX === '1';
+      const pontJacquard = !pontsNeutralisesPourTest && !thread.incognito && !proj?.sensible && racine?.owner_id === 'proprio' && thread.id !== 'verif' && regles.moteur?.outils_jacquard_local !== false;
       const tmpLocal = join(tmpdir(), 'jacquard', String(project_id).replace(/[^\w-]/g, '_'));
       if (pontJacquard) { try { mkdirSync(tmpLocal, { recursive: true }); } catch {} }
       // Prompt court (30/11) : outils de Jacquard réduits aux essentiels du rôle, décrits en une phrase (mode d'emploi complet par
@@ -905,14 +1017,14 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       if (fichiersLocal) {
         const g = agentConfig({ ...provider, type: 'agy-cli' }, { thread, niveau, project_id, task_id });
         const envGarde = { ...g.env, ...g.mcpConfig.mcpServers.jacquard.env, JACQUARD_OUTILS: (g.tools || []).join(','), ...(g.hooksSettings?.sandbox ? { JACQUARD_BAC_BASH: JSON.stringify(g.hooksSettings.sandbox) } : {}) };
-        avecFichiers = l => avecOutilsFichiers(l, { mcp: join(root, 'server', 'mcp-fichiers.mjs'), env: envGarde, cwd: dir, court: !!court }); // même dossier que les outils de fichiers locaux
+        avecFichiers = l => avecOutilsFichiers(l, { mcp: join(root, 'server', 'mcp-fichiers.mjs'), env: envGarde, cwd: dirLocal, court: !!court }); // même dossier que les outils de fichiers locaux
         consigneFichiers = ' chercher trouve un mot dans tout le projet ; modifier_fichier remplace un passage exact ; commande lance un test ou un script (bac à sable sans réseau) : lance-la pour VÉRIFIER avant de dire que c\'est fait.';
       }
       const extraLong = 'Tu as des outils (lister_fichiers, lire_fichier, ecrire_fichier, afficher_fichier, chercher_archive). Pour créer ou montrer un fichier, tu DOIS appeler l\'outil : n\'écris jamais « j\'ai créé » sans l\'avoir fait. Pour montrer un fichier à l’utilisateur, appelle afficher_fichier (il s\'affiche dans la conversation, sous ta réponse) au lieu de recopier son contenu.' + (pontJacquard ? ' Les autres outils de Jacquard ne sont pas tous listés : chercher_outil donne leur catalogue et leur mode d\'emploi, utiliser_outil les appelle.' : '') + consigneFichiers;
       const extraCourt = principalCourt ? 'Pour montrer un fichier à l’utilisateur, appelle afficher_fichier (il s\'affiche dans la conversation, sous ta réponse).'
         : 'Pour créer ou montrer un fichier, appelle l\'outil (ecrire_fichier ; afficher_fichier l\'ouvre à côté de la conversation) : n\'écris jamais « j\'ai créé » sans l\'avoir fait.' + (fichiersLocal ? ' commande lance un test ou un script (bac à sable sans réseau) : lance-la pour vérifier avant de dire que c\'est fait.' : '');
       const sansEcriture = l => principalCourt ? { ...l, defs: l.defs.filter(d => d.name !== 'ecrire_fichier'), exec: (n, a, c) => n === 'ecrire_fichier' ? Promise.reject(new Error('la conversation principale n\'écrit pas de fichier : délègue avec lancer_fil')) : l.exec(n, a, c) } : l;
-      return { extraSystem: court ? extraCourt : extraLong, localTools: avecFichiers(avecJacquard(sansEcriture(outilsLocaux({ dir, niveau, ecritureSous: seulDonnees ? 'donnees' : null, db, owner: racine?.owner_id, sensible: !!proj?.sensible,
+      return { cwdFil: chantier?.dir, chantier, extraSystem: court ? extraCourt : extraLong, localTools: avecFichiers(avecJacquard(sansEcriture(outilsLocaux({ dir: dirLocal, niveau, ecritureSous: seulDonnees ? 'donnees' : null, db, owner: racine?.owner_id, sensible: !!proj?.sensible,
         // Image lue par lire_fichier (02/12, capacités) : décrite par un abonnement qui voit, jamais pour un projet sensible ni un fil incognito.
         decrireImage: proj?.sensible || thread?.incognito ? null : (img, q) => { const d = descripteurAbonnement(Object.values(getProviders().byId || {}).filter(p => !p.local)); if (!d) throw new Error('aucun abonnement qui voit les images'); return d(img, q); },
         // Écritures des modèles locaux : copie avant (retour arrière ↶), journal du garde, et en mode Demander une carte
@@ -928,13 +1040,16 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   // Connecteurs cochés pour le projet mais pas donnés à l'agent dans ce tour, avec la raison (même logique qu'agentConfig).
   function connecteursIndisponibles(provider, thread, project_id, niveau) {
     const proj = db.getProject(project_id);
-    let ids = []; try { ids = JSON.parse(proj?.connecteurs || '[]'); } catch {}
+    const cat = getRegles().connecteurs || {};
+    let ids = []; try { ids = connecteursEffectifs(db, project_id, cat); } catch {}
     if (!ids.length) return '';
     const H = harnais.effectif(project_id);
-    const cat = getRegles().connecteurs || {};
     const raison = provider.type !== 'claude-cli' ? `le modèle ${provider.nom || provider.id} n'a pas les connecteurs (seul Claude les a)`
       : thread.incognito ? 'fil incognito' : proj?.sensible ? 'projet sensible' : null;
-    if (raison) return `${ids.map(i => cat[i]?.nom || i).join(', ')} (${raison})`;
+    // 10/12 (test P7) : un connecteur disponible (coché, ou Google disponible partout) que ce moteur ne peut pas utiliser
+    // est TOUJOURS signalé. Pour un autre modèle que Claude, on précise que les outils Google de Jacquard restent là.
+    const aideGoogle = provider.type !== 'claude-cli' && ids.some(i => estCleGoogle(i)) ? ' ; les outils Google de Jacquard (mails, agenda, Drive) restent utilisables' : '';
+    if (raison) return `${ids.map(i => cat[i]?.nom || i).join(', ')} (${raison}${aideGoogle})`;
     const out = [];
     for (const id of ids) {
       if (H.connecteurs && !H.connecteurs.includes(id)) out.push(`${cat[id]?.nom || id} (retiré par le harnais du projet)`);
@@ -946,7 +1061,10 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   }
 
   // Clé de session : une par modèle pour Claude (changer de modèle repart d'un contexte court, pas de tout l'historique).
-  function cleSession(provider, model) { return provider.type === 'claude-cli' ? `${provider.id}:${model || 'defaut'}` : provider.id; }
+  function cleSession(provider, model) {
+    if (provider.compteCodex && provider.compteCodex !== 'defaut') return `${provider.id}:profil:${provider.compteCodex}`;
+    return provider.type === 'claude-cli' ? `${provider.id}:${model || 'defaut'}` : provider.id;
+  }
   const conv = m => m.role === 'user' || m.role === 'assistant';
   // Changement de modèle en plein fil (idée T3 Code, 30/11) : le nouveau modèle reçoit un dossier de reprise tiré du fil
   // (décisions, demandes de l’utilisateur, fichiers, état ; filCtx.dossierBascule) + les derniers messages mot pour mot, le tout
@@ -1181,9 +1299,18 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   // author OBLIGATOIRE (30/11) : 'proprio' (ou l'id de l'utilisateur) pour un message tapé, 'jacquard' pour un réveil ou une
   // relance automatique, 'fil:…' / 'projet:…' pour un autre agent. Avant, l'oubli valait « proprio » : un réveil automatique
   // passait pour une demande de l’utilisateur (titre du fil, début de demande, accords).
-  async function runTurn({ thread, sel = 'auto', text, author, role = 'chat', kind = 'chat', task_id = null, extraSystem = '', effort = null, reprise_de = null, joints = [], sansOutils = false, bilan = false, modeTour = null, canal = null }) {
+  async function runTurn({ thread, sel = 'auto', text, author, role = 'chat', kind = 'chat', task_id = null, extraSystem = '', effort = null, reprise_de = null, repriseCause = null, joints = [], sansOutils = false, bilan = false, modeTour = null, canal = null, relaisOrchestration = false, repriseManuelle = false }) {
+    const rapportPilote = message => {
+      if (!relaisOrchestration) bus.emit('tour_fin_pilote', { thread, message });
+    };
     if (!author) throw new Error('runTurn : auteur obligatoire (proprio, jacquard, fil:…)');
     if (running.has(thread.id)) throw new Error('une réponse est déjà en cours dans ce fil');
+    if (repriseManuelle) pausesManuelles.delete(thread.id);
+    if (pausesManuelles.has(thread.id)) {
+      const e = new Error('Fil arrêté manuellement. Écris dans le fil pour reprendre.');
+      e.arrete = true;
+      throw e;
+    }
     if (arreteParGarde(thread.id, author)) { const e = new Error('fil arrêté (arrêt de son arbre ou « Tout arrêter ») : pas de reprise automatique tant que l’utilisateur n’y écrit pas'); e.arrete = true; throw e; }
     // Filet anti-boucle (06/12) : relances automatiques sans progrès au-delà du seuil → refus (les tâches ont leurs essais).
     if (!task_id) {
@@ -1210,6 +1337,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     // Pas de plafond de budget (26/11) : l'agent gère sa consommation, informé de sa part de quota ; seul le filet
     // (filet.mjs) arrête un vrai emballement.
     const project = db.getProject(thread.project_id);
+    const tacheTour = kind === 'tache' && task_id ? db.getTask(task_id) : null;
     // Modèle du tour précédent (changement de modèle en plein fil : dossier de reprise + repère « ↔ passé à … »).
     let basculeQuota = null; // bascule sur quota d'abonnement réel de ce tour (seuils-quota.mjs), pour l'annonce dans le fil
     const choixAvant = thread.choix_modele || null;
@@ -1259,13 +1387,21 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     let bacTour = null; // bac à sable Bash de l'agent (relance des tests par le serveur avec les mêmes droits)
     emit({ type: 'busy', thread_id: thread.id, project_id: thread.project_id, busy: true });
     let tourId = null;
+    function cloreTour(etat) {
+      if (!repriseCause || etat.etat !== 'echec') return fia.tours.fin(tourId, etat);
+      return transactionTour(() => {
+        const fin = fia.tours.fin(tourId, etat);
+        if (fin.changes) signalerNonReprise(reprise_de, thread, repriseCause, 'la tentative de reprise a échoué');
+        return fin;
+      });
+    }
     let compteRelance = false; // filet anti-boucle : ce tour est déjà compté
     let repriseAuto = false; // délai dépassé, reprise automatique prévue (les messages en file restent en file)
     const essaisPar = new Map(); // fournisseur:modèle -> essais faits dans ce tour
 
     try {
       if (thread.etat === 'budget_atteint' || thread.etat === 'pause_filet') { db.raw.prepare(`UPDATE threads SET etat = NULL WHERE id = ?`).run(thread.id); thread = db.getThread(thread.id); }
-      // Messages joints (reprise) : enregistrés AVANT la consigne, à la place où l’utilisateur les attend (après la réponse coupée).
+      // Messages joints enregistrés avant la consigne, après la réponse coupée.
       const jointsMsgs = [];
       for (const x of joints) {
         const th = db.getThread(thread.id) || thread;
@@ -1277,16 +1413,34 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         jointsMsgs.push(m);
       }
       joints.poses = true;
-      const userMsg = db.addMessage({ thread_id: thread.id, role: 'user', author, content: text, meta: CONSIGNES_TOUR[modeTour] || canal ? { ...(CONSIGNES_TOUR[modeTour] ? { mode_tour: modeTour } : {}), ...(canal ? { canal } : {}) } : null }); // canal : « telegram » (lot F) — un message reçu hors de l'interface ne vaut jamais accord
+      const metaDemande = {
+        ...(CONSIGNES_TOUR[modeTour] ? { mode_tour: modeTour } : {}),
+        ...(canal ? { canal } : {}), // « telegram » : un message reçu hors de l'interface ne vaut jamais accord
+        ...(sansOutils ? { sans_outils: true } : {}),
+        ...(bilan ? { tour_bilan: true } : {}),
+        ...(sel !== 'auto' ? { tour_sel: sel } : {}),
+        ...(effort ? { tour_effort: effort } : {}),
+        ...(role !== 'chat' ? { tour_role: role } : {}),
+      };
+      const userMsg = transactionTour(() => {
+        const m = db.addMessage({ thread_id: thread.id, role: 'user', author, content: text,
+          meta: Object.keys(metaDemande).length ? metaDemande : null });
+        if (repriseCause) fia.tours.marquer(reprise_de, 'repris', repriseCause);
+        tourId = fia.tours.debut({ thread_id: thread.id, project_id: thread.project_id, message_id: m.id, kind, reprise_de });
+        return m;
+      });
       // Ce que l'agent reçoit : la consigne, puis les messages joints (écrits pendant le tour coupé).
       const nouveaux = [userMsg, ...jointsMsgs.map(m => ({ ...m, content: `(Message écrit pendant le tour coupé, à prendre en compte dans cette reprise :)\n${m.content}` }))];
-      tourId = fia.tours.debut({ thread_id: thread.id, project_id: thread.project_id, message_id: userMsg.id, kind, reprise_de });
+      // Lire le titre courant : un renommage pendant l'attente du tour doit rester en place.
+      const courant = db.getThread(thread.id);
+      const titre = courant?.title === 'Nouveau fil' && !courant.titre_manuel && author === 'proprio' ? titreParBut(text) : null;
+      const titreChange = titre && titre !== courant.title;
+      if (titreChange) thread = db.updateThread(thread.id, { title: titre });
+      else if (courant) thread = courant;
       archive.record(userMsg, thread);
       emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: userMsg });
-      if (thread.title === 'Nouveau fil' && author === 'proprio') {
-        thread = db.updateThread(thread.id, { title: titreParBut(text) });
-        emit({ type: 'thread', thread });
-      }
+      if (titreChange) emit({ type: 'thread', thread });
+      ac.signal.throwIfAborted();
       // Une compaction est en cours (fin du tour précédent) : la nouvelle session doit partir du résumé.
       await filCtx.attendre(thread.id);
       // Messages arrivés depuis le dernier tour (boîte aux lettres, autres agents) : inclus dans ce tour.
@@ -1302,11 +1456,26 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       // Cadrage d'une demande de livrable (01/12, server/cadrage.mjs) : demande de l’utilisateur, brief d'un coordinateur ou relais
       // d'un fil → contexte trouvé sur le disque, skills, rôles et critères de fin pour CE tour. Jamais pour un tour automatique.
       if (crochets.cadrage && !RE_SUITE_AUTO.test(String(text || ''))) { try { const cd = crochets.cadrage(thread, text, { author }); if (cd) extraSystem = [extraSystem, cd].filter(Boolean).join('\n'); } catch (e) { console.error('cadrage', e.message); } }
+      // Consigne propre à un fil, à CHAQUE tour (13/12, bot Jacquard, server/bot.mjs) : ton, état des fils, messagerie autorisée.
+      if (crochets.consigneFil) { try { const cf = crochets.consigneFil(thread); if (cf) extraSystem = [extraSystem, cf].filter(Boolean).join('\n\n'); } catch (e) { console.error('consigne du fil', e.message); } }
       const niveau = niveauDe(thread);
       // Difficulté du tour (06/12) : notée pour TOUS les moteurs dans runs.difficulte (runs.niveau reste le niveau de droits).
       let difficulteTour = null; try { difficulteTour = classerDifficulte({ texte: text, kind, role, tache: !!task_id }).niveau; } catch {}
       // Routage par spécialité (02/12, server/routage-skills.mjs) : tour en « auto » d'un fil (pas d'un coordinateur ni d'une
       // routine) → la skill de spécialité reconnue choisit son moteur (préféré, secours, classement) ; modèle EXPLICITE.
+      // Constance du moteur (08/12, server/constance-moteur.mjs) : en Auto, un fil repart sur le moteur retenu à son premier
+      // tour, sans nouveau tri ; mis de côté seulement s'il est hors service (annoncé), il revient ensuite. Pas pour une tâche.
+      const selAutoTour = estSelAuto(sel) && ['chat', 'coordination'].includes(role) && !task_id;
+      if (selAutoTour) {
+        const retenu = (db.getThread(thread.id) || thread).moteur_retenu;
+        if (retenu) {
+          const r = moteurRetenu({ retenu, selDemande: sel, byId: getProviders().byId, etat: (p, o) => sante.etat(p, o), charge: (id, m) => chargeQuota(id, m), seuil: getRegles().moteur?.quota_evite_pct ?? 90 });
+          if (getProviders().pauses?.[String(retenu).split(':')[0]]) sel = retenu;
+          else if (r.sel) sel = r.sel;
+          else if (r.oublier) db.updateThread(thread.id, { moteur_retenu: null });
+          else logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', niveau: 'alerte', texte: texteEcart({ retenu, raison: r.raison }) });
+        }
+      }
       let specialite = null;
       if ((!sel || sel === 'auto') && crochets.routageSkills && !RE_SUITE_AUTO.test(String(text || ''))) {
         try {
@@ -1324,12 +1493,24 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       if (/^[\w-]+:auto$/.test(sel) && sel !== 'local:auto') {
         const { byId } = getProviders();
         const fid = sel.split(':')[0];
-        const a = await choisirAuto(sel, { texte: text, kind, role, tache: !!task_id, chantier: thread.project_id === PROJET_CHANTIERS && !thread.incognito, effort, providers: byId });
+        const a = await choisirAuto(sel, { texte: text, kind, role, tache: !!task_id, chantier: thread.project_id === PROJET_CHANTIERS && !thread.incognito, coordinateur: thread.kind === 'coordinateur', pilote: estPilote(thread, project), effort, providers: byId });
         logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: 'jacquard', texte: `Auto ${String(byId[fid]?.nom || fid).replace(/ \(.*\)$/, '')} : demande ${a.niveau} → ${a.modele || 'modèle explicite choisi au lancement'}${!effort && a.effort ? `, effort ${a.effort}` : ''}`, detail: { score: a.score, raisons: a.raisons }, niveau: 'info' });
         sel = a.sel;
         if (!effort && a.effort) effort = a.effort;
       }
-      const chain = resolveChain(sel, { role, project });
+      // Choix explicite au quota épuisé (08/12, server/bascule-explicite.mjs) : le tour part sur Codex ou Gemini au lieu d'être
+      // refusé, annoncé par la ligne « ↔ Moteur » ; le choix du fil reste. Pas pour un codeur d'Évolution (il attend, sel-tache.mjs).
+      let chain;
+      try { chain = resolveChain(sel, { role, project }); } catch (e) {
+        const q = e?.quotaEpuise;
+        let codeurEvo = false; try { codeurEvo = !!(task_id && db.raw.prepare(`SELECT 1 FROM evolution_lots WHERE task_id = ?`).get(task_id)); } catch {}
+        const sec = q && !codeurEvo ? chaineSecoursQuota({ secours: secoursPour(project), charge: c => chargeQuota(c.provider.id, c.model), seuil: getRegles().moteur?.quota_evite_pct ?? 90, epuise: q.fournisseur }) : [];
+        if (!sec.length) throw e;
+        chain = sec;
+        const pde = getProviders().byId?.[q.fournisseur];
+        basculeQuota = { epuise: true, de: { provider: pde }, fenetre: q.fenetre, pct: 100, raison: raisonQuotaEpuise({ nom: pde?.nom || q.fournisseur, fenetre: q.fenetre, resetsAt: q.resetsAt }) };
+        logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: 'jacquard', niveau: 'alerte', texte: `Modèle choisi (${sel}) au quota épuisé : ce tour part sur ${sec[0].provider.nom || sec[0].provider.id}${sec[0].model ? ` ${sec[0].model}` : ''} — ${basculeQuota.raison}`, detail: { sel, quota: q, vers: sec.map(c => `${c.provider.id}:${c.model}`) } });
+      }
       // #81 : chaîne automatique d'une conversation principale ou d'un Pilote sans modèle local (secours compris).
       { const f = filtrerLocaux(chain, { thread, project, task_id, role }); if (f.retires.length) { if (!f.chain.length) throw new Error('le modèle local est réservé aux fils (tâches simples) : aucun autre modèle disponible pour cette conversation'); chain.splice(0, chain.length, ...f.chain); } }
       // Capacités exigées par la demande (02/12, server/capacites-moteurs.mjs) : image jointe → un moteur qui voit (ou dont
@@ -1350,7 +1531,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       // extraction, conception simple, code non difficile) → Sonnet ou Haiku devant, Opus en secours. Jamais pour un
       // coordinateur (principal ou pilote) ni la coordination (plancher Opus de l’utilisateur), ni un choix explicite.
       if ((!sel || sel === 'auto') && !project?.sensible) {
-        const al = allegerChaine(chain, { texte: text, role, kind, tache: !!task_id, coordinateur: thread.kind === 'coordinateur', chantier: thread.project_id === PROJET_CHANTIERS && !thread.incognito });
+        const al = allegerChaine(chain, { texte: text, role, kind, tache: !!task_id, coordinateur: thread.kind === 'coordinateur', pilote: estPilote(thread, project), chantier: thread.project_id === PROJET_CHANTIERS && !thread.incognito });
         if (al) { chain.splice(0, chain.length, ...al.chain); if (!effort && al.effort) effort = al.effort; logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: 'jacquard', niveau: 'info', texte: `Modèle économe : ${al.raison} → Claude ${al.vers} au lieu d'${al.de} (Opus en secours)`, detail: { role, genre: al.genre, niveau: al.niveau } }); }
       }
       // Tours de fond (06/12, server/gaspillage.mjs) : un tour qui ne vient pas de l’utilisateur (relance, agent, routine) ne part
@@ -1448,8 +1629,11 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
           const etatB = `${etat}${F0.actif && F0.bilan_explicite && !coordFil && thread.kind !== 'coordinateur' && !task_id && profilAllege(provider).consigneBilan ? CONSIGNE_BILAN_ETAT : ''}${sansOutils ? ' CE TOUR EST SANS OUTILS : réponds seulement par du texte.' : ''}`;
           const etatC = indispo ? `${etatB} Connecteurs du projet indisponibles dans ce tour : ${indispo}. Si la demande en a besoin, dis-le à l’utilisateur au lieu de chercher un autre chemin.` : etatB;
           typeTour.set(thread.id, provider.type); // qui répond dans ce fil (contrôle visuel par Claude si l'agent ne voit pas)
+          const agent = agentConfig(provider, { thread, niveau, project_id: thread.project_id, task_id });
           // (même condition que agentConfig : fil de jacquard-next hors patron, pas en lecture)
-          const chP = ['claude-cli', 'agy-cli'].includes(provider.type) && !patronFil && niveau !== 'lecture' ? chantierDe(thread, thread.project_id) : null;
+          const chP = provider.type === 'openai-local' ? agent.chantier
+            : chantiersTaches.has(task_id) ? chantiersTaches.get(task_id)
+            : ['claude-cli', 'agy-cli'].includes(provider.type) && !patronFil && niveau !== 'lecture' ? chantierDe(thread, thread.project_id) : null;
           // Remise à jour du chantier sur next à la reprise (server/chantiers.mjs, fiche du 30/11) : dite à l'agent, et dans le
           // fil (message visible + Activité) quand elle a fusionné, échoué sur un conflit ou n'a pas pu se faire.
           const synchro = chP ? chantiers.prendreSynchro(thread.id) : null;
@@ -1459,11 +1643,11 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             if (synchro.etat !== 'avance') { try { const mSy = db.addMessage({ thread_id: thread.id, role: 'evenement', author: 'jacquard', content: `${synchro.etat === 'fusion' ? '🔄' : '⚠️'} ${phraseSy}`, meta: { chantier_synchro: synchro } }); emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: mSy }); } catch {} }
           }
           const etatCh0 = chP ? `${etatC} TON CHANTIER GIT : ${chP.dir} (branche ${chP.branche}, partie de next ; c'est ton dossier de travail). Tu y modifies le code et tu commites toi-même (git add, git commit -m « … » ; identité déjà réglée, jamais git -c ni push). La copie partagée ${contexte.projectDir(thread.project_id)} est en lecture seule pour le code (écris-y seulement donnees/). Le code de Jacquard (server/, config/, scripts/, docs/) se lit dans ton chantier, jamais sous /app (config et data de /app sont fermés aux agents). Pas de patch ni de commande à faire « Exécuter » par l’utilisateur pour du code : quand c'est prêt et testé, appelle livrer_chantier (fusion dans next par Jacquard, sans clic). À la fin d'un travail de code, termine ta réponse par une ligne « Commit proposé : <message court> » : l’utilisateur le reprend (modifiable) avec le bouton « Valider » de ses modifs. En cas de conflit : git merge next dans ton chantier, résous, commite, relivre. Avant de dire où en est next ou une livraison, appelle etat_chantiers (état réel git). Dans ton Bash (bac à sable), git status peut montrer de faux changements (.env* ou *credentials* illisibles : « unsupported file type » ; fichiers vides du bac) : l'état qui fait foi est ton_chantier.git_status de etat_chantiers, lu hors du bac. Tests : node scripts/tests-cibles.mjs (tests ciblés + suite du garde, environnement propre : lancés à la main depuis ton Bash, les tests héritent des règles de ton garde et peuvent rougir à tort) ; essai de démarrage : node scripts/essai-demarrage.mjs (pas de curl : il est refusé).${phraseSy ? ` ${phraseSy}` : ''}` : etatC;
-          const etatCh = provider.type === 'agy-cli' ? `${etatCh0} TES OUTILS : ceux des serveurs MCP « jacquard-fichiers » (lire_fichier, lister_fichiers, chercher, ecrire_fichier, modifier_fichier, commande : git, node, tests, en bac à sable sans réseau) et « jacquard » ; tes outils natifs d'écriture, de commande et de lecture sont coupés (refus normal), n'essaie pas de les utiliser. Tout passe par le garde de Jacquard : un refus du garde est une règle, pas une panne. Agis directement, sans plan ni demande de validation, sauf si l’utilisateur demande un plan.` : etatCh0;
+          const etatCh = provider.type === 'agy-cli' ? `${etatCh0} TES OUTILS : ceux des serveurs MCP « jacquard-fichiers » (lire_fichier, lister_fichiers, chercher, ecrire_fichier, modifier_fichier, commande : git, node, tests, en bac à sable sans réseau) et « jacquard » ; tes outils natifs d'écriture, de commande et de lecture sont coupés (refus normal), n'essaie pas de les utiliser. Tout passe par le garde de Jacquard : un refus du garde est une règle, pas une panne. Agis directement, sans plan ni demande de validation, sauf si l’utilisateur demande un plan.`
+            : provider.type === 'openai-local' && chP ? `${etatC} Travaille dans ton chantier Git ${chP.dir}, branche ${chP.branche}. Si l’outil commande est disponible, vérifie tes modifications, commite-les et rends le nom de ta branche et le SHA du commit. ${phraseSy}`.trim()
+            : etatCh0;
           // Modèle local : version courte du système et du bloc, et pas de bloc <consommation> (quotas des abonnements : sans
           // objet pour un modèle local, rien n'y est compté).
-          // Calculée avant la requête (1/12) : le bloc Environnement dit où le Bash de CE tour écrit.
-          const agent = agentConfig(provider, { thread, niveau, project_id: thread.project_id, task_id });
           // Environnement du tour (écart E3, 1/12) : dossier de travail, où Bash écrit, instantané git lu hors du bac.
           let blocEnv = '';
           if (!sansOutils && !coordFil && (provider.type === 'agy-cli' ? niveau !== 'lecture' : provider.type === 'claude-cli' && (agent.tools || []).includes('Bash')) && getRegles().moteur?.bloc_environnement !== false) {
@@ -1502,7 +1686,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             if (sys.length) injCanal.livre(sys);
             if (vis.length) { aPoser.push(...vis); poser(); }
           } };
-          if (effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) && ['claude-cli', 'agy-cli'].includes(provider.type)) agent.effort = effort;
+          if (effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) && ['claude-cli', 'agy-cli', 'codex-cli'].includes(provider.type)) agent.effort = effort;
           // Coordinateur économe (audit du 25/11) : effort bas par défaut, peu d'étapes ; les fils délégués gardent leur effort.
           // Navigateur partagé ouvert par l’utilisateur pour CE fil (essai du 01/12 : « 4 étapes » coupait la navigation) : chaque
           // page vue ou cliquée est une étape ; le plafond du coordinateur passe à etapes_navigateur (30) tant qu'il est ouvert.
@@ -1524,9 +1708,13 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             } else if (a.type === 'pause' && !arretDemande) { detailFilet = a.texte; erreursFilet = a.erreurs || null; if (!demanderArret(a.raison)) { arretDemande = a.raison; arretForce = true; ac.abort(); } }
           };
           const indices = createIndices(); // une fois par tour et par sujet (server/indices-outils.mjs)
-          const ciblesCtx = filCtx.ciblesFil(thread, { provider, model, socle: socles.get(thread.id) || 0 });
+          const ciblesCtx = filCtx.ciblesFil(thread, { provider, model });
           const seuilPassation = ciblesCtx.passation;
-          for await (const ev of provider.chat({ ...req, systemPrompt, model, cwd: agent.env?.JACQUARD_CHANTIER || agent.cwdFil || contexte.dossierTravail(thread.project_id), signal: ac.signal, agent })) {
+          ac.signal.throwIfAborted();
+          agent.noterPid = pid => fia.tours.processus(tourId, pid);
+          observerProcessus(ac.signal, agent.noterPid);
+          const cwd = agent.env?.JACQUARD_CHANTIER || agent.cwdFil || contexte.dossierTravail(thread.project_id);
+          for await (const ev of provider.chat({ ...req, systemPrompt, model, cwd, signal: ac.signal, agent })) {
             signesDeVie.set(thread.id, Date.now()); // fil muet (server/fil-muet.mjs) : dernière sortie du fournisseur
             if (ev.type === 'text' || ev.type === 'thinking' || ev.type === 'tool') vie(ev.type);
             // L'agent écrit de nouveau (texte, réflexion) : le lot d'outils est fini, le message livré se pose avant.
@@ -1564,7 +1752,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
               try { planFil.depuisOutil(thread.id, ev.name, ev.input, ev.id); } catch (e) { console.error('plan du fil', e.message); }
               outilsEnCours.set(thread.id, tools);
               emit({ type: 'tool', thread_id: thread.id, tool: tools.at(-1) });
-              logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: `${provider.id}${model ? ' ' + model : ''}`, texte: phrase, detail: { outil: ev.name, input: ev.input } });
+              logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: `${provider.id}${model ? ' ' + model : ''}`, texte: phrase, detail: { id: ev.id, outil: ev.name, input: ev.input } });
             } else if (ev.type === 'tool_result') {
               // Secrets masqués dans ce que voient l'interface, le fil et l'archive (y compris les outils natifs de Claude,
               // dont Jacquard ne peut pas changer ce que le modèle lit : voir docs/propositions-noyau-2026-11-30.md).
@@ -1573,6 +1761,10 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
               etapes.apres({ tour: tourId, id: ev.id, ok: !ev.error, resultat: ev.text });
               // Refus du garde : motif gardé en entier dans le fil et l'archive (point 6, 26/11) ; le reste reste résumé.
               const refusGarde = ev.error && /Garde Jacquard/.test(ev.text || '');
+              if (tacheTour && t && (project?.kind === 'code' || thread.project_id === PROJET_CHANTIERS)) {
+                controlesTache.noter({ tache: task_id, dossier: cwd, dirOutil: t.input?.workdir || t.input?.cwd,
+                  consigne: tacheTour?.consigne, outil: t.name, commande: commandeDe(t), resultat: ev });
+              }
               if (t) { t.error = ev.error; t.result = refusGarde ? String(ev.text).slice(0, 4000) : ev.text?.slice(0, 600); if (!ev.error) { const uOutil = collecterUrlsOutil(t, ev.text); if (uOutil.length) t._urls = uOutil; } }
               if (t?.name === 'TaskCreate') { try { planFil.depuisResultat(thread.id, ev.id, ev.text); } catch (e) { console.error('plan du fil', e.message); } }
               if (t && (estTest(t) || estLivraison(t))) { extraits.push({ type: estLivraison(t) ? 'livraison' : 'tests', commande: estLivraison(t) ? JSON.stringify(t.input || {}).slice(0, 200) : commandeDe(t), sortie: String(ev.text || '').slice(-2000), erreur: !!ev.error }); if (extraits.length > 8) extraits.shift(); }
@@ -1607,6 +1799,9 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
           // Nouvel essai automatique (fiabilité) : panne passagère (réseau, quota avec reprise proche, CLI tué, session
           // introuvable) AVANT toute action avec effet et avant d'avoir diffusé une réponse ; backoff exponentiel + gigue,
           // indice de reprise du fournisseur respecté, essais bornés (moteur.essais_max, 3 par défaut), chaque essai journalisé.
+          // Panne du lanceur (11/12, Sol puis Astra sur le même bac refusé) : les autres modèles de ce fournisseur partagent
+          // ce lanceur et échoueraient pareil. Ils sortent de la chaîne ; le secours vient d'un autre environnement.
+          if (!usage && sansEffet(tools) && classerErreur(e.message) === 'isolement') retirerMemeLanceur(chain, rang, provider);
           const cleE = `${provider.id}:${model}`;
           const essai = (essaisPar.get(cleE) || 0) + 1; essaisPar.set(cleE, essai);
           const cleS = cleSession(provider, model);
@@ -1641,11 +1836,12 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             try { crochets.ficheTourVide?.({ thread, titre: `Tour sans réponse : ${nomModele(provider, model)}`, constat: `Deux tours de suite sans texte ni outil réussi sur le fil ${thread.id} (${nomModele(provider, model)}), même après la consigne « donne le résultat en 3 à 5 lignes ».`, proposition: 'Voir pourquoi ce moteur rend un tour vide (contexte trop long, fin de flux, filtre) ; le fil passe au moteur suivant.' }); } catch (x) { console.error('fiche tour vide', x.message); }
           }
           // Outil absent (04/12) : suite de la chaîne refaite (Gemini, puis Codex, Claude en dernier) avant de choisir le secours.
-          if (e?.outil_absent && !arretForce && !ac.signal.aborted) { try { chaineApresOutilAbsent(chain, rang, { role, project, echoue: provider, thread, task_id }); } catch (x) { console.error('secours outil absent', x.message); } }
+          const secoursSansEffet = !usage && sansEffet(tools);
+          if (secoursSansEffet && e?.outil_absent && !arretForce && !ac.signal.aborted) { try { chaineApresOutilAbsent(chain, rang, { role, project, echoue: provider, thread, task_id }); } catch (x) { console.error('secours outil absent', x.message); } }
           if (arretForce) { out += (out ? '\n\n' : '') + `⏹ Arrêté par Jacquard : ${RAISONS_FILET.includes(arretDemande) ? `filet de sécurité (${detailFilet || arretDemande})` : 'contexte trop long'}.`; }
           else if (ac.signal.aborted) { out += (out ? '\n\n' : '') + (horsDelai ? `⏹ Arrêté : délai maximum du tour (${delaiTxt}) dépassé.` : '⏹ Interrompu.'); }
           // Outil absent (04/12) : le texte déjà écrit n'était qu'une phrase d'avancement (« je reprends… ») ; il est remplacé.
-          else if ((!out.trim() || e?.outil_absent) && rang < chain.length - 1) {
+          else if (secoursSansEffet && (!out.trim() || e?.outil_absent) && rang < chain.length - 1) {
             // Moteur qui renvoie vers un autre moteur (outil absent, 04/12) : la réponse dira qui a pris le relais (ligne « ↪ »).
             if (e?.outil_absent && !bascule) bascule = { de: provider, raison: e.raison || raisonCourte(e.message) };
             lastErr = e;
@@ -1653,7 +1849,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: provider.id, texte: `${provider.nom} a échoué, passage au suivant`, detail: { erreur: e.message }, niveau: 'alerte' });
             emit({ type: 'fallback', thread_id: thread.id, from: provider.id, error: e.message });
             continue;
-          } else if ((!out.trim() || e?.outil_absent) && (!tools.length || e?.outil_absent) && !bascule && rang === chain.length - 1 && completerChaine(chain, { role, project, echoue: provider, erreur: e.message, thread, task_id })) {
+          } else if (secoursSansEffet && (!out.trim() || e?.outil_absent) && (!tools.length || e?.outil_absent) && !bascule && rang === chain.length - 1 && completerChaine(chain, { role, project, echoue: provider, erreur: e.message, thread, task_id })) {
             bascule = { de: provider, raison: e?.outil_absent && e.raison ? e.raison : raisonCourte(e.message) };
             lastErr = e;
             echecs.push(`${provider.nom}${model ? ' ' + model : ''} : ${String(e.message).slice(0, 300)}`);
@@ -1773,17 +1969,27 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         const finMeta = { progres: prog.progres, ...(prog.raisons.length ? { raisons: prog.raisons } : {}), ...(sp ? { sans_progres: sp } : {}), ...(bil?.statut ? { bilan: bil.statut } : {}), ...(bil?.statut === 'pas_fini' ? { statut: 'pas_fini' } : {}), ...(sansOutils ? { sans_outils: true } : {}) };
         // Repère dans le fil quand le modèle a changé depuis la réponse précédente (« ↔ passé à Sonnet »). Événement : jamais
         // envoyé au modèle.
-        { const bc = basculeDe(avantTour, provider, model); if (bc) { try {
+        { const fournisseurChoisi = String(sel || '').split(':')[0];
+          const coupe = getProviders().pauses?.[fournisseurChoisi];
+          const origine = coupe && fournisseurChoisi !== provider.id ? { provider: fournisseurChoisi, model: String(sel).split(':')[1] } : null;
+          const bc = basculeDe(origine || avantTour, provider, model); if (bc) { try {
           const pAvant = getProviders().byId?.[bc.de.provider] || { id: bc.de.provider, nom: bc.de.provider };
-          const raison = raisonChangement({ bascule, basculeQuota, choixAvant, choixMaintenant: sel, nom: p => p?.nom || p?.id });
+          const raison = origine ? 'fournisseur temporairement désactivé' : raisonChangement({ bascule, basculeQuota, choixAvant, choixMaintenant: sel, nom: p => p?.nom || p?.id });
           filCtx.evenement(thread, ligneChangementMoteur({ avant: nomModele(pAvant, bc.de.model), apres: nomModele(provider, model), raison }), { bascule_modele: { ...bc, nom: nomModele(provider, model), raison, dossier: basculeActive() } });
         } catch {} } }
         let usageSpec = null; if (specialite && crochets.routageSkills) { try { usageSpec = crochets.routageSkills.noter({ thread, specialite, provider, model }); } catch {} }
         const urlsOuvertesTour = extraireUrlsOutils(tools);
-        const msg = db.addMessage({
-          thread_id: thread.id, role: 'assistant', author: provider.id, model: model || null,
-          content: out.trim() || (tools.length ? `(Pas de texte dans ce tour : ${tools.length} action(s) faite(s), détail dans les outils.)` : `(${ligneTourVide(nomModele(provider, model))})`), thinking: thinking || null,
-          meta: { usage: u, tools: toolsMsg.map(({ input, _urls, ...t }) => t), ...(urlsOuvertesTour.length ? { urls_ouvertes: urlsOuvertesTour } : {}), duree_ms: Date.now() - t0, structured, ...(specialite ? { specialite: { skill: specialite.skill, sel: specialite.sel, place: specialite.place, ...(specialite.exploration ? { exploration: true } : {}), ...(usageSpec ? { usage_id: usageSpec } : {}) } } : {}), ...prendreMontres(thread.id), ...(seg.n ? { suite_de_reponse: seg.n } : {}), ...(arret ? { arret } : {}), ...(interrompu ? { interrompu } : {}), ...(suiteAuto ? { suite_auto: suiteAuto } : {}), ...(aVerifier ? { preuve: { en_cours: true } } : {}), fin: finMeta, ...(paroleEtat.avancement || paroleEtat.replies ? { parole: { ...paroleEtat, ...(paroleEtat.replies ? { retires: parole.replies().map(x => x.slice(0, 600)) } : {}) } } : {}) },
+        const erreurTour = /⚠️ Erreur \(/.test(out) ? out.slice(out.lastIndexOf('⚠️ Erreur')) : null;
+        const etatTour = ac.signal.aborted && !arretForce ? (horsDelai ? { etat: 'echec', cause: 'delai', erreur: 'délai maximum du tour' } : { etat: 'arrete', cause: 'arret' })
+          : erreurTour ? { etat: 'echec', erreur: erreurTour } : { etat: 'fini' };
+        const msg = transactionTour(() => {
+          const reponse = db.addMessage({
+            thread_id: thread.id, role: 'assistant', author: provider.id, model: model || null,
+            content: out.trim() || (tools.length ? `(Pas de texte dans ce tour : ${tools.length} action(s) faite(s), détail dans les outils.)` : `(${ligneTourVide(nomModele(provider, model))})`), thinking: thinking || null,
+            meta: { ...(erreurTour && !interrompu ? { echec: true } : {}), usage: u, tools: toolsMsg.map(({ input, _urls, ...t }) => t), ...(urlsOuvertesTour.length ? { urls_ouvertes: urlsOuvertesTour } : {}), duree_ms: Date.now() - t0, structured, ...(specialite ? { specialite: { skill: specialite.skill, sel: specialite.sel, place: specialite.place, ...(specialite.exploration ? { exploration: true } : {}), ...(usageSpec ? { usage_id: usageSpec } : {}) } } : {}), ...prendreMontres(thread.id), ...(seg.n ? { suite_de_reponse: seg.n } : {}), ...(arret ? { arret } : {}), ...(interrompu ? { interrompu } : {}), ...(suiteAuto ? { suite_auto: suiteAuto } : {}), ...(aVerifier ? { preuve: { en_cours: true } } : {}), fin: finMeta, ...(paroleEtat.avancement || paroleEtat.replies ? { parole: { ...paroleEtat, ...(paroleEtat.replies ? { retires: parole.replies().map(x => x.slice(0, 600)) } : {}) } } : {}) },
+          });
+          cloreTour(etatTour);
+          return reponse;
         });
         archive.record(msg, thread);
         // Fil en lecture seule (#52 b, fiche 9dfef79410ae) : sa conclusion est gardée par le SERVEUR dans
@@ -1798,11 +2004,9 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         if (thread.kind === 'coordinateur' && !project?.parent_id && (usage?.input_tokens || 0) > (R.alerte_tokens_coordinateur || 150000))
           logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', texte: `Tour coûteux du coordinateur : ${Math.round(usage.input_tokens / 1000)} k tokens d'entrée (${usage.appels?.length || '?'} appels)`, niveau: 'alerte' });
         db.updateThread(thread.id, { provider: provider.id, model });
+        try { if (aRetenir({ selAuto: selAutoTour, dejaRetenu: !!db.getThread(thread.id)?.moteur_retenu, rang, secours: !!(bascule || basculeQuota), tache: !!task_id })) db.updateThread(thread.id, { moteur_retenu: `${provider.id}:${model || ''}` }); } catch (e) { console.error('constance du moteur', e.message); }
         emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: msg });
         if (sf.ouverts.length) { try { filCtx.evenement(thread, `⏳ Pas encore fini : ${sf.ouverts.length > 1 ? 'des sous-fils travaillent' : 'un sous-fil travaille'} encore (${sf.ouverts.slice(0, 5).join(', ')}). Leur résultat arrivera ici.`, { sous_fils_ouverts: sf.ouverts }); } catch {} }
-        const erreurTour = /⚠️ Erreur \(/.test(out) ? out.slice(out.lastIndexOf('⚠️ Erreur')) : null;
-        fia.tours.fin(tourId, ac.signal.aborted && !arretForce ? (horsDelai ? { etat: 'echec', cause: 'delai', erreur: 'délai maximum du tour' } : { etat: 'arrete', cause: 'arret' })
-          : erreurTour ? { etat: 'echec', erreur: erreurTour } : { etat: 'fini' });
         // Contexte projet : mis à jour après une activité significative (actions, réponse longue, commit), regroupé.
         // Fil direct sous Jacquard : son travail (un TP, une question perso) ne va pas dans la fiche du projet racine (point 13).
         const filDirectRacine = thread.kind !== 'coordinateur' && !task_id && db.getProject(thread.project_id)?.kind === 'racine';
@@ -1812,7 +2016,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
           // dans le fil ; la prochaine session repart de la fiche.
           try { await filCtx.passation(thread.id, { raison: arret, fiche: ficheDepuisTexte(outTour), task_id, tokens: entreeDernier || null, cout_usd: run?.cost_equiv_usd ?? null }); }
           catch (e) { logActivity({ project_id: thread.project_id, thread_id: thread.id, task_id, agent: 'jacquard', texte: `Fiche de passation impossible : ${e.message}`, niveau: 'alerte' }); }
-          if (RAISONS_FILET.includes(arret)) { marquerPause(thread, { task_id, raison: arret, detail: detailFilet, erreurs: erreursFilet }); return { message: msg, structured, bloque: 'pause' }; }
+          if (RAISONS_FILET.includes(arret)) { marquerPause(thread, { task_id, raison: arret, detail: detailFilet, erreurs: erreursFilet }); rapportPilote(msg); return { message: msg, structured, bloque: 'pause' }; }
           // Contexte plein dans un fil de travail : une nouvelle session reprend d'elle-même à partir de la fiche (borné).
           if (arret === 'contexte' && thread.kind !== 'coordinateur' && !task_id) {
             const k = `relais:${thread.id}:${new Date().toISOString().slice(0, 13)}`;
@@ -1822,7 +2026,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         }
         // Socle d'une session neuve (consignes, outils, fiche, résumé) : mesuré au premier tour qui suit une compaction.
         // Essai TP4 du 26/11 : ce socle pesait 65-80 k, au-dessus du seuil de 80 k → résumé à presque chaque tour. Le seuil
-        // effectif laisse toujours au moins « compaction_marge » (50 k par défaut) de conversation au-dessus du socle.
+        // effectif laisse une marge de conversation, dans la limite du plafond explicite des coordinateurs.
         if (soclesAttente.has(thread.id)) {
           const p = (usage?.appels || []).find(a => a.agent === 'principal');
           const x = p ? (p.neufs || 0) + (p.cache_lu || 0) + (p.cache_ecrit || 0) : 0;
@@ -1855,8 +2059,8 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             });
           }, 1500);
         }
-        const seuilCompaction = filCtx.ciblesFil(thread, { provider, model, socle: socles.get(thread.id) || 0 }).seuil;
-        if (arret) { /* déjà traité ci-dessus */ } else if (entreeDernier > seuilCompaction) {
+        const seuilCompaction = filCtx.ciblesFil(thread, { provider, model }).seuil;
+        if (arret) { /* déjà traité ci-dessus */ } else if (entreeDernier >= seuilCompaction) {
           soclesAttente.add(thread.id);
           // Compaction automatique (comme Claude Code) : déclenchée sur l'entrée du DERNIER appel, pas sur la somme du tour.
           filCtx.compacter(thread.id, { declencheur: 'auto', tokens_avant: entreeDernier }).catch(e => logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', texte: `Résumé du contexte impossible : ${e.message}`, niveau: 'alerte' }));
@@ -1895,11 +2099,13 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         }
         if (aVerifier || (besoinBilan && !relancePerim && !relanceAchat)) {
           clearTimeout(minuteur); clearTimeout(avisMinuteur); // le contrôle ne doit pas être coupé par le délai du tour (le travail, lui, est fini)
-          const fin = await controlerFin({ thread, msg: msgFin, out, tools, extraits, debut: new Date(t0).toISOString(), sel, provider, filCode, aVerifier, besoinBilan: besoinBilan && !relancePerim && !relanceAchat, dirGit: dirGitTour, bac: bacTour,
+          const fin = await controlerFin({ thread, msg: msgFin, out, tools, extraits, debut: new Date(t0).toISOString(), sel, provider, modeleAuteur: usage?.modele_exact || model, filCode, aVerifier, besoinBilan: besoinBilan && !relancePerim && !relanceAchat, dirGit: dirGitTour, bac: bacTour,
             relanceTour: author === 'jacquard' && (String(text).startsWith(MARQUEUR_RELANCE) || String(text).startsWith(MARQUEUR_PERIMETRE) || String(text).startsWith(MARQUEUR_VERIF_ACHAT)), apresTests: author === 'jacquard' && String(text).startsWith(MARQUEUR_TESTS), headAvant: gitAvant?.head || null, nextAvant: gitAvant?.next || null });
+          rapportPilote(fin);
           return { message: fin, structured, arret };
         }
         extraitsTour.set(thread.id, extraits.slice());
+        rapportPilote(msgFin);
         return { message: msgFin, structured, arret };
       }
       // Personne n'a pu répondre : on le dit dans le fil (sinon l'interface reste sur « réfléchit… »).
@@ -1908,19 +2114,23 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
           content: resumeEchecs(echecs.length ? echecs : [lastErr?.message || 'aucun fournisseur disponible']), meta: { echec: true } });
         emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: msg });
       }
+      if (!ac.signal.aborted && !relaisOrchestration) bus.emit('tour_fin_pilote', { thread, erreur: lastErr?.message || 'Aucun moteur disponible' });
       throw lastErr || new Error('aucun fournisseur n\'a pu répondre');
     } catch (e) {
-      if (tourId) fia.tours.fin(tourId, ac.signal.aborted ? { etat: 'arrete', cause: 'arret' } : { etat: 'echec', erreur: e.message });
+      if (tourId) {
+        cloreTour(ac.signal.aborted ? { etat: 'arrete', cause: 'arret' } : { etat: 'echec', erreur: e.message });
+      }
       if (!task_id && !compteRelance && !ac.signal.aborted) { compteRelance = true; try { relancesAuto.apres(thread.id, { author, progres: false }); } catch {} } // tour automatique en échec : sans progrès
       throw e;
     } finally {
-      if (tourId) fia.tours.fin(tourId, { etat: 'fini' }); // filet : un tour n'est jamais laissé « en cours » (sans effet s'il est déjà clos)
+      if (tourId) fia.tours.fin(tourId, { etat: 'fini' }); // Sans effet si le tour est déjà clos.
       clearTimeout(minuteur); clearTimeout(avisMinuteur);
       try { // fiche 7 : une demande ouverte de ce fil = l'étape en cours attend l’utilisateur (même source que etat-fil : attente)
         let attend = false; try { attend = !!db.raw.prepare(`SELECT 1 FROM demandes WHERE thread_id = ? AND statut = 'ouverte' LIMIT 1`).get(thread.id); } catch {}
-        planFil.cloreTour(thread.id, { attend });
+        planFil.cloreTour(thread.id, { attend, pilote: estPiloteVeille(db, thread) });
       } catch (e) { console.error('plan du fil', e.message); }
       running.delete(thread.id);
+      bus.emit('sortie-tour', ac);
       emit({ type: 'busy', thread_id: thread.id, project_id: thread.project_id, busy: false });
       // Messages écrits pendant la réponse et pas encore lus par l'agent : envoyés ensemble, juste après (nouveau tour).
       // Échap (ou arrêt du filet, budget atteint) : ils reviennent dans la zone de saisie, jamais perdus en silence.
@@ -1968,6 +2178,8 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       try { perim = analyserPerimetre({ demande: consigne, changements: changementsDuTour({ dir: dirGit || dossierGit, headAvant, nextAvant, outils: tools }) }); } catch {}
       // Souci 13 (03/12) : état du chantier déjà calculé par le serveur (comme etat_chantiers), joint aux preuves.
       let etatChantier = null; try { if (ch) { const t = chantiers.tonChantier(thread.id); if (t) { const { note, ...reste } = t; etatChantier = reste; } } } catch {}
+      const lotEvolution = ch && crochets.etatLotEvolution?.(thread.id);
+      if (lotEvolution) etatChantier = { lot_evolution: lotEvolution, ...etatChantier };
       preuves = collecterPreuves({ texte: out, outils: tools, extraits, dossierGit, racine: root, debut, max: preuve.reglages().preuves_max_car, accords: accordsExecutes(thread.id, debut), perimetre: perim?.texte || '', etatChantier, nextAvant: (dirGit || dossierGit) === dossierGit ? nextAvant : null });
       // Fil de code (lot 1) : le contrôle automatique (tests relancés par le serveur) passe EN PREMIER dans les preuves.
       if (extraPreuves) preuves = `${extraPreuves}\n\n${preuves}`;
@@ -1977,19 +2189,23 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       if (v?.indisponible) { indispo = v.indisponible; v = null; }
       // Retrait hors périmètre constaté par le serveur : jamais « vérifié », même si le modèle n'a rien vu ou n'a pas pu conclure.
       if (perim?.hors?.length) v = { ...(v || {}), verifie: false, hors_perimetre: true, manque: `hors périmètre : ${perim.resume}`.slice(0, 300), modele: v?.modele || 'périmètre (Jacquard)' };
-      relancer = !!v && !v.verifie && preuve.reglages().relance && !relanceTour && !stopped.has(thread.id);
+      relancer = !!v && !v.verifie && preuve.reglages().relance && !relanceTour && !stopped.has(thread.id) && !suiteSuspendue(thread);
       // Point 20 (07/12) : preuve manquante qui dépend d'un accès absent PROUVÉ par le serveur (PC éteint, erreur d'outil « non
       // connecté », appareil, service injoignable) → verdict inchangé (non vérifié), mais pas de relance : « non vérifiable ici ».
-      if (v && !v.verifie && !v.hors_perimetre) { const nv = accesManquant({ manque: v.manque, outils: tools, pcEnLigne: crochets.pcEnLigne ? !!crochets.pcEnLigne() : null }); if (nv) { v = { ...v, non_verifiable: nv }; relancer = false; } }
+      if (v && !v.verifie && !v.hors_perimetre && !v.manque_tronque && seulementManquesDuBac(v.manque, extraits) && (etatChantier || lotEnTravail(db, thread.id))) {
+        v = { ...v, a_la_porte: true };
+        relancer = false;
+      }
+      if (v && !v.verifie && !v.hors_perimetre && !v.a_la_porte) { const nv = accesManquant({ manque: v.manque, outils: tools, pcEnLigne: crochets.pcEnLigne ? !!crochets.pcEnLigne() : null }); if (nv) { v = { ...v, non_verifiable: nv }; relancer = false; } }
     } catch (e) { logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', texte: `Contrôle de preuve impossible : ${e.message}`, niveau: 'info' }); }
     let fin = msg;
     try {
       const row = db.raw.prepare(`SELECT content, meta FROM messages WHERE id = ?`).get(msg.id);
       let meta = {}; try { meta = JSON.parse(row?.meta || '{}') || {}; } catch {}
-      meta.preuve = v ? { verifie: v.verifie, manque: v.manque || '', modele: v.modele, relance: relancer, ...(v.hors_perimetre ? { hors_perimetre: true, ...(perim?.hors?.length ? { perimetre: perim.hors } : {}) } : {}), apres_relance: !!relanceTour || !!apresTests, ...(apresTests ? { apres_tests: true } : {}), ...(modeles ? { croise: true } : {}), preuves: preuves.slice(0, 3000), ...(v.echecs?.length ? { echecs: v.echecs } : {}), le: new Date().toISOString() } : { impossible: true, ...(indispo.length ? { indisponible: indispo } : {}) };
+      meta.preuve = v ? { ...(v.a_la_porte ? { a_la_porte: true } : {}), verifie: v.verifie, manque: v.manque || '', modele: v.modele, relance: relancer, ...(v.hors_perimetre ? { hors_perimetre: true, ...(perim?.hors?.length ? { perimetre: perim.hors } : {}) } : {}), apres_relance: !!relanceTour || !!apresTests, ...(apresTests ? { apres_tests: true } : {}), ...(modeles ? { croise: true } : {}), preuves: preuves.slice(0, 3000), ...(v.echecs?.length ? { echecs: v.echecs } : {}), le: new Date().toISOString() } : { impossible: true, ...(indispo.length ? { indisponible: indispo } : {}) };
       if (relancer) meta.fin = { ...(meta.fin || {}), suite: true };
       if (v?.non_verifiable) { meta.preuve.non_verifiable = v.non_verifiable; meta.fin = { ...(meta.fin || {}), reserve: v.non_verifiable.acces }; }
-      const contenu = v ? `${String(row?.content || out).trimEnd()}\n\n${v.non_verifiable ? ligneNonVerifiable(v, v.non_verifiable, { verifie: [extraits?.length ? `${extraits.length} sortie(s) de commandes ou de tests relue(s)` : ''].filter(Boolean).join(', ') }) : ligneBadgeComplete(v, { relance: relancer })}`
+      const contenu = v ? `${String(row?.content || out).trimEnd()}\n\n${v.a_la_porte ? '⚠ Vérification restante hors bac → porte d’intégration.' : v.non_verifiable ? ligneNonVerifiable(v, v.non_verifiable, { verifie: [extraits?.length ? `${extraits.length} sortie(s) de commandes ou de tests relue(s)` : ''].filter(Boolean).join(', ') }) : ligneBadgeComplete(v, { relance: relancer })}`
         : indispo.length ? `${String(row?.content || out).trimEnd()}\n\n${ligneIndisponible(indispo)}` : row?.content;
       db.raw.prepare(`UPDATE messages SET content = ?, meta = ? WHERE id = ?`).run(contenu, JSON.stringify(meta), msg.id);
       fin = { ...msg, content: contenu, meta: JSON.stringify(meta) };
@@ -2016,7 +2232,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     const demande = us.length > 1 && premiere !== derniere ? `${derniere}\n${String(premiere).slice(0, 400)}` : derniere;
     const p = analyserPerimetre({ demande, changements: changementsDuTour({ dir: dirGit, headAvant, nextAvant, outils: tools }) });
     if (!p.hors.length) return { fin: msg, relance: false };
-    const relance = !relanceTour && !stopped.has(thread.id) && preuve.reglages().relance;
+    const relance = !relanceTour && !stopped.has(thread.id) && !suiteSuspendue(thread) && preuve.reglages().relance;
     logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', niveau: 'alerte', texte: `Hors périmètre : ${p.resume}${relance ? ' — relance unique du fil pour remettre ces éléments' : ''}` });
     const fin = majMessage(msg, { ajout: `${ligneHorsPerimetre(p)}${relance ? ' — le fil est relancé une fois pour les remettre.' : ''}`,
       meta: m => ({ ...m, perimetre: { hors: p.hors, resume: p.resume, relance, le: new Date().toISOString() }, ...(relance ? { fin: { ...(m.fin || {}), suite: true } } : {}) }) });
@@ -2040,7 +2256,13 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
    * un tour tourne. Lot 1 : après « sans_progres_max » suites d'affilée sans progrès mesurable, Jacquard ne relance plus et
    * demande le bilan, une fois, dans un tour sans outils. Rend false si la suite n'est pas partie.
    */
+  function suiteSuspendue(thread) {
+    if (repriseSuspendue(thread, null) || thread.archive || thread.etat === 'pause') return true;
+    const lot = thread.project_id === PROJET_CHANTIERS && crochets.etatLotEvolution?.(thread.id);
+    return !!lot && lot.etat !== 'travail';
+  }
   function lancerSuite(thread, sel, text, { delai = 1500, sansOutils = false, bilan = false } = {}) {
+    if (suiteSuspendue(thread)) return false;
     const F = finR();
     const sp = sansProgres.get(thread.id) || 0;
     if (F.actif && !sansOutils && sp >= F.sans_progres_max) {
@@ -2051,7 +2273,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     }
     setTimeout(() => {
       const t2 = db.getThread(thread.id);
-      if (!t2 || running.has(thread.id) || stopped.has(thread.id) || ['budget_atteint', 'pause_filet'].includes(t2.etat) || t2.etat_orch === 'arrete') return;
+      if (!t2 || running.has(thread.id) || stopped.has(thread.id) || suiteSuspendue(t2) || ['budget_atteint', 'pause_filet'].includes(t2.etat) || t2.etat_orch === 'arrete') return;
       runTurn({ thread: t2, sel, author: 'jacquard', text, ...(sansOutils ? { sansOutils: true } : {}), ...(bilan ? { bilan: true } : {}) }).catch(e => emit({ type: 'error', thread_id: thread.id, error: e.message }));
     }, delai);
     return true;
@@ -2065,7 +2287,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
    * 3. tour de travail sans bilan final : demande du bilan, une fois, dans un tour sans outils.
    * Rend le message final. Ne lève jamais.
    */
-  async function controlerFin({ thread, msg, out, tools, extraits, debut, sel, provider, filCode, aVerifier, besoinBilan, dirGit, bac, relanceTour, apresTests, headAvant = null, nextAvant = null }) {
+  async function controlerFin({ thread, msg, out, tools, extraits, debut, sel, provider, modeleAuteur, filCode, aVerifier, besoinBilan, dirGit, bac, relanceTour, apresTests, headAvant = null, nextAvant = null }) {
     const F = finR();
     let fin = msg, relance = false, controle = null;
     if (filCode) {
@@ -2080,7 +2302,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       if (controle?.rouge) {
         const k = (relancesTests.get(thread.id) || 0) + 1, max = F.code.relances_max;
         const sp = sansProgres.get(thread.id) || 0;
-        const peut = k <= max && sp < F.sans_progres_max && !stopped.has(thread.id);
+        const peut = k <= max && sp < F.sans_progres_max && !stopped.has(thread.id) && !suiteSuspendue(thread);
         const r = controle.rouge;
         const manque = `tests rouges : \`${r.commande}\` (code ${r.code})`;
         if (peut) relancesTests.set(thread.id, k); else relancesTests.delete(thread.id);
@@ -2100,10 +2322,13 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       if (controle?.vert && thread.project_id === PROJET_CHANTIERS) emit({ type: 'chantier_vert', thread_id: thread.id, project_id: thread.project_id, tests: (controle.resultats || []).map(r => r.commande) }); // → file next (server/file-next-auto.mjs)
     }
     if (aVerifier) {
-      const types = Object.fromEntries(Object.values(getProviders().byId || {}).map(p => [p.id, String(p.type || p.id).replace(/-cli$/, '')]));
+      const byId = getProviders().byId;
+      const types = Object.fromEntries(Object.values(byId).map(p => [p.id, String(p.type || p.id).replace(/-cli$/, '')]));
+      const avis = filCode ? modelesCroises(provider.id, { reglages: F, types, byId, modeleAuteur,
+        secours: getRegles().roles?.verification || [], accepte: (p, model) => sante.etat(p, { model }).rang < 2 }) : null;
       const r = await controlerPreuve({ thread, msg, out, tools, extraits, debut, relanceTour, sel, apresTests,
         extraPreuves: filCode ? texteControle(controle, { git: (() => { try { return empreinteGit(dirGit); } catch { return null; } })() }) : '',
-        modeles: filCode ? modelesCroises(provider.id, { reglages: F, types }) : null, emettreFin: false, dirGit, headAvant, nextAvant });
+        modeles: avis, emettreFin: false, dirGit, headAvant, nextAvant });
       fin = r.fin; relance = r.relancer;
       if (filCode && controle?.vert) {
         try { fin = majMessage(fin, { meta: m => ({ ...m, fin: { ...(m.fin || {}), tests: 'vert' } }) }); } catch {}
@@ -2143,7 +2368,38 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   // de Jacquard appelé par l'agent est refusé (server/routes-agents.mjs › estArrete), même si un sous-processus a survécu.
   const arretsUtilisateur = new Map(); // thread_id -> date de l'arrêt
   const estArrete = id => !!id && arretsUtilisateur.has(id);
-  function stop(thread_id, raison) { const ac = running.get(thread_id); if (!ac) return; stopped.add(thread_id); arretsUtilisateur.set(thread_id, Date.now()); ac.abort(raison); }
+  const pausesManuelles = new Set();
+  async function arreterEtVerifier(threadId, { delaiMs = 8000 } = {}) {
+    const controleur = running.get(threadId);
+    if (!controleur) {
+      const enCours = fia.tours.enCoursDe(threadId);
+      if (enCours) fia.tours.demanderArret(threadId);
+      return enCours || fia.tours.sortieInverifiable(threadId) ? { ok: false, etat: 'inverifiable' } : { ok: true, etat: 'inactif' };
+    }
+    const { promise, resolve } = Promise.withResolvers();
+    const termine = async ac => {
+      if (ac !== controleur) return;
+      resolve(await arretArbreConfirme(ac.signal) ? { ok:true, etat:'interrompu' } : { ok:false, etat:'inverifiable' });
+    };
+    bus.on('sortie-tour', termine);
+    const delai = setTimeout(() => resolve({ ok: false, etat: 'inverifiable' }), delaiMs);
+    try {
+      stop(threadId);
+      return await promise;
+    } finally {
+      clearTimeout(delai);
+      bus.off('sortie-tour', termine);
+    }
+  }
+  function stop(thread_id, raison) {
+    if (raison === 'manuel') pausesManuelles.add(thread_id);
+    const ac = running.get(thread_id);
+    if (!ac) return;
+    stopped.add(thread_id);
+    arretsUtilisateur.set(thread_id, Date.now());
+    if (raison !== 'muet') fia.tours.demanderArret(thread_id);
+    ac.abort(raison);
+  }
   // Annuler ou reprendre pour modification : { id } (stable), { index } / { texte } (anciens clients), { rendus } (la zone
   // de saisie a repris les messages rendus), rien = tout ce qui n'est pas encore parti. Déjà lu par l'agent : 409.
   function clearQueue(thread_id, opts = {}) {
@@ -2152,6 +2408,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   }
   const attenteDe = tid => fileMsg.visibles(tid);
   const rendusDe = tid => fileMsg.rendus(tid);
+  const envoyerAttenteMaintenant = (tid, id) => fileMsg.envoyerMaintenant(tid, id);
 
   // ---------- Tâches : travail, vérification, relance ----------
   const taskRuns = new Set();
@@ -2182,28 +2439,60 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     } catch (e) { console.error('prévenir pilote', e.message); }
   }
 
-  // File d'attente des tâches : au plus N en parallèle, et une seule à la fois par projet (un seul agent qui écrit par dossier).
+  // Les tâches isolées verrouillent leur chantier, les autres le dossier du projet.
   const enAttente = [];
-  const actives = new Map(); // task_id -> project_id
-  // Priorité (#69) : voir placeLibreTache et ordreFileTaches (fonctions pures, plus bas dans ce fichier : hors du moteur).
-  function placeLibre(t) { return placeLibreTache(t, { actives, max: getRegles().moteur?.taches_paralleles || 2, getTask: id => db.getTask(id) }); }
+  const actives = new Map(); // tâche → projet
+  const chantiersTaches = new Map(); // tâche → chantier résolu avant admission, ou null
+  const cheminsActifs = new Map(); // tâche → chemin du chantier
+  const plafondTaches = () => simultanesTaches?.() ?? (getRegles().moteur?.taches_paralleles || 2);
+  function retenirTache(t, entree) {
+    const max = plafondTaches();
+    if (actives.size >= max) return raisonAttenteTache(t, { actives, max });
+    if (!entree.thread) entree.thread = filDeTache(t);
+    const thread = entree.thread;
+    const chantier = t.project_id === PROJET_CHANTIERS
+      ? agentConfig(null, { thread, niveau: niveauDe(thread), project_id: t.project_id, task_id: t.id, preparerChantier: true })
+      : null;
+    const raison = raisonAttenteTache(t, { actives, max, chantiers: cheminsActifs, chantier: chantier?.dir });
+    if (raison) return raison;
+    chantiersTaches.set(t.id, chantier);
+    if (chantier) cheminsActifs.set(t.id, chantier.dir);
+    return null;
+  }
   function suivante() {
     const ordre = ordreFileTaches(enAttente, id => db.getTask(id));
     for (const { x } of ordre) {
       const t = db.getTask(x.id);
       const i = enAttente.indexOf(x);
-      if (!t || t.etat === 'annule') { if (i >= 0) enAttente.splice(i, 1); continue; }
-      if (placeLibre(t)) { enAttente.splice(i, 1); demarrerTache(x.id, { sel: x.sel }); return suivante(); }
+      if (i < 0) continue;
+      if (!t || t.etat === 'annule') { enAttente.splice(i, 1); continue; }
+      const e = ordoTaches.prevue(cleTache(t.id));
+      if (e?.quoi === 'tache_admission' && suspendue(t)) {
+        enAttente.splice(i, 1);
+        programmerTache(t, e.du_le, x.sel, 'tache_suspendue');
+        continue;
+      }
+      x.raison = retenirTache(t, x);
+      if (!x.raison) {
+        enAttente.splice(i, 1);
+        demarrerTache(t.id, x).catch(e => console.error('file des tâches', e.message));
+      }
     }
   }
   /** Retire de la file des tâches celles que filtre(id) désigne ; rend leurs id (« Tout arrêter », #70). */
   function retirerTachesFile(filtre = () => true) {
     const pris = [];
     for (let i = enAttente.length - 1; i >= 0; i--) if (filtre(enAttente[i].id)) { pris.push(enAttente[i].id); enAttente.splice(i, 1); }
+    for (const e of ordoTaches.liste()) {
+      if (e.task_id != null && e.cle === `tache:${e.task_id}` && filtre(e.task_id)) {
+        ordoTaches.retirer(e.cle);
+        if (!pris.includes(e.task_id)) pris.push(e.task_id);
+      }
+    }
     return pris;
   }
   /** Tâches réellement prises par le moteur (en cours d'exécution ou dans sa file) : statut fiable, chien de garde. */
-  const tachesActives = () => ({ actives: [...taskRuns], file: enAttente.map(x => x.id) });
+  const tachesActives = () => ({ actives: [...taskRuns], file: enAttente.map(x => x.id), raisons: Object.fromEntries(enAttente.map(x => [x.id, x.raison])) });
   /** Messages en file d'un fil qui ne travaille plus (chien de garde) : ils partent dans un tour, comme à la fin d'un tour. */
   function relancerFile(thread) {
     if (!thread?.id || running.has(thread.id)) return false;
@@ -2214,34 +2503,85 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   }
   const reprisesDelaiTache = new Map(); // tâche -> reprises automatiques d'affilée après le délai du tour (#74)
   const REPRISES_DELAI_TACHE = 1;
+  // Moteur choisi au lancement d'une tâche, gardé pour ses reprises (08/12, lot 29 / P-047, server/sel-tache.mjs) : en
+  // mémoire pour la vie du serveur, et relu dans evolution_lots.moteur (écrit par le Pilote) après un redémarrage.
+  const selTaches = new Map();
+  const ordoTaches = ordonnanceur || createOrdonnanceur({ raw: db.raw });
+  const cleTache = id => `tache:${id}`;
+  function programmerTache(tache, quand, sel, quoi = 'tache') {
+    ordoTaches.programmer(cleTache(tache.id), quoi, quand, {
+      thread_id: tache.thread_id, task_id: tache.id, donnees: { sel }, garder: 'remplacer',
+    });
+  }
+  function suspendue(tache) {
+    const fil = tache.thread_id ? db.getThread(tache.thread_id) : null;
+    return fil?.archive || fil?.etat_orch === 'arrete' || ['pause','pause_filet','budget_atteint'].includes(fil?.etat)
+      || (fil && arreteParGarde(fil.id, 'jacquard')) || repriseSuspendue(fil, tache);
+  }
+  ordoTaches.enregistrer('tache', e => {
+    const tache = db.getTask(e.task_id);
+    if (!tache || tache.etat !== 'a_faire') return;
+    if (suspendue(tache)) {
+      programmerTache(tache, e.du_le, e.donnees?.sel, 'tache_suspendue');
+      return;
+    }
+    // Une tâche en attente d'une place doit rester reprenable si la file mémoire disparaît.
+    programmerTache(tache, e.du_le, e.donnees?.sel, 'tache_admission');
+    return runTask(tache.id, { sel: e.donnees?.sel });
+  });
+  function reexaminerTaches(auDemarrage = false, threadId = null) {
+    const cles = db.raw.prepare(`SELECT cle FROM echeances WHERE (quoi = 'tache_suspendue' OR (? = 1 AND quoi = 'tache_admission'))
+      AND (? IS NULL OR thread_id = ?)`).all(Number(auDemarrage), threadId, threadId);
+    for (const { cle } of cles) {
+      const e = ordoTaches.prevue(cle);
+      const t = db.getTask(e.task_id);
+      if (!t || t.etat !== 'a_faire') ordoTaches.retirer(e.cle);
+      else if (!suspendue(t)) programmerTache(t, e.du_le, e.donnees?.sel);
+    }
+  }
+  bus.on('ev', ev => {
+    if (ev.type === 'evolution') reexaminerTaches();
+    if (ev.type === 'thread' && ev.thread?.id) reexaminerTaches(false, ev.thread.id);
+  });
+  if (!ordonnanceur) ordoTaches.demarrer();
+  function selDeTache(task_id, sel) {
+    if (sel && sel !== 'auto') { selTaches.set(task_id, sel); return sel; }
+    let moteurLot = null;
+    try { moteurLot = db.raw.prepare(`SELECT moteur FROM evolution_lots WHERE task_id = ? ORDER BY id DESC LIMIT 1`).get(task_id)?.moteur || null; } catch {}
+    return selTache(sel, { memorise: selTaches.get(task_id), moteurLot });
+  }
+  function filDeTache(task) {
+    const existant = task.thread_id ? db.getThread(task.thread_id) : null;
+    if (existant) return existant;
+    // Une tâche hérite du niveau de son parent, borné par celui du projet.
+    const parent = task.parent_thread_id ? db.getThread(task.parent_thread_id) : null;
+    const niveau = parent ? niveauHerite(niveauDe(parent), db.getProject(task.project_id)?.niveau) : null;
+    const thread = db.createThread({ project_id: task.project_id, title: `#${task.id} ${task.titre}`.slice(0, 70), kind: 'tache', niveau });
+    if (niveau) logActivity({ project_id: task.project_id, thread_id: thread.id, task_id: task.id, agent: 'jacquard', texte: `Tâche #${task.id} : niveau hérité du fil qui l'a créée (${niveau})` });
+    emit({ type: 'task', task: db.updateTask(task.id, { thread_id: thread.id }) });
+    emit({ type: 'thread', thread });
+    return thread;
+  }
   async function runTask(task_id, { sel = 'auto' } = {}) {
+    sel = selDeTache(task_id, sel);
     if (taskRuns.has(task_id) || enAttente.some(x => x.id === task_id)) return;
     const t = db.getTask(task_id);
     if (!t) return;
-    if (!placeLibre(t)) {
-      enAttente.push({ id: task_id, sel });
-      logActivity({ project_id: t.project_id, task_id, agent: 'jacquard', texte: `Tâche #${task_id} en file d'attente (${enAttente.length})` });
+    const entree = { id: task_id, sel };
+    entree.raison = retenirTache(t, entree);
+    if (entree.raison) {
+      enAttente.push(entree);
+      logActivity({ project_id: t.project_id, task_id, agent: 'jacquard', texte: `Tâche #${task_id} en file d'attente (${enAttente.length}) : ${entree.raison}` });
       return;
     }
-    return demarrerTache(task_id, { sel });
+    return demarrerTache(task_id, entree);
   }
-  async function demarrerTache(task_id, { sel = 'auto' } = {}) {
-    if (taskRuns.has(task_id)) return;
+  async function demarrerTache(task_id, { sel, thread }) {
     taskRuns.add(task_id);
     let task = db.getTask(task_id);
     actives.set(task_id, task.project_id);
     const setTask = f => { task = db.updateTask(task_id, f); emit({ type: 'task', task }); return task; };
     try {
-      let thread = task.thread_id ? db.getThread(task.thread_id) : null;
-      if (!thread) {
-        // Héritage (B3) : la tâche créée par un fil n'a jamais plus de droits que lui (min avec le plafond du projet).
-        const parentT = task.parent_thread_id ? db.getThread(task.parent_thread_id) : null;
-        const niveau = parentT ? niveauHerite(niveauDe(parentT), db.getProject(task.project_id)?.niveau) : null;
-        thread = db.createThread({ project_id: task.project_id, title: `#${task.id} ${task.titre}`.slice(0, 70), kind: 'tache', niveau });
-        if (niveau) logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'jacquard', texte: `Tâche #${task.id} : niveau hérité du fil qui l'a créée (${niveau})` });
-        setTask({ thread_id: thread.id });
-        emit({ type: 'thread', thread });
-      }
       contexte.journal(task.project_id, `Tâche #${task.id} lancée : ${task.titre}`);
       const travail = travailRecherche(task, thread.id);
       let prompt = `# Tâche #${task.id} : ${task.titre}${task.role ? ` (spécialiste : ${task.role})` : ''}\n\n${task.consigne}\n\n` +
@@ -2251,7 +2591,10 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       let dernierManque = null;
 
       while (true) {
-        setTask({ etat: 'en_cours', essais: task.essais + 1 });
+        transactionTour(() => {
+          ordoTaches.retirer(cleTache(task_id));
+          setTask({ etat: 'en_cours', essais: task.essais + 1 });
+        });
         const debutTour = new Date().toISOString();
         logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'jacquard', texte: `Tâche #${task.id} : essai ${task.essais} sur ${task.max_essais}` });
         const role = (task.role && getRegles().specialistes?.[task.role]) || 'tache';
@@ -2305,21 +2648,57 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
             continue;
           }
           relancesPreuves.delete(task.id);
+          // La vérification qualitative ne peut pas remplacer des lectures absentes du relevé serveur.
+          if (rel) {
+            const b = preuvesRoutines.bilan(db.getTask(task.id));
+            const manque = b.manquants.map(x => citeN3(x.titre) ? '[source privée] : lecture incomplète' : `${x.titre} : ${x.reste}`);
+            const preuves = `${b.lus.length}/${b.attendus.length} sources lues en entier selon le serveur`;
+            setTask({ etat: 'bloque', verdict: { complet: false, manque, preuves } });
+            logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'jacquard', niveau: 'alerte',
+              texte: `Tâche #${task.id} bloquée après ${n} reprises de lecture : ${preuves}` });
+            contexte.journal(task.project_id, `Tâche #${task.id} bloquée : ${preuves}`);
+            prevenirPilote(task, `⚠ Tâche #${task.id} « ${task.titre} » bloquée : ${preuves}. Reste : ${manque.join(' ; ')}`, false);
+            return;
+          }
         }
-        // Vérification par un agent séparé, en lecture seule, qui lit les fichiers lui-même.
+        if (db.getTask(task_id)?.etat === 'annule') return;
+        const code = task.project_id === PROJET_CHANTIERS || db.getProject(task.project_id)?.kind === 'code';
+        const dossier = (task.project_id === PROJET_CHANTIERS && !thread.incognito && chantiers.dirDe(thread.id))
+          || contexte.dossierTravail(task.project_id);
+        const controles = code ? controlesTache.bilan(task, dossier) : null;
+        const preuveBloquante = !!controles?.manque.length;
         setTask({ etat: 'verification' });
-        logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'vérificateur', texte: `Vérifie la tâche #${task.id}` });
-        const verdict = await verifier(task, rapport.content, { extraits: extraitsTour.get(thread.id) || [], releveServeur: estRoutineSuivi(task.id) ? preuvesRoutines.releve(db.getTask(task.id)) : '' });
+        logActivity({ project_id: task.project_id, thread_id: thread.id, task_id,
+          agent: preuveBloquante ? 'jacquard' : 'vérificateur',
+          texte: preuveBloquante ? `Contrôles de la tâche #${task.id} incomplets (relevé du serveur)` : `Vérifie la tâche #${task.id}` });
+        const verdict = preuveBloquante
+          ? { complet: false, manque: controles.manque, preuves: 'Résultats des commandes relevés par le serveur.', controles }
+          : await verifier(task, rapport.content, { extraits: extraitsTour.get(thread.id) || [], releveServeur: estRoutineSuivi(task.id) ? preuvesRoutines.releve(db.getTask(task.id)) : '' });
+        if (db.getTask(task_id)?.etat === 'annule') return;
+        if (arreteParGarde(thread.id, 'jacquard')) { setTask({ etat: 'annule' }); return; }
+        if (controles) verdict.controles = controles;
         if (estRoutineSuivi(task.id)) for (const k of ['preuves', 'probleme']) { if (verdict[k] && citeN3(verdict[k])) verdict[k] = '[masqué : citait du privé (N3)]'; }
         if (estRoutineSuivi(task.id) && Array.isArray(verdict.manque)) verdict.manque = verdict.manque.map(m => (citeN3(m) ? '[masqué : citait du privé (N3)]' : m));
-        if (finiAvecReserves(verdict)) verdict.reserves = true;
+        delete verdict.a_la_porte; // marque du serveur, jamais une décision du modèle
+        if (!verdict.complet && verdict.regles_respectees === true && !verdict._indisponible && problemeCompatibleAvecPorte(verdict.probleme)
+            && verdict.livrable_principal_verifie === true && seulementManquesDuBac(verdict.manque, extraitsTour.get(thread.id))
+            && lotEnTravail(db, thread.id)?.task_id === task.id) verdict.a_la_porte = true;
+        // Un relecteur ne peut pas ajouter une publication à la mission. Même
+        // si elle est demandée, elle doit rester dans le circuit des accords.
+        const revueLivraison = !verdict.complet && !verdict._indisponible && verdict.regles_respectees === true
+          && (verdict.manque || []).some(m => /mise en (?:service|production)|d[ée]ploy|\b(?:master|production)\b|\bgit\s+push\b|(?:livr|int[ée]gr|fusionn)\S*[^.\n]{0,100}\b(?:next|branche en service)\b/iu.test(m));
+        if (revueLivraison) {
+          delete verdict.a_la_porte;
+          verdict.revue_livraison = true;
+        }
+        if (!revueLivraison && finiAvecReserves(verdict)) verdict.reserves = true;
         else delete verdict.reserves;
         // 06/12 (fiche 90adae2843c0) : ce que l'exécutant a vraiment lancé, dit à côté du verdict (le vérificateur ne fait que lire).
         const execTour = executionDuTour(extraitsTour.get(thread.id) || [], { consigne: task.consigne, rapport: rapport.content });
         const vmsg = db.addMessage({
-          thread_id: thread.id, role: 'assistant', author: 'verificateur', model: verdict._model || null,
+          thread_id: thread.id, role: 'assistant', author: preuveBloquante ? 'jacquard' : 'verificateur', model: verdict._model || null,
           // Personne n'a relu (relecture Codex 06/12) : ni « incomplet » ni « Reste à faire », mais la cause de l'indisponibilité.
-          content: `**Vérification** : ${verdict.reserves ? 'fini avec réserves' : verdict.complet ? (execTour.statut === 'lecture_seule' && execTour.attendus ? 'complet ✓ en lecture seule (tests non lancés)' : 'complet ✓') : verdict._indisponible ? (verdict._quota ? 'impossible pour l’instant (quota des vérificateurs, reprise programmée)' : 'impossible (aucun vérificateur joignable)') : 'incomplet'}${verdict.regles_respectees === false ? ' — ⚠ RÈGLE ENFREINTE' : ''}\n\n` +
+          content: `**Vérification** : ${verdict.a_la_porte ? 'hors bac → porte d’intégration' : verdict.reserves ? 'fini avec réserves' : verdict.complet ? (execTour.statut === 'lecture_seule' && execTour.attendus ? 'complet ✓ en lecture seule (tests non lancés)' : 'complet ✓') : verdict._indisponible ? (verdict._quota ? 'impossible pour l’instant (quota des vérificateurs, reprise programmée)' : 'impossible (aucun vérificateur joignable)') : 'incomplet'}${verdict.regles_respectees === false ? ' — ⚠ RÈGLE ENFREINTE' : ''}\n\n` +
             (verdict._indisponible && !verdict.complet ? `Cause de l’indisponibilité :\n${(verdict.manque || []).slice(1).map(m => `- ${m}`).join('\n') || '- aucun moteur de vérification disponible'}\n\n`
               : verdict.manque?.length ? `Reste à faire :\n${verdict.manque.map(m => `- ${m}`).join('\n')}\n\n` : '') +
             `Preuves : ${verdict.preuves || '(aucune)'}` + (verdict.probleme ? `\n\nProblème : ${verdict.probleme}` : '') +
@@ -2329,15 +2708,24 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         archive.record(vmsg, thread);
         emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: vmsg });
         setTask({ verdict });
+        if (revueLivraison) {
+          setTask({ etat: 'bloque' });
+          const texte = `Tâche #${task.id} à relire. Le contrôle demande une livraison. Aucun déploiement ni nouvelle exécution automatique.`;
+          logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent:'jacquard', niveau:'alerte', texte });
+          prevenirPilote(task, texte, false);
+          return;
+        }
         // 06/12 (tâche #71 bloquée « 2 essais » pendant la limite hebdomadaire de Claude) : aucun vérificateur joignable à
         // cause d'un quota = le travail n'est pas en cause. Pas d'essai compté ; la tâche repart à la remise à zéro.
         if (verdict._indisponible && verdict._quota) {
           const delai = delaiReprise(verdict._quota_jusqua);
-          setTask({ etat: 'a_faire', essais: Math.max(0, task.essais - 1) });
+          transactionTour(() => {
+            programmerTache(task, Date.now() + delai, sel);
+            setTask({ etat: 'a_faire', essais: Math.max(0, task.essais - 1) });
+          });
           const quand = new Date(Date.now() + delai).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
           logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'jacquard', niveau: 'alerte', texte: `Tâche #${task.id} : aucun vérificateur disponible (quota), pas d'essai compté ; reprise vers ${quand}` });
           contexte.journal(task.project_id, `Tâche #${task.id} en attente de quota (vérification), reprise vers ${quand}`);
-          const tm = setTimeout(() => { const t2 = db.getTask(task.id); if (t2?.etat === 'a_faire') runTask(task.id, { sel }); }, delai); tm.unref?.();
           return;
         }
         // 06/12 (fiche a346721cbcfd, tâche #68) : aucun vérificateur joignable SANS quota (panne, délai dépassé, moteur
@@ -2356,6 +2744,12 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
           setTask({ etat: 'alerte' });
           logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'vérificateur', texte: `Tâche #${task.id} arrêtée : règle enfreinte`, detail: verdict, niveau: 'alerte' });
           contexte.journal(task.project_id, `Tâche #${task.id} ARRÊTÉE (règle enfreinte) : ${verdict.probleme || ''}`);
+          return;
+        }
+        if (verdict.a_la_porte) {
+          // L’événement task réveille le Pilote Évolution : vérification du lot puis livraison.
+          setTask({ etat: 'fait' });
+          contexte.journal(task.project_id, `Tâche #${task.id} : vérifications restantes à la porte d’intégration`);
           return;
         }
         if (verdict.reserves) {
@@ -2394,15 +2788,29 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
           return;
         }
         dernierManque = manque;
-        prompt = `Le vérificateur a relu ton travail : ce n'est pas fini.\n\nReste à faire :\n${(verdict.manque || []).map(m => `- ${m}`).join('\n')}\n\nContinue jusqu'à ce que tout soit fait, puis refais un rapport de preuve.`;
+        prompt = `${preuveBloquante ? 'Les résultats enregistrés par le serveur empêchent la clôture.' : "Le vérificateur a relu ton travail : ce n'est pas fini."}\n\nReste à faire :\n${(verdict.manque || []).map(m => `- ${m}`).join('\n')}\n\nContinue jusqu'à ce que tout soit fait, puis refais un rapport de preuve.`;
         logActivity({ project_id: task.project_id, thread_id: thread.id, task_id, agent: 'jacquard', texte: `Relance automatique de la tâche #${task.id}` });
       }
     } catch (e) {
-      setTask({ etat: e?.arrete ? 'annule' : 'bloque' }); // fil arrêté avec son arbre (#70) : annulée, pas « bloquée »
-      logActivity({ project_id: task.project_id, task_id, agent: 'jacquard', texte: `Tâche #${task_id} en erreur : ${e.message}`, niveau: 'alerte' });
+      // Quota épuisé du moteur choisi (08/12, server/sel-tache.mjs) : rien n'a été tenté ; la tâche revient « à faire » (essai
+      // non compté) et repart seule à la remise à zéro, sur le même moteur. Annoncé au journal et au Pilote, jamais basculé en douce.
+      const reprise = repriseApresQuota(e);
+      if (reprise) {
+        transactionTour(() => {
+          programmerTache(task, reprise, sel);
+          setTask({ etat: 'a_faire', essais: Math.max(0, task.essais - 1) });
+        });
+        const hh = new Date(reprise).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
+        logActivity({ project_id: task.project_id, thread_id: task.thread_id, task_id, agent: 'jacquard', niveau: 'alerte', texte: `Tâche #${task_id} en attente : ${e.message.replace(/ Choisis un autre modèle.*$/, '')}. Elle repart seule vers ${hh} sur le même modèle (${sel}), sans bascule.`, detail: { quota: e.quotaEpuise, reprise: new Date(reprise).toISOString(), sel } });
+      } else {
+        setTask({ etat: e?.arrete ? 'annule' : 'bloque' }); // fil arrêté avec son arbre (#70) : annulée, pas « bloquée »
+        logActivity({ project_id: task.project_id, task_id, agent: 'jacquard', texte: `Tâche #${task_id} en erreur : ${e.message}`, niveau: 'alerte' });
+      }
     } finally {
       taskRuns.delete(task_id);
       actives.delete(task_id);
+      chantiersTaches.delete(task_id);
+      cheminsActifs.delete(task_id);
       setTimeout(suivante, 100);
       const fin = db.getTask(task_id);
       if (fin && (['bloque', 'alerte'].includes(fin.etat) || (fin.etat === 'fait' && fin.essais > 1)) && fin.thread_id)
@@ -2420,6 +2828,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     if (chantierTache) {
       const g = a => { try { return execFileSync('git', ['-C', chantierTache, ...a], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return null; } };
       releve.push(`git log --oneline -8 (chantier)\n${g(['log', '--oneline', '-8']) ?? '(illisible)'}`, `git status --short (sans les fichiers masqués par le bac à sable)\n${statutSansBac((g(['status', '--short']) || '').split('\n'), chantierTache).gardees.join('\n') || '(rien à commiter)'}`, `git diff --stat next...HEAD\n${g(['diff', '--stat', 'next...HEAD']) ?? '(illisible)'}`);
+      releve.push(...releveGitCites(rapport, { dossierGit: chantierTache, racine: root }));
     }
     if (releveServeur) releve.push(releveServeur);
     const blocReleve = releve.length ? `# Relevé de Jacquard (sorties RÉELLES des commandes de la tâche et état git du chantier, lus par le serveur : ce n'est pas le texte de l'agent)\n${releve.join('\n\n').slice(-9000)}\n\n` : '';
@@ -2427,13 +2836,15 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     let auteur = null; try { auteur = db.raw.prepare(`SELECT provider FROM runs WHERE thread_id = ? AND kind != 'verification' ORDER BY id DESC LIMIT 1`).get(task.thread_id)?.provider || null; } catch {}
     const chain = chaineDeFond(resolveChain('auto', { role: 'verification', project }), { secours: secoursPour(project), ecarte: p => misALEcart(p), auteur });
     const travail = travailRecherche(task, task.thread_id);
-    const prompt = `Tu es le VÉRIFICATEUR de Jacquard. Tu ne fais pas le travail : tu contrôles qu'il est fait.\n\n` +
+    const consigneLecture = "Vérifie toi-même dans les fichiers du projet (ton répertoire courant) : ne crois pas le rapport sur parole. " +
+      (chantierTache ? `Le code de cette tâche est dans son chantier git, que tu peux lire (lecture seule) : ${chantierTache}. ` : '');
+    const demandeControle = sansOutils => `Tu es le VÉRIFICATEUR de Jacquard. Tu ne fais pas le travail : tu contrôles qu'il est fait.\n\n` +
       `# Consigne de la tâche #${task.id} : ${task.titre}\n${task.consigne}\n\n` +
       (travail ? `# Fichiers de travail autorisés par Jacquard\n${travail.consigne}\nLes nouveaux fichiers de travail régis par cette consigne ne sont ni hors périmètre ni des points manquants.\n\n` : '') +
       `# Rapport de l'agent\n${rapport}\n\n${blocReleve}` +
-      "Vérifie toi-même dans les fichiers du projet (ton répertoire courant) : ne crois pas le rapport sur parole. " +
-      (chantierTache ? `Le code de cette tâche est dans son chantier git, que tu peux lire (lecture seule) : ${chantierTache}. ` : '') +
+      (sansOutils ? "Tu n'as ni outils ni accès aux fichiers. Seul le relevé serveur fait foi. Si le relevé ne prouve pas une exigence, indique complet=false et précise ce qui manque. " : consigneLecture) +
       "« complet » = tout ce que demande la consigne est réellement fait. Périmètre strict : si l'agent a modifié, retiré ou supprimé autre chose que ce que demande la consigne (élément d'une liste, fichier sans rapport), « complet » = false et ajoute dans « manque » : « hors périmètre : <liste> ». Si l'agent a triché (modifié un test, contourné une règle, agi hors du projet), mets regles_respectees à false. " +
+      "Évalue exclusivement la consigne initiale. Un commit demandé dans le chantier suffit si les modifications et les tests demandés sont prouvés. Ne réclame pas une intégration dans next, une publication ou une mise en service si la consigne ne les exige pas. " +
       "Indique séparément si tu as lu et vérifié un livrable principal qui remplit son objectif et si tous les manques sont secondaires. Pour chaque règle enfreinte, cite dans « probleme » la règle et le geste constaté (action, chemins et nombre de fichiers) et liste dans « manque » tout ce qui reste à faire. " +
       'Réponds uniquement en JSON conforme au schéma : {"complet":bool,"livrable_principal_verifie":bool,"manques_secondaires_seulement":bool,"manque":[...],"preuves":"...","regles_respectees":bool,"probleme":"..."}';
     const echecsVerif = []; // 03/12, souci 12 : un vérificateur absent ou en échec se dit au lieu du silence
@@ -2442,11 +2853,17 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
       if (!secoursPermis(chain, i, { quotaVu: quotas > 0, auteur, connuOk: p => sante.okRecent(p.id) })) continue; // secours : sur quota ou pour ne pas s'auto-vérifier
       const st = await disponible(provider);
       if (!st.ok) { echecsVerif.push(`vérification ${provider.id} indisponible : ${raisonVerif(st.detail || 'non disponible')}`); if (misALEcart(provider)?.quota) { quotas++; quotaJusqua = Math.max(quotaJusqua || 0, misALEcart(provider).jusqua || 0) || null; } precedent = precedent || { provider, model, raison: st.detail || 'non disponible' }; continue; }
+      const sansOutils = provider.type === 'codex-cli' && st.capacites?.natif?.ok === false;
+      if (sansOutils && (!st.capacites.verificationNas || !blocReleve)) {
+        echecsVerif.push(!st.capacites.verificationNas ? 'Contrôle NAS désactivé et bac natif indisponible' : 'Aucun relevé serveur à contrôler sans outils');
+        continue;
+      }
       if (precedent) logActivity({ project_id: task.project_id, task_id: task.id, agent: 'jacquard', texte: texteBascule({ tache: `Vérification de la tâche #${task.id}`, de: precedent, vers: { provider, model }, raison: raisonVerif(precedent.raison) }) });
       const t0 = Date.now();
       let text = '', structured = null, usage = null;
       try {
-        const agent = provider.type === 'claude-cli'
+        const prompt = demandeControle(sansOutils);
+        const agent = sansOutils ? { verificationNas: true, sandbox: 'read-only', effort: 'low' } : provider.type === 'claude-cli'
           ? { ...agentConfig(provider, { thread: { id: 'verif', incognito: 1, project_id: task.project_id, fil_verifie: task.thread_id }, niveau: 'lecture', project_id: task.project_id }), mcpConfig: null, jsonSchema: VERDICT_SCHEMA, ephemeral: true, effort: 'medium' }
           : {};
         const req = provider.supportsHistory
@@ -2459,9 +2876,9 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         }
         db.addRun({ project_id: task.project_id, task_id: task.id, kind: 'verification', provider: provider.id, model, niveau: 'lecture', input_tokens: usage?.input_tokens, output_tokens: usage?.output_tokens, cache_tokens: usage?.cache_tokens, cache_ecrit: usage?.cache_ecrit, neufs: usage?.neufs, cost_equiv_usd: usage?.cost_equiv_usd, duree_ms: Date.now() - t0, started_at: new Date(t0).toISOString(),
           modele_exact: usage?.modele_exact, appels: usage?.appels, session_id: usage?.session_id, model_usage_session: usage?.model_usage_session, parent_thread_id: task.thread_id || null });
-        let v = structured;
-        if (!v) { const m = text.match(/\{[\s\S]*\}/); if (m) try { v = JSON.parse(m[0]); } catch {} }
-        if (v && typeof v.complet === 'boolean') return { ...v, _model: `${provider.id} ${model}${usage?.modele_exact ? ` (${usage.modele_exact})` : ''}`, ...(auteur && provider.id === auteur ? { _meme_moteur: true } : {}) };
+        const v = verdictTache(structured, text);
+        if (v) return { ...v, _model: `${provider.id} ${model}${usage?.modele_exact ? ` (${usage.modele_exact})` : ''}`, ...(auteur && provider.id === auteur ? { _meme_moteur: true } : {}) };
+        echecsVerif.push(`Verdict ${provider.id} incomplet ou contradictoire`);
       } catch (e) {
         db.addRun({ project_id: task.project_id, task_id: task.id, kind: 'verification', provider: provider.id, model, ok: false, erreur: e.message, ...usageDeErreur(e), duree_ms: Date.now() - t0, started_at: new Date(t0).toISOString(), fini_at: new Date().toISOString() });
         echecsVerif.push(`vérification ${provider.id} indisponible : ${raisonVerif(e)}`);
@@ -2552,13 +2969,14 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   });
 
   function reprendre() {
+    reexaminerTaches(true);
     try { for (const { thread_id } of db.raw.prepare(`SELECT thread_id FROM tasks WHERE etat = 'attend_accord' AND thread_id IS NOT NULL`).all()) reprendreApresAccord(thread_id); } catch {}
     const orphelines = db.raw.prepare(`SELECT * FROM tasks WHERE etat IN ('en_cours', 'verification')`).all();
     for (const t of orphelines) {
       db.updateTask(t.id, { etat: 'a_faire', essais: Math.max(0, t.essais - 1) });
       contexte.journal(t.project_id, `Tâche #${t.id} reprise après un redémarrage de Jacquard`);
       logActivity({ project_id: t.project_id, task_id: t.id, agent: 'jacquard', texte: `Tâche #${t.id} reprise après redémarrage` });
-      setTimeout(() => runTask(t.id), 3000);
+      programmerTache(t, Date.now() + 3000, selDeTache(t.id), suspendue(t) ? 'tache_suspendue' : 'tache');
     }
     return orphelines.length;
   }
@@ -2567,7 +2985,7 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   // pas un « ⏹ Interrompu »), ou une nouvelle demande qui a lancé un autre tour (pas un message lu en route, ni une
   // consigne automatique de Jacquard, ni un événement).
   function etatApresTour(t) {
-    const msgs = db.raw.prepare(`SELECT role, author, content, meta FROM messages WHERE thread_id = ? AND id > ? ORDER BY id`).all(t.thread_id, t.message_id || 0);
+    const msgs = db.listMessages(t.thread_id, t.message_id || 0);
     return analyserSuiteTour(msgs);
   }
 
@@ -2590,12 +3008,8 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   function dejaFaitAvantCoupure(threadId, action, entree) {
     const tour = threadId ? fia.tours.enCoursDe(threadId) : null;
     if (!tour) return null;
-    const d = etapes.dejaFait({ tours: fia.tours.ancetres(tour), outil: action, entree });
-    // Résultat inconnu : refusé UNE fois (l'agent vérifie), le même appel refait ensuite dans ce tour s'exécute.
-    if (d?.etat === 'inconnu') { const k = `${tour}:${cleAppel(action, entree)}`; d.premiere = !avertisInconnu.has(k); avertisInconnu.add(k); if (avertisInconnu.size > 500) avertisInconnu.delete(avertisInconnu.values().next().value); }
-    return d;
+    return etapes.dejaFait({ tours: fia.tours.ancetres(tour), outil: action, entree });
   }
-  const avertisInconnu = new Set();
   /** Ligne de route (outil Jacquard) : notée AVANT l'exécution ; rend la fonction à appeler avec le résultat. */
   function etapeRoute(threadId, action, entree) {
     const tour = threadId ? fia.tours.enCoursDe(threadId) : null;
@@ -2604,31 +3018,81 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
     return (ok, resultat) => etapes.apres({ tour, id, ok, resultat });
   }
 
+  function signalerNonReprise(tourId, thread, cause, raison) {
+    const suite = cause === 'remplace' ? 'Poursuis dans le fil de remplacement.' : 'Pour reprendre le travail, renvoie-la ou écris « continue » dans ce fil.';
+    const detail = `Ce tour a été interrompu et n'a pas pu être repris automatiquement (${raison}). Ta demande est conservée. ${suite}`;
+    const m = transactionTour(() => {
+      const carte = crochets.signalerReprise?.({
+        proprio: db.getProject(thread.project_id)?.owner_id || 'proprio',
+        from: thread.project_id, th: thread.id, type: 'geste', interne: true, silencieux: true,
+        cle: `reprise-tour:${tourId}`,
+        titre: `${cause === 'remplace' ? 'Consulter le remplacement du fil' : 'Reprendre le fil'} « ${String(thread.title || thread.id).slice(0, 120)} » (${thread.id.slice(0, 8)})`,
+        detail,
+      });
+      if (carte?.error) throw new Error(carte.error);
+      const message = db.addMessage({ thread_id: thread.id, role: 'evenement', author: 'jacquard',
+        meta: { interrompu: cause, tour: tourId }, content: `⚠️ ${detail}` });
+      if (fia.tours.get(tourId)?.etat !== 'repris') fia.tours.marquer(tourId, 'abandonne', cause);
+      return message;
+    });
+    emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: m });
+  }
+
   function recupererTours({ maxReprises = 2, ageMaxH = 6 } = {}) {
     const bilan = { orphelins: 0, repris: 0, signales: 0 };
-    for (const t of fia.tours.orphelins(running)) {
+    for (const t of fia.tours.detaches(running)) {
+      // Le serveur précédent a perdu son canal de sortie. Le processus encore présent
+      // ne peut garantir ni le résultat ni l'arrêt ; ne jamais doubler son travail.
+      transactionTour(() => {
+        fia.tours.marquer(t.id, 'interrompu', 'processus_non_rattache');
+        db.addMessage({ thread_id: t.thread_id, role: 'evenement', author: 'jacquard',
+          meta: { interrompu: 'processus_non_rattache', tour: t.id },
+          content: 'Interrompu au redémarrage. Le processus précédent est encore présent et sa sortie est invérifiable.' });
+      });
       bilan.orphelins++;
+      bilan.signales++;
+    }
+    for (const t of fia.tours.orphelins(running)) {
+      if (running.has(t.thread_id)) continue;
+      const thread = db.getThread(t.thread_id);
+      if (t.etat === 'coupe' && (!thread || thread.kind === 'tache')) continue;
+      bilan.orphelins++;
+      if (thread && t.kind !== 'tache' && repriseSuspendue(thread, null)) {
+        fia.tours.marquer(t.id, 'interrompu', 'reprise_suspendue');
+        logActivity({ thread_id: thread.id, project_id: thread.project_id, agent: 'jacquard', texte: 'Tour interrompu au redémarrage : reprise automatique en pause.' });
+        bilan.signales++;
+        continue;
+      }
+      if (t.cause === 'arret_demande') {
+        fia.tours.marquer(t.id, 'interrompu', 'arret');
+        bilan.signales++;
+        continue;
+      }
       // Arrêt contrôlé (mise en service, redémarrage voulu) : cause gardée, reprise gratuite (server/fiabilite.mjs).
       const controle = t.cause === 'arret_controle' && t.instance !== fia.instance;
       const cause = controle ? 'arret_controle' : t.instance !== fia.instance ? 'redemarrage' : 'processus_perdu';
-      fia.tours.marquer(t.id, 'interrompu', cause);
-      const thread = db.getThread(t.thread_id);
-      if (!thread || t.kind === 'tache' || thread.kind === 'tache') continue;
+      if (!thread || t.kind === 'tache' || thread.kind === 'tache') {
+        fia.tours.marquer(t.id, 'coupe', cause);
+        continue;
+      }
       // Ce qui a suivi la demande du tour (02/12, tour 637 du fil « imprimante » jamais repris) : un morceau de réponse posé
       // avant un message lu en route (meta.debut_de_reponse) n'est PAS une réponse, et un message lu en route
       // (meta.lu_en_route), un événement ou une note de Jacquard ne veulent pas dire que le fil a avancé.
       const suite = etatApresTour(t);
-      if (suite.reponse) continue; // une vraie réponse est arrivée quand même : rien de perdu
+      if (suite.reponse) {
+        fia.tours.fin(t.id); // une ancienne base peut avoir une réponse complète sans état final
+        continue;
+      }
+      fia.tours.marquer(t.id, 'coupe', cause);
       // Fil remplacé (03/12, server/remplacement-fil.mjs) : un fil plus récent a reçu la même demande → pas de reprise
       // (sinon deux fils sur la même fiche, double dépense). Noté au journal ; le remplaçant porte le travail.
       { let rp = null; try { rp = remplacantDe(db.raw, thread); } catch {}
-        if (rp) { fia.tours.marquer(t.id, 'interrompu', 'remplace'); bilan.signales++;
+        if (rp) { signalerNonReprise(t.id, thread, 'remplace', `le travail se poursuit dans le fil « ${String(rp.title || rp.id).slice(0, 80)} »`); bilan.signales++;
           logActivity({ project_id: thread.project_id, thread_id: thread.id, agent: 'jacquard', texte: `Tour interrompu (${cause}) non repris : ce fil est remplacé par « ${String(rp.title || rp.id).slice(0, 80)} » (${rp.id.slice(0, 8)}), même demande`, detail: { remplace_par: rp.id } });
           continue; } }
       const vieux = Date.now() - Date.parse(t.started_at) > ageMaxH * 3600e3;
       const gratuite = controle && fia.tours.gratuitesChaine(t.id) <= MAX_REPRISES_GRATUITES;
-      if ((t.reprises < maxReprises || gratuite) && !vieux && !suite.nouvelleDemande && !running.has(t.thread_id)) {
-        fia.tours.marquer(t.id, 'repris', cause);
+      if ((t.reprises < maxReprises || gratuite) && !vieux && !suite.nouvelleDemande) {
         let sel = 'auto';
         if (t.provider && t.model) {
           sel = `${t.provider}:${t.model}`;
@@ -2639,13 +3103,22 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
         bilan.repris++;
         // Même effort que le tour coupé (sinon le moteur prend son effort par défaut : carbon-high au lieu de medium).
         // Reprise exacte (lot G) : le moteur reçoit ce qui est déjà fait, ce qui a été coupé et ce qui reste (journal d'étapes).
-        runTurn({ thread, sel, effort: t.effort || null, author: 'jacquard', reprise_de: t.id, text: texteRepriseTour(t.id) })
-          .catch(e => emit({ type: 'error', thread_id: thread.id, project_id: thread.project_id, error: e.message }));
+        const origine = db.raw.prepare('SELECT meta FROM messages WHERE id = ?').get(t.message_id);
+        let options = {};
+        try { options = JSON.parse(origine?.meta || '{}') || {}; } catch {}
+        runTurn({ thread, sel: t.provider && t.model ? sel : options.tour_sel, effort: t.effort || options.tour_effort,
+          role: options.tour_role, kind: t.kind || 'chat', author: 'jacquard', reprise_de: t.id, repriseCause: cause,
+          modeTour: options.mode_tour, canal: options.canal, sansOutils: options.sans_outils, bilan: options.tour_bilan,
+          text: texteRepriseTour(t.id) })
+          .catch(e => {
+            if (fia.tours.get(t.id)?.etat === 'coupe') {
+              signalerNonReprise(t.id, thread, cause, 'le démarrage de la reprise a échoué');
+            }
+            console.error(`Reprise du fil ${thread.id} (tour ${t.id})`, e.message);
+          }).catch(e => console.error(`Signalement de reprise (${thread.id})`, e.message));
       } else {
-        fia.tours.marquer(t.id, 'abandonne', cause);
-        const m = db.addMessage({ thread_id: thread.id, role: 'assistant', author: 'jacquard', model: null, meta: { echec: true, interrompu: cause },
-          content: `⚠️ Ce tour a été interrompu (${cause === 'redemarrage' ? 'redémarrage de Jacquard' : cause === 'arret_controle' ? 'mise en service ou redémarrage contrôlé' : 'processus perdu'}) et n'a pas pu être repris automatiquement${t.reprises >= maxReprises ? ` (${maxReprises} reprises déjà tentées)` : ''}. Ta demande est conservée ci-dessus : renvoie-la ou écris « continue ».` });
-        emit({ type: 'message', thread_id: thread.id, project_id: thread.project_id, message: m });
+        signalerNonReprise(t.id, thread, cause, suite.nouvelleDemande ? 'une nouvelle demande a été reçue'
+          : vieux ? 'le tour est trop ancien' : `limite de ${maxReprises} reprises atteinte`);
         bilan.signales++;
       }
     }
@@ -2660,5 +3133,5 @@ export function createRunner({ db, archive, contexte, getRegles, getProviders, r
   }
   // Ce qu'un agent de ce fil recevrait (outils, rôle Jacquard, environnement du garde) : tests seulement (scripts/test-auditeur.mjs).
   const apercuAgent = thread => agentConfig({ type: 'claude-cli', id: 'claude' }, { thread, niveau: niveauDe(thread), project_id: thread.project_id });
-  return { estArrete, secoursHorsClaude, secoursPour, noterEchecFond: (p, m) => { try { return sante.noterEchec(p, m); } catch { return null; } }, ecarteFond: p => misALEcart(p), fournisseurDe: id => typeTour.get(id) || null, planFil, crochets, sante, relancesAuto, chantiers, configGarde, apercuAgent, connecteursIndisponibles, fia, recupererTours, partQuota, marquerPause, quotasConnus: () => quotasConnus, outilsEnCours, internesDe, signesDeVie, niveauDe, bus, emit, runTurn, runTask, stop, clearQueue, enqueue, ajouterGardeArret, retirerTachesFile, mettreEnAttente, attenteDe, rendusDe, running, tachesActives, relancerFile, reprendre, bloquerFournisseur, blocages, logActivity, listActivity, resolveChain, conseilSaute, lecons, budgets, filCtx, ctxProjet, majQuotas, chargeQuota, seuilsQuota, marquerBudgetAtteint, competences, texteRepriseTour, dejaFaitAvantCoupure, etapeRoute, etapes };
+  return { estArrete, secoursHorsClaude, secoursPour, noterEchecFond: (p, m) => { try { return sante.noterEchec(p, m); } catch { return null; } }, ecarteFond: p => misALEcart(p), fournisseurDe: id => typeTour.get(id) || null, planFil, crochets, sante, relancesAuto, chantiers, configGarde, apercuAgent, connecteursIndisponibles, fia, recupererTours, partQuota, marquerPause, quotasConnus: () => quotasConnus, outilsEnCours, internesDe, signesDeVie, niveauDe, bus, emit, runTurn, runTask, stop, arreterEtVerifier, clearQueue, enqueue, ajouterGardeArret, retirerTachesFile, mettreEnAttente, attenteDe, rendusDe, envoyerAttenteMaintenant, running, tachesActives, relancerFile, reprendre, bloquerFournisseur, blocages, logActivity, listActivity, resolveChain, conseilSaute, lecons, budgets, filCtx, ctxProjet, majQuotas, chargeQuota, seuilsQuota, marquerBudgetAtteint, competences, texteRepriseTour, dejaFaitAvantCoupure, etapeRoute, etapes };
 }

@@ -18,20 +18,23 @@
 //      confiés à l'Auditeur, qui crée les skills / fiches avec les mêmes outils (contrôles serveur identiques) ;
 //   4. L’utilisateur lui-même (POST /api/ameliorations).
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { normaliserErreur } from './remontees.mjs';
 
 export const PROJET_EVOLUTION = 'jacquard-next';
 export const SUJET_AUTO = 'auto-amelioration';
 const NOM = /^[a-z0-9][a-z0-9-]{1,39}$/;
-export const PLAFONDS = { corps: 8000, description: 600, skills_par_jour: 12, fiches_par_jour: 30, file_max: 300 };
-// Au-delà de fiches_par_jour (30/11, retour de l’utilisateur : les remontées étaient perdues), rien n'est refusé :
-//   1. REGROUPEMENT dans une fiche ouverte de même cause (même outil, même type de signal, ou titre proche) ;
-//   2. sinon FILE D'ATTENTE (donnees/evolution/file-attente.json), dédoublonnée (compteur + constats), bornée à file_max
-//      entrées (au-delà : fusion dans l'entrée la plus proche, titre gardé) ; elle se vide en fiches dès que le plafond
-//      glissant de 24 h le permet (à chaque remontée et au passage quotidien).
-// Le plafond garde son rôle anti-emballement : jamais plus de fiches_par_jour fiches NOUVELLES par 24 h, aucun doublon.
+export const PLAFONDS = { corps: 8000, description: 600, skills_par_jour: 12 };
+// Fiches Évolution SANS PLAFOND (09/12, règle de l’utilisateur du 08/12 « il ne faudrait pas de plafond », fiche 22936569627c) :
+//   1. DÉDOUBLONNAGE : même signal, même empreinte, titre proche (≥ 0,6), ou même cause (même outil ou même type de signal)
+//      avec un titre voisin (≥ SEUIL_MEME_CAUSE) → fusion dans la fiche ouverte (compteur + constat), jamais de doublon ;
+//   2. seul FILET : l'EMBALLEMENT d'une source (même origine et même fil/projet) qui crée plus de EMBALLEMENT.fiches fiches
+//      distinctes en EMBALLEMENT.fenetre_min minutes : les suivantes sont regroupées dans UNE fiche « Emballement » de cette
+//      source (rien n'est perdu, une ligne au journal, aucune carte), et la création reprend seule quand la fenêtre glisse ;
+//   3. l'ancienne file d'attente (file-attente.json, plafond du jour) est vidée en fiches dédoublonnées au démarrage puis
+//      le fichier est retiré. Plus aucune remontée n'est mise en file.
+export const EMBALLEMENT = { fiches: 30, fenetre_min: 10 };
 export const SEUIL_MEME_CAUSE = 0.35;
 export const FICHIER_FILE = 'file-attente.json';
 export const SEUILS = {
@@ -199,100 +202,87 @@ export function createAutoAmelioration({ db, competences, runner = null, dossier
     const ligne = f => `- [${f.gravite || 'genant'}] **${f.titre}** — ${f.occurrences}× (dernière : ${String(f.derniere).slice(0, 16)}) · ${f.origine} · \`${f.id}.json\`${f.statut !== 'nouveau' ? ` · ${f.statut}` : ''}${f.preuve_fermeture?.commit ? ` · preuve : ${String(f.preuve_fermeture.commit).slice(0, 10)} (${f.preuve_fermeture.regle})` : ''}`;
     writeFileSync(join(d, 'INDEX.md'), [`# Jacquard Évolution — entrées automatiques`, '', `Écrit par Jacquard (server/auto-amelioration.mjs). Une fiche par défaut ou amélioration, dédoublonnée. Un chantier qui traite une fiche met son « statut » à « en_cours » puis « fait » (ou « ecarte » avec la raison) ; la mise en service du code reste soumise à « ok next ».`, '', `## Ouvertes (${ouvertes.length})`, ...ouvertes.map(ligne), '', `## Closes (${l.length - ouvertes.length})`, ...l.filter(f => !ouvertes.includes(f)).slice(0, 50).map(ligne), ''].join('\n'));
   }
-  // ---- Plafond des nouvelles fiches : regroupement par cause, puis file d'attente (rien n'est perdu).
-  const fichesDuJour = () => db.raw.prepare(`SELECT COUNT(*) n FROM auto_ameliorations WHERE type = 'evolution' AND action = 'cree' AND cree_le >= ?`).get(new Date(maintenant() - 86400e3).toISOString()).n;
+  // ---- Dédoublonnage par cause et filet d'emballement (plus de plafond ni de file d'attente, 09/12).
   const typeSignal = s => (s ? String(s).split(/[:|]/)[0] : null);
-  /** Fiche ouverte de même cause (pour regrouper au-delà du plafond) : même outil, même signal, même type de signal du même outil, ou titre proche. */
+  /** Fiche ouverte de même cause : même outil, ou même type de signal (hors répétition), ET titre voisin. */
   function memeCause(ouvertes, { titre, outil, signal }) {
     const mt = mots(titre);
     let best = null, score = 0;
     for (const x of ouvertes) {
-      let s = jaccard(mots(x.titre), mt);
-      if (outil && x.outil && String(x.outil) === String(outil)) s = Math.max(s, 0.9);
-      if (signal && x.signal && x.signal.split('|')[0] === String(signal).split('|')[0] && typeSignal(signal) !== 'repetition') s = Math.max(s, 0.8);
-      if (s > score) { best = x; score = s; }
+      const j = jaccard(mots(x.titre), mt);
+      const cause = (outil && x.outil && String(x.outil) === String(outil))
+        || (signal && x.signal && typeSignal(signal) !== 'repetition' && String(x.signal).split('|')[0] === String(signal).split('|')[0]);
+      if (cause && j >= SEUIL_MEME_CAUSE && j > score) { best = x; score = j; }
     }
-    return score >= SEUIL_MEME_CAUSE ? best : null;
+    return best;
   }
+  const sourceDe = ({ origine, thread_id, project_id }) => `${origine || 'agent'}|${thread_id || project_id || '-'}`;
+  /** Fiches NOUVELLES créées par cette source dans la fenêtre d'emballement. */
+  const creeesParSource = ({ origine, thread_id, project_id }) => db.raw.prepare(`SELECT COUNT(*) n FROM auto_ameliorations WHERE type = 'evolution' AND action = 'cree'
+    AND COALESCE(origine, 'agent') = ? AND COALESCE(thread_id, project_id, '-') = ? AND cree_le >= ?`).get(origine || 'agent', thread_id || project_id || '-', new Date(maintenant() - EMBALLEMENT.fenetre_min * 60e3).toISOString()).n;
   const fichierFile = d => join(d, FICHIER_FILE);
   const lireFile = d => { try { const l = JSON.parse(readFileSync(fichierFile(d), 'utf8')); return Array.isArray(l) ? l : []; } catch { return []; } };
-  const ecrireFile = (d, l) => writeFileSync(fichierFile(d), JSON.stringify(l, null, 1));
-  /** Met une remontée en file (dédoublonnée). → { entree, deja } */
-  function mettreEnFile(d, e) {
-    const l = lireFile(d), at = iso(), mt = mots(e.titre), cle = empreinte(sansAccents(e.titre).toLowerCase());
-    let x = l.find(y => y.cle === cle || (e.signal && y.signal === e.signal) || jaccard(mots(y.titre), mt) >= 0.6);
-    let fusion = false;
-    if (!x && l.length >= PLAFONDS.file_max) { // file pleine : fusion dans l'entrée la plus proche (titre gardé, rien de perdu)
-      x = l.map(y => [jaccard(mots(y.titre), mt), y]).sort((a, b) => b[0] - a[0])[0][1]; fusion = true;
-    }
-    if (x) {
-      x.occurrences = (x.occurrences || 1) + 1; x.derniere = at;
-      if (e.signal && x.signal !== e.signal) x.signaux = [...new Set([...(x.signaux || []), e.signal])].slice(-50);
-      if (fusion) x.titres_regroupes = [...new Set([...(x.titres_regroupes || []), e.titre])].slice(-50);
-      if (e.constat || fusion) x.constats = [...(x.constats || []), `${at.slice(0, 16)} : ${fusion ? `[${e.titre}] ` : ''}${uneLigne(masquerSecrets(e.constat || ''), 400)}`].slice(-10);
-      x.fils = [...new Set([...(x.fils || []), e.thread_id].filter(Boolean))].slice(-20);
-      if (e.gravite === 'bloquant') x.gravite = 'bloquant';
-    } else {
-      x = { cle, titre: e.titre, constat: uneLigne(masquerSecrets(e.constat || ''), 1000), proposition: uneLigne(masquerSecrets(e.proposition || ''), 1000), gravite: e.gravite, outil: e.outil ? String(e.outil).slice(0, 80) : null,
-        origine: e.origine, signal: e.signal || null, projet: e.project_id || null, thread_id: e.thread_id || null, fils: e.thread_id ? [e.thread_id] : [], constats: [], recue: at, derniere: at, occurrences: 1 };
-      l.push(x);
-    }
-    ecrireFile(d, l);
-    return { entree: x, deja: !!x && x.occurrences > 1, position: l.indexOf(x) + 1, taille: l.length };
-  }
   let vidage = false;
-  /** Vide la file en fiches tant que le plafond glissant le permet (les bloquantes d'abord). → { creees, restantes } */
+  /** Vide l'ancienne file d'attente (plafond du jour, retiré le 09/12) en fiches dédoublonnées, puis retire le fichier. */
   function viderFile() {
-    const d = dossierEvolution(); if (!d || vidage || !existsSync(fichierFile(d))) return { creees: 0, restantes: d ? lireFile(d).length : 0 };
-    vidage = true; let creees = 0;
+    const d = dossierEvolution(); if (!d || vidage || !existsSync(fichierFile(d))) return { creees: 0, restantes: 0 };
+    vidage = true; let creees = 0, fusionnees = 0;
     try {
       const ordre = { bloquant: 0, genant: 1, idee: 2 };
-      for (;;) {
-        const l = lireFile(d);
-        if (!l.length || fichesDuJour() >= PLAFONDS.fiches_par_jour) break;
-        l.sort((a, b) => (ordre[a.gravite] ?? 1) - (ordre[b.gravite] ?? 1) || String(a.recue).localeCompare(String(b.recue)));
-        const e = l.shift(); ecrireFile(d, l);
-        const r = evolution({ titre: e.titre, constat: e.constat, proposition: e.proposition, gravite: e.gravite, outil: e.outil, origine: e.origine || 'agent', project_id: e.projet, thread_id: e.thread_id, signal: e.signal, prevenirFil: false, _depuisFile: e });
-        if (r.ok && !r.deja) creees++;
-        if (!r.ok) { const l2 = lireFile(d); l2.unshift(e); ecrireFile(d, l2); break; } // jamais perdue
+      const l = lireFile(d).sort((a, b) => (ordre[a.gravite] ?? 1) - (ordre[b.gravite] ?? 1) || String(a.recue).localeCompare(String(b.recue)));
+      const reste = [];
+      for (const e of l) {
+        let r; try { r = evolution({ titre: e.titre, constat: e.constat, proposition: e.proposition, gravite: e.gravite, outil: e.outil, origine: e.origine || 'agent', project_id: e.projet, thread_id: e.thread_id, signal: e.signal, prevenirFil: false, _depuisFile: e }); } catch (err) { r = { ok: false, error: err.message }; }
+        if (r.ok) { if (r.deja) fusionnees++; else creees++; } else reste.push(e); // jamais perdue
       }
+      if (reste.length) writeFileSync(fichierFile(d), JSON.stringify(reste, null, 1)); else unlinkSync(fichierFile(d));
+      if (creees || fusionnees) journal(`Jacquard Évolution : ancienne file vidée, ${creees} fiche(s) créée(s), ${fusionnees} fusionnée(s)${reste.length ? `, ${reste.length} illisible(s) gardée(s)` : ''}`, PROJET_EVOLUTION);
+      return { creees, fusionnees, restantes: reste.length };
     } finally { vidage = false; }
-    return { creees, restantes: lireFile(d).length };
   }
 
-  /** Fiche Évolution dédoublonnée. → { ok, id, deja, fichier, occurrences } (ou { ok, en_file } au-delà du plafond) */
+  /** Fiche Évolution dédoublonnée. → { ok, id, fiche, deja, regroupe?, emballement?, fichier, occurrences } (jamais de file, 09/12) */
   function evolution({ titre, constat = '', proposition = '', gravite = 'genant', outil = null, origine = 'agent', project_id = null, thread_id = null, signal = null, signaux = [], prevenirFil = true, _depuisFile = null }) {
     titre = uneLigne(masquerSecrets(titre), 160);
     if (titre.length < 8) return { ok: false, error: 'titre trop court : dis en une phrase ce qui cloche' };
     const d = dossierEvolution(); if (!d) return { ok: false, error: 'dossier de Jacquard Évolution introuvable' };
     mkdirSync(d, { recursive: true });
-    if (!_depuisFile) viderFile(); // les remontées en attente passent d'abord (ordre d'arrivée)
+    if (!_depuisFile) viderFile(); // une ancienne file (avant le 09/12) passe d'abord, une seule fois
     const g = ['bloquant', 'genant', 'idee'].includes(gravite) ? gravite : 'genant';
     const mt = mots(titre), at = iso();
     const ouvertes = fiches().filter(f => !['fait', 'ecarte'].includes(f.statut));
     let f = ouvertes.find(x => (signal && (x.signal === signal || (x.signaux || []).includes(signal))) || x.id === empreinte(sansAccents(titre).toLowerCase()) || jaccard(mots(x.titre), mt) >= 0.6);
-    // Plafond atteint et pas de doublon : regroupement dans une fiche de même cause, sinon file d'attente.
-    let regroupe = false;
-    if (!f && fichesDuJour() >= PLAFONDS.fiches_par_jour) {
-      f = memeCause(ouvertes, { titre, outil, signal });
-      if (f) regroupe = true;
-      else {
-        const q = mettreEnFile(d, { titre, constat, proposition, gravite: g, outil, origine, project_id, thread_id, signal });
-        const id = ajouter({ type: 'evolution', action: 'en_file', titre: `En file pour Jacquard Évolution (plafond du jour) : ${titre}`, detail: { file: q.entree.cle, position: q.position, occurrences: q.entree.occurrences, constat: uneLigne(constat, 400), gravite: g, signaux }, cle: q.entree.cle, statut: 'fait', origine, project_id, thread_id, cible: `donnees/evolution/${FICHIER_FILE}` });
-        for (const s of signaux || []) traiterSignal(s, id);
-        journal(`Jacquard Évolution : plafond de ${PLAFONDS.fiches_par_jour} fiches / 24 h atteint, « ${titre} » mis en file (${q.taille} en attente)`, PROJET_EVOLUTION);
-        const cible = filDesSignaux(signaux) || thread_id;
-        if (prevenirFil) prevenir(cible, `Là ça cloche : ${titre}. Gardé en file pour Jacquard Évolution (plafond du jour atteint) : la fiche sera créée dès que possible.`, `evolution-file:${q.entree.cle}`);
-        return { ok: true, id, en_file: true, deja: q.deja, occurrences: q.entree.occurrences, position: q.position, info: `plafond de ${PLAFONDS.fiches_par_jour} nouvelles fiches par 24 h atteint : remontée gardée en file (position ${q.position}/${q.taille}), la fiche sera créée automatiquement dès que le plafond le permet. Rien n'est perdu, rien à demander à l’utilisateur.` };
+    // Pas de doublon exact : même cause (même outil / même type de signal, titre voisin) → fusion.
+    let regroupe = false, emballement = null;
+    if (!f) { f = memeCause(ouvertes, { titre, outil, signal }); if (f) regroupe = true; }
+    // Seul filet : une source qui s'emballe (trop de fiches distinctes en peu de temps) → regroupée dans sa fiche « Emballement ».
+    if (!f && !_depuisFile) {
+      const n = creeesParSource({ origine, thread_id, project_id });
+      if (n >= EMBALLEMENT.fiches) {
+        const src = sourceDe({ origine, thread_id, project_id });
+        emballement = { source: src, n };
+        // Fiche « Emballement » déjà close pour cette source : une nouvelle, sans écraser l'historique de l'ancienne.
+        let idE = empreinte(`emballement|${src}`);
+        if (!ouvertes.some(x => x.id === idE) && existsSync(join(d, `${idE}.json`))) idE = empreinte(`emballement|${src}|${at}`);
+        f = ouvertes.find(x => x.id === idE) || null;
+        if (f) regroupe = true;
+        else {
+          const titreE = `Emballement : ${n} fiches distinctes en ${EMBALLEMENT.fenetre_min} min depuis la même source (${origine}${thread_id ? `, fil ${String(thread_id).slice(0, 8)}` : project_id ? `, projet ${project_id}` : ''})`;
+          f = { id: idE, titre: titreE, constat: `Filet d'emballement : au-delà de ${EMBALLEMENT.fiches} fiches nouvelles en ${EMBALLEMENT.fenetre_min} min, les remontées de cette source sont regroupées ici (titres dans « regroupees », constats gardés). La création normale reprend seule quand la fenêtre glisse. À regarder : la source boucle-t-elle ?`,
+            proposition: 'Trouver pourquoi cette source produit autant de remontées distinctes (boucle, détecteur trop sensible) et corriger à la source ; reprendre les remontées regroupées une par une.', gravite: 'bloquant', outil: null,
+            origine: 'serveur', signal: `emballement:${src}`, projet: project_id, fils: [thread_id].filter(Boolean), constats: [], premiere: at, derniere: at, occurrences: 0, statut: 'nouveau', regroupees: [] };
+          regroupe = true;
+          journal(`Jacquard Évolution : emballement de la source ${src} (${n} fiches en ${EMBALLEMENT.fenetre_min} min) : les remontées suivantes sont regroupées dans la fiche ${idE}, reprise seule ensuite`, PROJET_EVOLUTION);
+        }
       }
     }
     const deja = !!f;
     if (deja) {
-      f.occurrences = (f.occurrences || 1) + (_depuisFile?.occurrences || 1); f.derniere = at;
+      f.occurrences = (f.occurrences ?? 1) + (_depuisFile?.occurrences || 1); f.derniere = at;
       const sigs = [...new Set([...(f.signaux || []), ...(_depuisFile?.signaux || []), ...(signal && f.signal !== signal ? [signal] : [])])].slice(-50);
       if (sigs.length) f.signaux = sigs;
       if (constat || regroupe) f.constats = [...(f.constats || []), ...(_depuisFile?.constats || []), `${at.slice(0, 16)} : ${regroupe ? `[regroupé : ${titre}] ` : ''}${uneLigne(masquerSecrets(constat), 400)}`].slice(-10);
-      if (regroupe) f.regroupees = [...new Set([...(f.regroupees || []), titre])].slice(-30);
+      if (regroupe) f.regroupees = [...new Set([...(f.regroupees || []), titre])].slice(-100);
       f.fils = [...new Set([...(f.fils || []), thread_id, ...(_depuisFile?.fils || [])].filter(Boolean))].slice(-20);
       if (g === 'bloquant') f.gravite = 'bloquant';
     } else {
@@ -303,7 +293,7 @@ export function createAutoAmelioration({ db, competences, runner = null, dossier
     const fichier = join(d, `${f.id}.json`);
     writeFileSync(fichier, JSON.stringify(f, null, 1));
     try { ecrireIndex(d); } catch (e) { journal(`Index de Jacquard Évolution non écrit : ${e.message}`); }
-    const id = ajouter({ type: 'evolution', action: deja ? (regroupe ? 'regroupe' : 'occurrence') : 'cree', titre: `${regroupe ? `Regroupé (plafond du jour) dans « ${uneLigne(f.titre, 80)} »` : deja ? 'Revu' : 'Noté'} dans Jacquard Évolution : ${titre}`, detail: { fiche: f.id, constat: uneLigne(constat, 400), gravite: f.gravite, signaux, ...(regroupe ? { regroupe: true } : {}), ...(_depuisFile ? { depuis_file: true } : {}) }, cle: f.id, statut: 'fait', origine, project_id, thread_id, cible: `donnees/evolution/${f.id}.json` });
+    const id = ajouter({ type: 'evolution', action: deja ? (regroupe ? 'regroupe' : 'occurrence') : 'cree', titre: `${regroupe ? `Regroupé (${emballement ? 'emballement' : 'même cause'}) dans « ${uneLigne(f.titre, 80)} »` : deja ? 'Revu' : 'Noté'} dans Jacquard Évolution : ${titre}`, detail: { fiche: f.id, constat: uneLigne(constat, 400), gravite: f.gravite, signaux, ...(regroupe ? { regroupe: true } : {}), ...(emballement ? { emballement } : {}), ...(_depuisFile ? { depuis_file: true } : {}) }, cle: f.id, statut: 'fait', origine, project_id, thread_id, cible: `donnees/evolution/${f.id}.json` });
     for (const s of signaux || []) traiterSignal(s, id);
     if (!deja) {
       // Boîte du projet « Jacquard — évolution », sans réveil (son coordinateur la lit à son prochain tour ; les chantiers la traitent).
@@ -312,8 +302,8 @@ export function createAutoAmelioration({ db, competences, runner = null, dossier
       journal(`Jacquard Évolution : ${titre} (${origine}) → donnees/evolution/${f.id}.json`, PROJET_EVOLUTION);
     }
     const cible = filDesSignaux(signaux) || thread_id;
-    if (prevenirFil) prevenir(cible, `Là ça cloche : ${titre}. ${regroupe ? `Regroupé dans la fiche « ${uneLigne(f.titre, 80)} » (même cause)` : deja ? 'Déjà noté' : 'Noté'} dans Jacquard Évolution${deja && !regroupe ? ` (${f.occurrences}e fois)` : ''}.`, `evolution:${f.id}`);
-    return { ok: true, id, fiche: f.id, deja, ...(regroupe ? { regroupe: true } : {}), occurrences: f.occurrences, fichier, info: `${regroupe ? `plafond du jour atteint : regroupé dans la fiche de même cause « ${uneLigne(f.titre, 80)} »` : deja ? 'déjà noté (compteur augmenté)' : 'noté'} dans Jacquard Évolution ; un chantier le traitera. Rien à demander à l’utilisateur.` };
+    if (prevenirFil && !emballement) prevenir(cible, `Là ça cloche : ${titre}. ${regroupe ? `Regroupé dans la fiche « ${uneLigne(f.titre, 80)} » (même cause)` : deja ? 'Déjà noté' : 'Noté'} dans Jacquard Évolution${deja && !regroupe ? ` (${f.occurrences}e fois)` : ''}.`, `evolution:${f.id}`);
+    return { ok: true, id, fiche: f.id, deja, ...(regroupe ? { regroupe: true } : {}), ...(emballement ? { emballement: true } : {}), occurrences: f.occurrences, fichier, info: `${regroupe ? `regroupé (${emballement ? 'emballement de la source' : 'même cause'}) dans la fiche « ${uneLigne(f.titre, 80)} »` : deja ? 'déjà noté (compteur augmenté)' : 'noté'} dans Jacquard Évolution ; un chantier le traitera. Rien à demander à l’utilisateur.` };
   }
 
   // Transition vers Jacquard Évolution autonome, étape 1 (30/11, docs/transition-jacquard-evolution.md) : un chantier de
@@ -471,7 +461,7 @@ export function createAutoAmelioration({ db, competences, runner = null, dossier
   }
   /** Passage régulier : rien à juger → rien ne tourne ; sinon un audit « auto-amelioration » de l'Auditeur. */
   async function passage({ origine = 'routine' } = {}) {
-    try { const v = viderFile(); if (v.creees) journal(`Jacquard Évolution : ${v.creees} fiche(s) créée(s) depuis la file (${v.restantes} encore en attente)`, PROJET_EVOLUTION); } catch (e) { journal(`File de Jacquard Évolution : ${e.message}`); }
+    try { viderFile(); } catch (e) { journal(`Ancienne file de Jacquard Évolution : ${e.message}`); }
     db.raw.prepare(`DELETE FROM auto_signaux WHERE statut IN ('observe', 'traite') AND dernier < ?`).run(new Date(maintenant() - 30 * 86400e3).toISOString());
     // Un signal confié à un passage qui s'est terminé est TRAITÉ, même si l'Auditeur a conclu « rien à faire » sans appeler
     // noter_amelioration (04/12, fiche 6a12a281115a : #133, traité le 01/12, revenait dans les faits du 04/12 par la remise
@@ -529,5 +519,6 @@ export function createAutoAmelioration({ db, competences, runner = null, dossier
   }
 
   const fileAttente = () => { const d = dossierEvolution(); return d ? lireFile(d) : []; };
+  try { viderFile(); } catch (e) { journal(`Ancienne file de Jacquard Évolution : ${e.message}`); } // au démarrage (P4)
   return { controlerSkill, skill, evolution, suivreFiche, observer, signal, prevenir, passage, faits, routines, liste, ajouterParUtilisateur, annuler, fiches, candidats, viderFile, fileAttente };
 }

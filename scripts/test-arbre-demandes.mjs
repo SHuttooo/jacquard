@@ -46,7 +46,8 @@ check('arbre : un cycle ne fait rien disparaître', arbreFils(cyc, cyc, tri).len
 // ---------- 3. Panneau de droite : règle N-1 (01/12), aucune commande en ligne de fil ----------
 const src = readFileSync(new URL('../web/panneau-droit.js', import.meta.url), 'utf8')
   .replace("import { enCours, chargerEnCours } from '/en-cours.js';", 'const enCours = () => globalThis.__E; const chargerEnCours = async () => {};')
-  .replace("from '/statut-fil.js';", `from '${new URL('../web/statut-fil.js', import.meta.url).href}';`);
+  .replace("from '/statut-fil.js';", `from '${new URL('../web/statut-fil.js', import.meta.url).href}';`)
+  .replace("from '/fils-roles.js';", `from '${new URL('../web/fils-roles.js', import.meta.url).href}';`);
 const f = join(mkdtempSync(join(tmpdir(), 'panneau-arbre-')), 'panneau.mjs');
 writeFileSync(f, src);
 globalThis.document = { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, hidden: true };

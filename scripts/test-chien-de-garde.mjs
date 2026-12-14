@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
+import { veillePilotesHtml } from '../web/retours-evolution.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
 const imp = f => import(pathToFileURL(join(ROOT, 'server', f)).href);
@@ -81,6 +82,9 @@ try {
     ouvrirDemande: (cle, o) => { demandesOuvertes.push({ cle, ...o }); db.raw.prepare(`INSERT OR IGNORE INTO demandes(cle, type, project_id, thread_id, titre, cree_le) VALUES (?, ?, ?, ?, ?, ?)`).run(cle, o.type, o.project_id, o.thread_id, o.titre, new Date().toISOString()); },
     reveillerParent: (p, texte) => { relais.push({ p, texte }); db.addMessage({ thread_id: p, role: 'user', author: 'jacquard', content: texte }); return true; } });
   let chien = nouveauChien();
+  const veilleInitiale = chien.etat().veille_pilotes;
+  check('Veille Pilotes : planifiée sans minuterie ni vérification enregistrée', veilleInitiale.planifiee && !veilleInitiale.suivi_actif && veilleInitiale.bilan === null
+    && /Aucun bilan/.test(veillePilotesHtml(veilleInitiale)));
   const proj = db.createProject({ name: 'Essai chien', niveau: 'edition' });
   const filAvecPlan = (titre, faits = 1) => {
     const t = db.createThread({ project_id: proj.id, title: titre });
@@ -251,8 +255,13 @@ try {
     return k;
   };
   const kMuet = tacheCoupee('Tâche coupée par fil muet', 'muet'), kArret = tacheCoupee('Tâche arrêtée par l’utilisateur', 'arret');
+  // Lot 3 (09/12) : tâche garée jusqu'à la remise à zéro d'un quota (échéance « tache:<id> » en base) : le chien ne la
+  // relance PAS avant l'heure (avant : relancée 3 min après, sur un quota toujours épuisé).
+  const kQuota = tacheCoupee('Tâche garée jusqu’au quota', 'muet');
+  chien.ordonnanceur.programmer(`tache:${kQuota.id}`, 'tache', horloge + 3 * 3600e3, { task_id: kQuota.id, donnees: { sel: 'claude-opus' } });
   horloge += 10 * 60e3;
   r = chien.passage();
+  check('Quota : tâche garée jusqu’à la remise à zéro → pas relancée par le chien avant l’heure', !taches.includes(kQuota.id) && !!chien.ordonnanceur.prevue(`tache:${kQuota.id}`), JSON.stringify(taches));
   check('Tâche coupée par « fil muet » (interrompu muet) : relancée par le chien', taches.includes(kMuet.id), JSON.stringify(taches));
   check('Tâche arrêtée par l’utilisateur (interrompu arret, Échap) : pas relancée', !taches.includes(kArret.id), JSON.stringify(taches));
   check('Messages en file non partis : ils partent (runner.relancerFile)', files.includes(M.id));
@@ -280,6 +289,14 @@ try {
   check('Coupé mais « passer maintenant » : passe', r.relances.length >= 1);
   chien.regler({ actif: true });
   check('État : interrupteur, dernier passage, bloqués', chien.etat().actif === true && !!chien.etat().dernier_passage && Array.isArray(chien.etat().bloques));
+  const bilanVeille = chien.etat().veille_pilotes.bilan;
+  check('Veille Pilotes : bilan propre au passage, conservé dans la base', !!bilanVeille?.le
+    && JSON.stringify(nouveauChien().etat().veille_pilotes.bilan) === JSON.stringify(bilanVeille));
+  const renduVeille = veillePilotesHtml({ ...chien.etat().veille_pilotes, suivi_actif: true, reveils: [
+    { project_id: 'p', thread_id: 't', title: '<Pilote>', at: bilanVeille?.le },
+  ] });
+  check('Veille Pilotes : suivi actif, dernier bilan et lien vers le fil', /Suivi automatique actif/.test(renduVeille)
+    && /pilote\(s\) examiné/.test(renduVeille) && renduVeille.includes('href="#/p/p/t/t"') && renduVeille.includes('&lt;Pilote&gt;'));
   // ---------------------------------------------------------------- 4 bis. Fil autonome (Pilote) : jamais de pause sur un clic (07/12, Q215)
   check('palierAutonome : 1 → 30 min sur Gemini ; 2 → 60 min Opus ; 4 → 120 min (se répète) Gemini', (() => { const a = palierAutonome(1), b = palierAutonome(2), d = palierAutonome(4); return a.attente_min === 30 && a.sel === 'antigravity:' && b.attente_min === 60 && b.sel === 'claude:opus' && d.attente_min === 120 && d.sel === 'antigravity:'; })());
   const PA = filAvecPlan('Fil PA (Pilote autonome)'); autonomes.add(PA.id);

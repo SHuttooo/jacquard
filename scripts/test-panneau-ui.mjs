@@ -27,7 +27,8 @@ try {
   const proj = (await f('/api/projects', { method: 'POST', body: { name: 'Projet panneau', rediger: false } })).j.project;
   const dbs = openDb(join(TDIR, 'jacquard.db'));
   const th = dbs.createThread({ project_id: proj.id, title: 'Fil principal' });
-  const sous = dbs.createThread({ project_id: proj.id, title: 'Rédiger le rapport', parent_thread_id: th.id });
+  const sous = dbs.createThread({ project_id: proj.id, title: 'Rédiger le rapport' });
+  dbs.raw.prepare('UPDATE threads SET parent_thread_id = ? WHERE id = ?').run(th.id, sous.id);
   dbs.addMessage({ thread_id: th.id, role: 'user', author: 'proprio', content: 'Bonjour' });
   // Données du projet : de vrais livrables ET des fichiers techniques qui ne doivent jamais apparaître.
   const don = join(TDIR, 'projets', proj.id, 'donnees'); mkdirSync(don, { recursive: true });
@@ -36,8 +37,9 @@ try {
   // même date pour tous, les 4 montrés dépendaient de l'ordre du disque : schema.png est le plus ancien, il doit passer derrière.
   ['rapport.pdf', 'notes.md', 'budget.xlsx', 'lettre.docx', 'schema.png'].forEach((n, i) => { const t = new Date(Date.now() - (i + 1) * 3600e3); utimesSync(join(don, n), t, t); });
 
+  const debutSousFil = new Date(Date.parse(sous.updated_at) + 1).toISOString();
   const instantane = {
-    agents: [{ id: sous.id, titre: 'Rédiger le rapport', projet: 'Projet panneau', project_id: proj.id, etat: 'en_cours', parent: th.id, depuis: il(0.1) }],
+    agents: [{ id: sous.id, titre: 'Rédiger le rapport', projet: 'Projet panneau', project_id: proj.id, etat: 'en_cours', parent: th.id, depuis: debutSousFil }],
     taches: [], finis: [], compte_finis: 0, attente: 0, orphelins: 1, processus_dispo: true,
     processus: [
       { pid: 4242, ports: [{ port: 5173, ecoute: 'localhost' }], commande: 'npm run dev', commande_complete: 'vite --port 5173', origine: 'fil', fil: sous.id, depuis: il(0.1), processus: 1 },
@@ -86,6 +88,11 @@ try {
     const r4 = await rangee();
     check('Remettre : rapport.pdf revient en tête', r4[0] === 'rapport.pdf' && !/Remettre/.test(await pied()), r4.join(',') + ' | ' + await pied());
     check('Livrables : jamais .py, .sh, .json ni .log', !/extrait_lignes|tmp_wake3|lancer\.sh|etat\.json|sortie\.log/.test(txt));
+    const finSousFil = new Date(Date.parse(debutSousFil) + 1).toISOString();
+    dbs.raw.prepare('UPDATE threads SET resolu_le = ?, updated_at = ? WHERE id = ?').run(finSousFil, finSousFil, sous.id);
+    await page.reload();
+    await page.locator('#right-body [data-pd-sec="inactifs"]').waitFor({ state: 'attached', timeout: 5000 });
+    check('Un ancien instantané actif ne réintègre pas un fil terminé', !await page.locator('#right-body [data-pd-sec="encours"]').count());
     check('Pas d’erreur JavaScript', !erreurs.length, erreurs.join(' | '));
   }
 } catch (e) { check('déroulé du test', false, e.stack || e.message); }

@@ -117,7 +117,7 @@ sante.noterSucces('lmstudio');
 // ---------- 6. Sonde réelle du fournisseur local (faux LM Studio) ----------
 const portLibre = () => new Promise(r => { const x = http.createServer().listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
 const P = { srv: await portLibre(), modele: await portLibre(), nu: await portLibre() };
-let allume = true, posts = 0;
+let allume = true, posts = 0, catalogueVide = false;
 const chemins = [];
 const modele = http.createServer(async (req, res) => {
   let b = ''; for await (const c of req) b += c;
@@ -125,8 +125,8 @@ const modele = http.createServer(async (req, res) => {
   if (req.method === 'POST') posts++;
   if (!allume) { res.writeHead(503); return res.end('éteint'); }
   const js = x => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(x)); };
-  if (req.url === '/api/v0/models') return js({ data: [{ id: 'qwen-gros', type: 'llm', state: 'loaded', loaded_context_length: 32768, max_context_length: 131072 }, { id: 'autre', type: 'llm', state: 'not-loaded', max_context_length: 8192 }, { id: 'emb', type: 'embeddings', state: 'loaded' }] });
-  if (req.url.endsWith('/models')) return js({ data: [{ id: 'faux' }] });
+  if (req.url === '/api/v0/models') return js({ data: catalogueVide ? [] : [{ id: 'qwen-gros', type: 'llm', state: 'loaded', loaded_context_length: 32768, max_context_length: 131072 }, { id: 'autre', type: 'llm', state: 'not-loaded', max_context_length: 8192 }, { id: 'emb', type: 'embeddings', state: 'loaded' }] });
+  if (req.url.endsWith('/models')) return js({ data: catalogueVide ? [] : [{ id: 'faux' }] });
   const j = JSON.parse(b || '{}');
   if (j.stream) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'pong local' } }] })}\n\ndata: [DONE]\n\n`); return res.end(); }
   js({ choices: [{ message: { role: 'assistant', content: 'pong local' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
@@ -140,6 +140,11 @@ const nu = http.createServer((req, res) => { if (req.url.endsWith('/models') && 
   check('Sonde : uniquement des lectures (aucun POST, donc aucun modèle chargé)', posts === 0 && chemins.every(c => c.startsWith('GET ')), chemins.join(' | '));
   const rn = await createOpenAILocal({ id: 'ollama', nom: 'Ollama', url: `http://127.0.0.1:${P.nu}/v1`, local: true }).sonde();
   check('Sans API native : repli sur /v1/models, contexte inconnu', rn.ok && rn.contexte === null && rn.models.join() === 'llama', JSON.stringify(rn));
+  catalogueVide = true;
+  const vide = await loc.status();
+  const sondeVide = await loc.sonde();
+  check('Serveur joignable sans modèle de conversation', vide.joignable && !vide.ok && vide.models.length === 0 && sondeVide.joignable && !sondeVide.ok, JSON.stringify({ vide, sondeVide }));
+  catalogueVide = false;
   allume = false;
   const t0 = Date.now(); const rk = await loc.sonde({ timeout: 3000 });
   check('Serveur en erreur : sonde ko, détaillée, rapide', !rk.ok && /erreur|injoignable/.test(rk.detail) && Date.now() - t0 < 1500, JSON.stringify(rk));

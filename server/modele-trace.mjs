@@ -53,9 +53,9 @@ export function lireModeleAgy({ conversationId, etapes = [], depuis = null, home
 }
 
 /** Journal d'une session Codex (rollout) : dernier turn_context.payload.model. Cherche dans les 3 derniers jours. */
-export function lireModeleCodex({ threadId, home = homedir(), maintenant = new Date() } = {}) {
+export function lireModeleCodex({ threadId, home = homedir(), codexHome = join(home, '.codex'), maintenant = new Date() } = {}) {
   if (!threadId || !/^[\w-]+$/.test(threadId)) return null;
-  const base = join(home, '.codex', 'sessions');
+  const base = join(codexHome, 'sessions');
   for (let j = 0; j < 3; j++) {
     const d = new Date(maintenant.getTime() - j * 86400e3);
     const dir = join(base, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));

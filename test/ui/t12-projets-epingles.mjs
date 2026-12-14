@@ -103,9 +103,10 @@ try {
   await page.goto(`${B}/#/`); await page.waitForSelector('#input'); await sleep(500);
   const side = await page.evaluate(() => ({ vis: !document.querySelector('#sec-epingles').hidden, noms: [...document.querySelectorAll('#epingles .item .lbl')].map(x => x.textContent) }));
   check('Menu : section « Épinglés » avec Astrolab puis Suivi test', side.vis && JSON.stringify(side.noms) === '["Astrolab","Suivi test"]', JSON.stringify(side));
-  await page.click('#epingles [data-go="suivi-test"]'); await page.waitForSelector('#tabs [data-tab="archives"]');
+  // Archives est rangé dans le menu « … » de la barre du haut (fiche 570fe13d763f) : présent, ouvert depuis le menu.
+  await page.click('#epingles [data-go="suivi-test"]'); await page.waitForSelector('#tabs [data-tab="archives"]', { state: 'attached' });
   check('Projet épinglé : onglet « Archives » présent', true);
-  await page.click('#tabs [data-tab="archives"]'); await page.waitForSelector('.ap-page .ac-ligne');
+  await page.click('#tabs [data-onglets-plus]'); await page.click('#tabs .op-menu [data-tab="archives"]'); await page.waitForSelector('.ap-page .ac-ligne');
   check('Archives › Conversations : la conversation du paquet', (await page.locator('.ap-page .ac-ligne').count()) === 1);
   await page.screenshot({ path: join(OUT, 'archives-conversations.png') });
   await page.click('[data-sous="memoire"]'); await page.click('[data-lire="memoire"]'); await page.waitForSelector('.ap-apercu .m-body');
@@ -116,8 +117,8 @@ try {
   check('Archives › Mémoire : privé visible après confirmation', (await page.locator('.ap-apercu').textContent()).includes('médecin'));
   await page.screenshot({ path: join(OUT, 'archives-memoire.png') });
   // Astrolab : fichiers du dossier en lecture
-  await page.click('#epingles [data-go="astrolab"]'); await page.waitForSelector('#tabs [data-tab="archives"]');
-  await page.click('#tabs [data-tab="archives"]'); await page.waitForSelector('.ap-seg');
+  await page.click('#epingles [data-go="astrolab"]'); await page.waitForSelector('#tabs [data-tab="archives"]', { state: 'attached' });
+  await page.click('#tabs [data-onglets-plus]'); await page.click('#tabs .op-menu [data-tab="archives"]'); await page.waitForSelector('.ap-seg');
   await page.click('[data-sous="fichiers"]'); await page.waitForSelector('.ex-roots');
   await page.click('.ex-roots [data-racine="d0"]'); await page.waitForSelector('[data-dos="src"]');
   await page.click('[data-dos="src"]'); await page.waitForSelector('[data-chemin="src/main.py"]');

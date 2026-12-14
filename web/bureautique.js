@@ -18,6 +18,8 @@ function installer() {
     if (o) { const c = document.getElementById(o.dataset.btCible); if (!c) return; c.querySelectorAll('[data-bt-onglet]').forEach(b => b.classList.toggle('on', b === o)); c.querySelectorAll('[data-bt-feuille]').forEach(f => { f.hidden = f.dataset.btFeuille !== o.dataset.btOnglet; }); return; }
     const z = e.target.closest('[data-bt-zoom]');
     if (z) { const a = z.closest('.bt-apercu'); zoomer(a, z.dataset.btZoom); return; }
+    const oc = e.target.closest('[data-bt-chrome]');
+    if (oc) { ouvrirDansChrome(oc.closest('.bt-apercu')); return; }
     const c = e.target.closest('[data-bt-code]');
     if (c) { const a = c.closest('.bt-apercu'); voirCode(a, c); return; }
   });
@@ -59,7 +61,7 @@ function cadre(b, o, corps, dl) {
   const pos = o.type === 'pdf' ? '<span class="bt-pos" data-bt-pos>…</span>' : o.type === 'presentation' ? `<span class="bt-pos" data-bt-pos>1 / ${(o.diapos || []).length}</span>` : '';
   return `<div class="bt-apercu" id="${esc(b.id)}" data-type="${esc(o.type || '')}" data-url="${esc(b.url)}" data-pid="${esc(b.pid)}" data-chemin="${esc(b.chemin)}">
 <div class="bt-barre-unique">${pos}<span class="bt-groupe"><button type="button" class="btn sm" data-bt-zoom="-" title="Réduire" aria-label="Réduire">−</button><span class="bt-zoom" data-bt-zval>100 %</span><button type="button" class="btn sm" data-bt-zoom="+" title="Agrandir" aria-label="Agrandir">+</button></span>
-<span class="bt-esp"></span>${formats && b.pid ? `<select class="bt-select" data-bt-export aria-label="Exporter en"><option value="">Exporter en…</option>${formats}</select>` : ''}${TEXTE.test(b.nom) ? '<button type="button" class="btn sm" data-bt-code>Voir le code</button>' : ''}<a class="btn sm" href="${esc(dl)}" download="${esc(b.nom.split('/').pop())}">Télécharger</a></div>
+<span class="bt-esp"></span>${o.type === 'pdf' ? '<button type="button" class="btn sm" data-bt-chrome title="Ouvrir ce PDF dans Chrome">Ouvrir dans Chrome</button>' : ''}${formats && b.pid ? `<select class="bt-select" data-bt-export aria-label="Exporter en"><option value="">Exporter en…</option>${formats}</select>` : ''}${TEXTE.test(b.nom) ? '<button type="button" class="btn sm" data-bt-code>Voir le code</button>' : ''}<a class="btn sm" href="${esc(dl)}" download="${esc(b.nom.split('/').pop())}">Télécharger</a></div>
 <div class="bt-msg" data-bt-msg hidden></div>
 <div class="bt-corps" data-bt-corps>${corps}</div><div class="bt-source" data-bt-source hidden></div></div>`;
 }
@@ -130,7 +132,50 @@ async function dessinerPage(a, div) {
   c.style.width = `${Math.floor(v.width)}px`; c.style.height = `${Math.floor(v.height)}px`;
   div.style.width = c.style.width; div.style.height = c.style.height;
   await page.render({ canvasContext: c.getContext('2d'), viewport: v, transform: r !== 1 ? [r, 0, 0, r, 0, 0] : null }).promise;
-  div.replaceChildren(c);
+  const liens = await calqueLiens(a, page, v).catch(() => null); // un lien illisible n'empêche jamais la page de s'afficher
+  div.replaceChildren(c, ...(liens ? [liens] : []));
+}
+// Liens du PDF (annotations « Link » lues par pdf.js) : un <a> posé sur la zone de chaque lien. Lien web → nouvel onglet
+// (l'appli de bureau l'ouvre dans le navigateur du PC) ; lien interne → saut à la page dans l'aperçu. Seuls http(s) et
+// mailto sont gardés ; aucun script ni action du PDF n'est exécuté.
+const LIEN_SUR = /^(https?:|mailto:)/i;
+async function calqueLiens(a, page, v) {
+  let ann = [];
+  try { ann = await page.getAnnotations({ intent: 'display' }); } catch { return null; }
+  const calque = document.createElement('div'); calque.className = 'bt-pdf-liens';
+  for (const x of ann) {
+    if (x.subtype !== 'Link' || !Array.isArray(x.rect)) continue;
+    const el = document.createElement('a'); el.className = 'bt-pdf-lien';
+    if (x.url && LIEN_SUR.test(x.url)) { el.href = x.url; el.target = '_blank'; el.rel = 'noopener noreferrer'; el.title = x.url; }
+    else if (x.dest) { el.href = '#'; el.dataset.btDest = '1'; el.title = 'Aller à la page'; el.addEventListener('click', e => { e.preventDefault(); allerDest(a, x.dest); }); }
+    else continue;
+    const [x1, y1] = v.convertToViewportPoint(x.rect[0], x.rect[1]), [x2, y2] = v.convertToViewportPoint(x.rect[2], x.rect[3]);
+    el.style.cssText = `left:${Math.min(x1, x2)}px;top:${Math.min(y1, y2)}px;width:${Math.abs(x2 - x1)}px;height:${Math.abs(y2 - y1)}px`;
+    calque.appendChild(el);
+  }
+  return calque.childElementCount ? calque : null;
+}
+async function allerDest(a, dest) {
+  try {
+    const d = typeof dest === 'string' ? await a._pdf.getDestination(dest) : dest;
+    if (!Array.isArray(d) || d[0] == null) return;
+    const i = typeof d[0] === 'object' ? await a._pdf.getPageIndex(d[0]) : Number(d[0]);
+    a.querySelector(`.bt-pdf-page[data-page="${i + 1}"]`)?.scrollIntoView({ block: 'start' });
+  } catch { /* destination illisible : rien */ }
+}
+
+// « Ouvrir dans Chrome » : appli de bureau → le fichier est copié sur le PC puis ouvert dans Chrome ; navigateur →
+// nouvel onglet (même session).
+async function ouvrirDansChrome(a) {
+  const msg = a.querySelector('[data-bt-msg]');
+  const d = window.jacquardDesktop;
+  if (d?.ouvrirDansChrome && a.dataset.pid && a.dataset.chemin) {
+    msg.hidden = false; msg.textContent = 'Ouverture dans Chrome…';
+    try { const r = await d.ouvrirDansChrome(a.dataset.pid, a.dataset.chemin); msg.textContent = r?.avec === 'defaut' ? 'Chrome introuvable : ouvert avec l’application par défaut.' : 'Ouvert dans Chrome.'; setTimeout(() => { msg.hidden = true; }, 4000); }
+    catch (e) { msg.textContent = `Ouverture impossible : ${String(e?.message || e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')}`; }
+    return;
+  }
+  window.open(a.dataset.url, '_blank', 'noopener');
 }
 async function rendrePdfZoom(a) {
   if (!a._pdf) return;
@@ -153,7 +198,10 @@ const CSS_BARRE = `
 .bt-info{font-size:13px;color:var(--muted,#666);margin:0 0 6px}
 .bt-fond{background:rgba(127,127,127,.08);padding:20px 8px;border-radius:8px}
 .bt-pdfjs{display:flex;flex-direction:column;align-items:center;gap:12px;padding:8px 0}
-.bt-pdf-page{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);max-width:none}
+.bt-pdf-page{position:relative;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);max-width:none}
+.bt-pdf-liens{position:absolute;inset:0;pointer-events:none}
+.bt-pdf-lien{position:absolute;display:block;pointer-events:auto;cursor:pointer;border-radius:2px}
+.bt-pdf-lien:hover{background:rgba(255,200,0,.22);outline:1px solid rgba(255,170,0,.6)}
 .bt-pdf-page canvas{display:block}
 `;
 

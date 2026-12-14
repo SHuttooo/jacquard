@@ -281,7 +281,7 @@ export function createSkillsVivants({ db, classement, competences, runner = null
   async function demander(systeme, prompt, { modeles = R().modeles, delai_ms = 120e3 } = {}) {
     for (const sel of modeles) {
       let chain = []; try { chain = resolveChain(sel, { role: 'verification' }); } catch {}
-      for (const { provider, model } of chain.slice(0, 1)) {
+      for (const { provider, model } of chain) {
         try {
           if (!(await provider.status().catch(() => ({ ok: false }))).ok) continue;
           const req = provider.supportsHistory ? { history: [{ role: 'system', content: systeme }, { role: 'user', content: prompt }] } : { prompt };
@@ -298,7 +298,7 @@ export function createSkillsVivants({ db, classement, competences, runner = null
   async function traduireParDefaut({ nom, description, corps }) {
     for (const sel of R().modeles) {
       let chain = []; try { chain = resolveChain(sel, { role: 'verification' }); } catch {}
-      for (const { provider, model } of chain.slice(0, 1)) {
+      for (const { provider, model } of chain) {
         try {
           if (!(await provider.status().catch(() => ({ ok: false }))).ok) continue;
           const prompt = `Nom : ${nom}\nDescription : ${description}\n\n${String(corps).slice(0, 12000)}`;

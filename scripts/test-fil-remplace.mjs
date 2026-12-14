@@ -66,7 +66,8 @@ try {
 
 console.log('4. Branchements');
 t('reprise au redémarrage : un fil remplacé n’est pas repris (noté au journal)', /rp = remplacantDe\(db\.raw, thread\)/.test(r) && /non repris : ce fil est remplacé par/.test(r)
-  && r.indexOf('remplacantDe(db.raw, thread)') < r.indexOf("fia.tours.marquer(t.id, 'repris', cause)"));
+  && r.indexOf('remplacantDe(db.raw, thread)') < r.indexOf('reprise_de: t.id, repriseCause: cause')
+  && r.includes("if (repriseCause) fia.tours.marquer(reprise_de, 'repris', repriseCause)"));
 t('chien de garde : un fil remplacé n’est jamais relancé', /rp = remplacantDe\(db\.raw, t\); \} catch \{\} if \(rp\) return \{ raison: `remplacé par/.test(lire('server/chien-de-garde.mjs')));
 
 console.log(`\n${ok} réussis, ${ko} échecs`);

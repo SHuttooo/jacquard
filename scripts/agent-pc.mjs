@@ -11,6 +11,7 @@ import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import protocolePC from '../electron/protocole-pc.cjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
@@ -23,7 +24,14 @@ if (!ORIGIN) { console.error('JACQUARD_URL manquant (adresse du Jacquard du NAS)
 if (!existsSync(FJETON)) { console.error(`jeton absent : ${FJETON} (Réglages › PC › Associer, puis colle le jeton dans ce fichier, chmod 600)`); process.exit(64); }
 if (!WIN && (statSync(FJETON).mode & 0o077)) { console.error(`${FJETON} est lisible par d'autres : chmod 600`); process.exit(64); }
 const jeton = () => readFileSync(FJETON, 'utf8').trim();
-const h = () => ({ 'x-pc-jeton': jeton(), 'x-pc-os': OS, 'x-jacquard-client': '1', 'content-type': 'application/json' });
+const h = () => ({ 'x-pc-jeton': jeton(), 'x-pc-os': OS, 'x-pc-capacites': 'protocole1', 'x-jacquard-client': '1', 'content-type': 'application/json' });
+const protocole = protocolePC.creerProtocolePC({
+  dossier: () => protocolePC.dossierActions(FJETON, ORIGIN, jeton()),
+  poster: async (id, corps) => {
+    const r = await fetch(`${ORIGIN}/api/pc/travail/${id}`, { method: 'POST', headers: h(), body: JSON.stringify(corps), signal: AbortSignal.timeout(15000) });
+    return r.json();
+  },
+});
 const dansRacine = d => { const rel = relative(RACINE, resolve(d)); return !rel.startsWith('..') && !isAbsolute(rel); };
 
 function gardeLocal(commande, dossier) {
@@ -36,16 +44,21 @@ function gardeLocal(commande, dossier) {
 }
 
 async function tour() {
+  await protocole.retransmettre();
   const r = await fetch(`${ORIGIN}/api/pc/travail`, { headers: h(), signal: AbortSignal.timeout(10000) });
   if (r.status === 403) { console.error('jeton refusé : réassocie le PC'); return; }
   const t = await r.json();
   if (!t.id) return;
+  if (t.protocole != null || t.action_id != null) return protocole.recevoir(t, () => traiter(t), { attendreFin: true });
+  return traiter(t);
+}
+async function traiter(t) {
   // Sans dossier précis : <racine>/_jacquard (#59), créé au besoin ; jamais la racine elle-même.
   const dJacquard = join(RACINE, '_jacquard');
   const dossier = !t.dossier ? dJacquard : dansRacine(t.dossier) ? resolve(t.dossier) : null;
   if (dossier && (dossier === dJacquard || dossier.startsWith(dJacquard + sep)) && !existsSync(dossier)) { try { mkdirSync(dossier, { recursive: true }); } catch {} }
   const refus = !dossier ? `dossier non permis (seulement sous ${RACINE})` : !existsSync(dossier) ? 'dossier introuvable' : gardeLocal(t.commande, dossier);
-  if (refus) return fetch(`${ORIGIN}/api/pc/travail/${t.id}`, { method: 'POST', headers: h(), body: JSON.stringify({ refus: true, sortie: `Refusé sur le PC (${OS}) : ${refus}` }) });
+  if (refus) return protocole.envoyer(t.id, { refus: true, sortie: `Refusé sur le PC (${OS}) : ${refus}` });
   console.log(`[agent-pc] ${t.id} : ${t.commande.slice(0, 120)}`);
   const p = WIN ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', t.commande], { cwd: dossier, windowsHide: true })
     : spawn('bash', ['-lc', t.commande], { cwd: dossier });
@@ -54,7 +67,7 @@ async function tour() {
   const minuteur = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} sortie += '\n(arrêté : plus de 10 minutes)'; }, 10 * 60e3);
   const code = await new Promise(ok => p.on('close', ok));
   clearTimeout(minuteur);
-  await fetch(`${ORIGIN}/api/pc/travail/${t.id}`, { method: 'POST', headers: h(), body: JSON.stringify({ sortie, code }) });
+  await protocole.envoyer(t.id, { sortie, code });
 }
 let occupe = false;
 setInterval(async () => { if (occupe) return; occupe = true; try { await tour(); } catch (e) { console.error('[agent-pc]', e.message); } finally { occupe = false; } }, 3000);

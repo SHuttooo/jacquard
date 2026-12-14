@@ -121,6 +121,7 @@ export function createSante({ now = Date.now, paliers = PALIERS_DEFAUT, sondeMs 
 
   /** Utilisé par le runner avant chaque essai : à l'écart → refus immédiat ; sinon status() ; un local en échec est mis à l'écart. */
   async function disponible(provider) {
+    if (!provider || provider.actif === false) return { ok: false, detail: 'fournisseur absent ou désactivé' };
     const e = misALEcart(provider);
     if (e) return { ok: false, detail: `${e.detail || 'indisponible'} — mis à l'écart, nouvelle sonde dans ${Math.ceil((e.jusqua - now()) / 1000)} s`, ecart: true };
     const st = provider.local ? await sonder(provider) : await Promise.resolve(provider.status()).catch(e2 => ({ ok: false, detail: e2.message }));

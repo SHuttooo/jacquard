@@ -26,7 +26,10 @@ export function normaliser(liste) {
     const etat = ALIAS[String(o.etat ?? o.status ?? '').toLowerCase().trim()] || 'a_faire';
     const actif = nette(o.activeForm ?? o.actif);
     const ref = o.ref != null ? String(o.ref).slice(0, 80) : '';
-    out.push({ texte, etat, ...(actif && etat === 'en_cours' ? { actif } : {}), ...(ref ? { ref } : {}) });
+    // Ce que l'étape attend (fiche 4395978fc337 : poste | images | proprio | rien), lu par la veille des Pilotes. « rien »
+    // est gardé : il l'emporte sur un « (attend: …) » resté dans le texte de l'étape.
+    const attend = o.attend != null && String(o.attend).trim() ? String(o.attend).trim().toLowerCase().slice(0, 30) : '';
+    out.push({ texte, etat, ...(actif && etat === 'en_cours' ? { actif } : {}), ...(ref ? { ref } : {}), ...(attend ? { attend } : {}) });
     if (out.length >= MAX_ETAPES) break;
   }
   return out;
@@ -157,9 +160,14 @@ export function createPlanFil({ db, emit = () => {}, fichier = null }) {
   /** Clôt le plan du tour sans perdre les étapes cochées ni la provenance du plan.
    *  Fiche 7 (07/12) : aucune étape faite et rien n'attend l’utilisateur (tour « rien à modifier ») → le plan est retiré ;
    *  sinon l'étape en cours devient « attend » (une demande à l’utilisateur est ouverte) ou « non_fait », jamais « en_cours ». */
-  function cloreTour(threadId, { attend = false } = {}) {
+  function cloreTour(threadId, { attend = false, pilote = false } = {}) {
     const p = lire(threadId);
     if (!p) return null;
+    // Pilote (fiche 4395978fc337) : son plan est sa feuille de route sur plusieurs tours ; il n'est ni retiré ni passé en
+    // « non faites » à la fin d'un tour (la veille des Pilotes y lit l'étape suivante). Seule l'étape en cours redevient à faire.
+    // Une demande ouverte (souvent ancienne) ne dit pas que CETTE étape attend l'utilisateur : le Pilote le déclare lui-même
+    // (champ « attend: proprio »), sinon l'étape serait sautée par la veille.
+    if (pilote) return p.en_cours ? remplacer(threadId, p.items.map(x => x.etat === 'en_cours' ? { ...x, etat: 'a_faire', actif: '' } : x), p.source) : null;
     // Plan validé par l’utilisateur depuis le brouillon et pas encore commencé : c'est sa feuille de route, on le garde tel quel.
     if (!p.faits && !attend && p.source === 'brouillon') return p.en_cours ? remplacer(threadId, p.items.map(x => x.etat === 'en_cours' ? { ...x, etat: 'a_faire', actif: '' } : x), p.source) : null;
     if (!p.faits && !attend) return remplacer(threadId, [], p.source);

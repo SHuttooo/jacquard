@@ -1,7 +1,7 @@
 /* Panneau « Brouillon » d'un gros projet (web/brouillon-projet.js) et sa carte dans le chat. Couleurs = variables de Jacquard. */
 
 /* Colonne de droite élargie tant que le brouillon est ouvert (colonne fixe qui pousse la conversation). */
-body.bro-ouvert #app { --right-col: min(max(var(--right-w, 0px), clamp(420px, 44vw, 860px)), 60vw); }
+body.bro-ouvert #app { --right-col: min(var(--right-w, clamp(420px, 44vw, 860px)), calc(100vw - var(--side-col) - 360px)); }
 body.bro-ouvert #right-body { padding: 0; }
 
 .bro { display: flex; flex-direction: column; min-height: 100%; }
@@ -49,7 +49,7 @@ body.bro-ouvert #right-body { padding: 0; }
 .bro-meta { display: flex; gap: 8px; flex-wrap: wrap; font-size: calc(12px * var(--ech, 1)); color: var(--o-muted); align-items: center; }
 .bro-dep { color: var(--o-accent-hi); }
 .bro-etat { border: 1px solid color-mix(in srgb, var(--c) 50%, transparent); background: color-mix(in srgb, var(--c) 12%, transparent); color: var(--c); border-radius: 999px; font-size: calc(11.5px * var(--ech, 1)); font-weight: 600; padding: 0 8px; white-space: nowrap; }
-.bro-actions { display: flex; gap: 1px; opacity: 0; transition: opacity .12s; flex-wrap: wrap; justify-content: flex-end; max-width: 120px; }
+.bro-actions { display: flex; gap: 1px; opacity: 0; transition: opacity var(--o-t-fast) var(--o-ease); flex-wrap: wrap; justify-content: flex-end; max-width: 120px; }
 .bro-ligne-b:hover .bro-actions, .bro-ligne-b.sel .bro-actions, .bro-ligne-b:focus-within .bro-actions { opacity: 1; }
 @media (hover: none) { .bro-actions { opacity: 1; } }
 .bro-ic { border: none; background: none; color: var(--o-muted); border-radius: 6px; width: 26px; height: 26px; display: inline-grid; place-items: center; }

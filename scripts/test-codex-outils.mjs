@@ -23,7 +23,7 @@ const lire = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const T = mkdtempSync(join(tmpdir(), 'test-codex-outils-'));
 
 // ---------- 1. Configuration MCP de Codex ----------
-const agent = { mcpConfig: { mcpServers: { jacquard: { command: '/usr/bin/node', args: ['/app/server/mcp.mjs'], env: { JACQUARD_URL: 'http://127.0.0.1:7777', JACQUARD_TOKEN: 'jeton-secret', MCP_TOOL_TIMEOUT: '2400000' } } } }, tools: ['Read'], env: {} };
+const agent = { mcpConfig: { mcpServers: { jacquard: { command: '/usr/bin/node', args: ['/app/server/mcp.mjs'], env: { JACQUARD_URL: 'http://127.0.0.1:7777', JACQUARD_TOKEN: 'jeton-secret', MCP_TOOL_TIMEOUT: '2400000' } } } }, tools: ['Read'], env: { JACQUARD_DIRS: T } };
 {
   const m = argsMcpCodex(agent), ligne = m.args.join(' ');
   check('Codex : outils de jacquard approuvés d’office (sinon « requires approval, but approval policy is never »)', /mcp_servers\.jacquard\.default_tools_approval_mode="approve"/.test(ligne), ligne);

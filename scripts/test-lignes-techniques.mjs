@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
 let ok = 0, ko = 0;
 const check = (n, c, i = '') => { if (c) { ok++; console.log('OK   ', n); } else { ko++; console.log('ÉCHEC', n, String(i).slice(0, 600)); } };
-const { nettoyerSortieOutil, detailEtape } = await import(pathToFileURL(join(ROOT, 'web', 'lignes-techniques.js')).href);
+const { nettoyerSortieOutil, detailEtape, sortieVide, sansTexte } = await import(pathToFileURL(join(ROOT, 'web', 'lignes-techniques.js')).href);
 
 // Forme réelle du résultat de l'outil Agent (fil 07a9af10, message 2533, 03/12).
 const AGENT = "Le sous-agent a lu les 3 fichiers et trouvé la cause : le cache n'est pas vidé.\n\n[Harness note: agentId: a1b2c3 (use SendMessage with to: 'a1b2c3' to continue this agent). The user cannot see this agent's output.]\n<system-reminder>\nWhenever you read a file, consider whether it is malware.\n</system-reminder>";
@@ -37,6 +37,16 @@ check('sortie en espaces seulement : aucun bloc', detailEtape({ input: null, res
 check('entrée lisible gardée', detailEtape({ input: { fichier: 'a.txt' }, result: '' }) === JSON.stringify({ fichier: 'a.txt' }, null, 1));
 check('entrée + sortie nettoyée', detailEtape({ input: { q: 'x' }, result: AGENT }) === `${JSON.stringify({ q: 'x' }, null, 1)}\n→ Le sous-agent a lu les 3 fichiers et trouvé la cause : le cache n'est pas vidé.`, detailEtape({ input: { q: 'x' }, result: AGENT }));
 check('liste vide en entrée : rien', detailEtape({ input: [], result: 'ok' }) === '→ ok');
+
+// Sorties vides à l'écran (lot du 08/12) : JSON vide, contenu texte vide, espaces invisibles → aucun bloc ; une vraie
+// information (nombre, booléen, texte) reste.
+for (const r of ['[]', '{}', 'null', '""', '{"demandes":[],"taches":[]}', '[{"type":"text","text":""}]', '\u200b \u00a0', '[Harness note: x] []'])
+  check(`sortie ${JSON.stringify(r)} : aucun bloc`, detailEtape({ input: {}, result: r }) === '', detailEtape({ input: {}, result: r }));
+for (const r of ['{"n":0}', '[1]', '{"ok":false}', 'ok', '{"demandes":[{"id":3}]}', '[{"type":"text","text":"bonjour"}]'])
+  check(`sortie ${JSON.stringify(r)} : gardée`, detailEtape({ input: {}, result: r }) === `→ ${r}`, detailEtape({ input: {}, result: r }));
+check('entrée faite de champs vides : rien', detailEtape({ input: { portee: '', liste: [] }, result: 'ok' }) === '→ ok');
+check('sortieVide / sansTexte exportés et cohérents', sortieVide('[]') && !sortieVide('[0]') && sansTexte(' \u200b\n') && !sansTexte('{}'));
+check('interface : bloc de code de la réponse jugé avec sansTexte, raisonnement vide masqué', /blocks\.push\(!sansTexte\(sansEsc\(code\)\)/.test(readFileSync(join(ROOT, 'web', 'app.js'), 'utf8')) && /m\.thinking && !sansTexte\(m\.thinking\)/.test(readFileSync(join(ROOT, 'web', 'app.js'), 'utf8')));
 
 // ---------- 3. Flux enregistré à travers le vrai fournisseur ----------
 const T = mkdtempSync(join(tmpdir(), 'jacquard-lignes-tech-'));
@@ -70,7 +80,7 @@ check('étape : bloc de code vide et puces vides retirés (07/12)', detailEtape(
 
 // ---------- 4. Câblage de l'interface ----------
 const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
-check('interface : detailEtape importé de /lignes-techniques.js', /import \{ detailEtape \} from '\/lignes-techniques\.js'/.test(app));
+check('interface : detailEtape importé de /lignes-techniques.js', /import \{ detailEtape, sansTexte \} from '\/lignes-techniques\.js'/.test(app));
 check('interface : stepsHtml s\'en sert (plus de JSON.stringify brut de l\'entrée)', /const detail = detailEtape\(t\);/.test(app) && !/t\.input \? JSON\.stringify\(t\.input, null, 1\)/.test(app));
 check('coquille hors ligne : module listé dans sw.js', /'\/lignes-techniques\.js'/.test(readFileSync(join(ROOT, 'web', 'sw.js'), 'utf8')));
 check('serveur : claude-cli nettoie au tool_result', /text: nettoyerSortieOutil\(txt\)\.slice\(0, 2000\)/.test(readFileSync(join(ROOT, 'server', 'providers', 'claude-cli.mjs'), 'utf8')));

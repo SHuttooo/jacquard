@@ -31,7 +31,7 @@ export function createOpenAILocal(cfg) {
         const llm = (j.data || []).filter(m => !/embed/i.test(m.id) && m.type !== 'embeddings');
         const charges = llm.filter(m => m.state === 'loaded');
         const ctx = charges.map(m => m.loaded_context_length).filter(n => n > 0);
-        return { ok: true, detail: `${llm.length} modèle(s), ${charges.length} chargé(s)`, models: llm.map(m => m.id), charge: charges.map(m => m.id), vlm: llm.filter(m => m.type === 'vlm').map(m => m.id), contexte: ctx.length ? Math.min(...ctx) : null, contextes: Object.fromEntries(charges.filter(m => m.loaded_context_length > 0).map(m => [m.id, m.loaded_context_length])) };
+        return { ok: llm.length > 0, joignable: true, detail: `${llm.length} modèle(s), ${charges.length} chargé(s)`, models: llm.map(m => m.id), charge: charges.map(m => m.id), vlm: llm.filter(m => m.type === 'vlm').map(m => m.id), contexte: ctx.length ? Math.min(...ctx) : null, contextes: Object.fromEntries(charges.filter(m => m.loaded_context_length > 0).map(m => [m.id, m.loaded_context_length])) };
       }
       if (r.status !== 404) return { ok: false, detail: `serveur en erreur (HTTP ${r.status})`, models: [] };
     } catch (e) { return { ok: false, detail: signal.aborted ? delai : `serveur injoignable sur ${base}`, models: [] }; }
@@ -40,7 +40,7 @@ export function createOpenAILocal(cfg) {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       const ids = (j.data || []).map(m => m.id).filter(id => !/embed/i.test(id));
-      return { ok: true, detail: `${ids.length} modèle(s)`, models: ids, charge: null, contexte: null };
+      return { ok: ids.length > 0, joignable: true, detail: `${ids.length} modèle(s)`, models: ids, charge: null, contexte: null };
     } catch (e) { return { ok: false, detail: signal.aborted ? delai : `serveur injoignable sur ${base}`, models: [] }; }
   }
 
@@ -90,30 +90,40 @@ export function createOpenAILocal(cfg) {
     preparerTour,
 
     async status({ autostart = false } = {}) {
+      const etat = (models, demarre = false) => ({
+        ok: models.length > 0,
+        joignable: true,
+        detail: models.length ? (demarre ? 'serveur démarré, ' : '') + models.length + ' modèle(s)' : 'serveur joignable, aucun modèle de conversation annoncé',
+        models,
+      });
       try {
         const models = await listModels();
-        return { ok: true, detail: `${models.length} modèle(s)`, models };
+        return etat(models);
       } catch (e) {
         if (autostart && await tryStart()) {
           try {
             const models = await listModels(5000);
-            return { ok: true, detail: `serveur démarré, ${models.length} modèle(s)`, models };
+            return etat(models, true);
           } catch {}
         }
-        return { ok: false, detail: `serveur injoignable sur ${base}${cfg.demarrage ? ' (démarrage auto possible)' : ''}`, models: cfg.modele_defaut ? [cfg.modele_defaut] : [] };
+        return { ok: false, joignable: false, detail: `serveur injoignable sur ${base}${cfg.demarrage ? ' (démarrage auto possible)' : ''}`, models: cfg.modele_defaut ? [cfg.modele_defaut] : [] };
       }
     },
 
     /** history : [{role, content}] complet, déjà préfixé du prompt système. */
     async *chat({ history, model, signal, agent = {} }) {
       const st = await this.status({ autostart: true });
-      if (!st.ok) throw new Error(st.detail);
+      if (!st.joignable) throw new Error(st.detail);
       // Avec outils (fichiers du projet, archive) : boucle d'agent, Jacquard exécute chaque outil demandé.
       if (agent.localTools) {
         const t = agent.localTools;
-        // Outils de Jacquard en mode différé (server/outils-jacquard-local.mjs) : serveur MCP lancé le temps du tour.
-        if (t.preparer) await t.preparer();
+        // Fermer les ponts sur annulation débloque leurs requêtes MCP, y compris pendant leur démarrage.
+        const fermerSurArret = () => t.fermer?.();
+        signal?.addEventListener('abort', fermerSurArret, { once: true });
         try {
+        signal?.throwIfAborted();
+        await t.preparer?.(signal);
+        signal?.throwIfAborted();
         let msgs = [...history];
         if (agent.extraSystem && msgs[0]?.role === 'system') msgs[0] = { role: 'system', content: msgs[0].content + '\n\n' + agent.extraSystem };
         const { id: modele, fenetre, remplace, vision, vlm } = await preparerTour(model);
@@ -179,9 +189,11 @@ export function createOpenAILocal(cfg) {
             const name = tc.function?.name;
             const { args, erreur } = lireArguments(tc.function?.arguments);
             yield { type: 'tool', id: tc.id, name, input: args || {}, phrase: t.phrase(name, args || {}) };
+            signal?.throwIfAborted();
             let out, error = false;
             if (erreur) { usage.format.invalides++; out = `Erreur de format : ${erreur}. Renvoie l'appel de ${name} avec des arguments JSON valides.`; error = true; }
             else { try { out = String(await t.exec(name, args, { id: tc.id })); } catch (e) { out = `Refusé : ${e.message}`; error = true; } }
+            signal?.throwIfAborted();
             out = masquerSortie(out); // secrets masqués avant d'arriver au modèle (server/masque-secrets.mjs)
             yield { type: 'tool_result', id: tc.id, error, text: out.slice(0, 2000) };
             msgs.push({ role: 'tool', tool_call_id: tc.id, content: bornerSortie(out, R.maxSortieCar) });
@@ -189,7 +201,10 @@ export function createOpenAILocal(cfg) {
         }
         yield { type: 'done', usage };
         return;
-        } finally { t.fermer?.(); }
+        } finally {
+          signal?.removeEventListener('abort', fermerSurArret);
+          t.fermer?.();
+        }
       }
       const { id: modeleSimple, fenetre: fenetreSimple, vision: visionSimple, vlm: vlmSimple } = await preparerTour(model);
       history = await avecImages(history, { vision: visionSimple, vlm: vlmSimple, agent });

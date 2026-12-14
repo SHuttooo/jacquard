@@ -3,6 +3,11 @@
 # jacquard:local, où le code est inscriptible, y compris server/garde.mjs et config/protege.yaml qui sont en lecture
 # seule dans le conteneur jacquard).
 #
+#   sh maj.sh verifier-bac         contrôle local du montage proc par un shell Codex
+#   sh maj.sh verifier-conversation  contrôle de la route conversationnelle Codex (superviseur, MCP), sans génération
+#   sh maj.sh conversation-activer   contrôle puis allume la route conversationnelle (sans redéployer)
+#   sh maj.sh conversation-desactiver  coupe la route conversationnelle (retour arrière de cette seule route)
+#   LIVRAISON=conversation sh maj.sh deployer <ref> --oui  livraison conversationnelle seule (bac natif rouge accepté)
 #   sh maj.sh etat                 ce qui est en service, retour arrière possible, noyau en attente
 #   sh maj.sh installer-cle        une fois : demande la phrase de l’utilisateur, garde la clé du noyau hors du conteneur
 #   sh maj.sh noyau                applique un changement du noyau validé par la phrase dans Réglages › Versions
@@ -40,7 +45,12 @@ lancer_auto() {
     -v "$J/code":/app -v "$J/etat":/app/data -v "$AUTO":/hote-auto \
     -w /app --entrypoint node jacquard:local --no-warnings scripts/maj.mjs "$@"
 }
-journal_auto() { echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*" >> "$HOTE/auto.log"; }
+# Journal de l'hôte : appartient à root ; lancé par l’utilisateur, la ligne va dans son dossier (et sur stderr), jamais perdue.
+journal_auto() {
+  L="$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*"
+  if { [ -e "$HOTE/auto.log" ] && [ -w "$HOTE/auto.log" ]; } || { [ ! -e "$HOTE/auto.log" ] && [ -w "$HOTE" ]; }; then echo "$L" >> "$HOTE/auto.log"
+  else echo "$L" >> "${HOME:-/tmp}/jacquard-maj.log" 2>/dev/null; echo "$L" >&2; fi
+}
 # Santé : /api/sante/profonde répond 200 depuis l'intérieur du conteneur, dans le délai donné (secondes) : base, config,
 # serveur MCP, file des tours, Pilote, chien de garde et un vrai mini-tour d'agent (01/12). Version sans cette route
 # (404) : repli sur /api/sante. SANTE_PORT : pour les tests seulement.
@@ -51,6 +61,33 @@ sante_ok() {
     sleep 3
   done
   return 1
+}
+# La sonde lance un shell dans le bac du fournisseur, sans tour de modèle.
+bac_codex_ok() {
+  docker exec jacquard node /app/scripts/verifier-proc-codex.mjs
+}
+# Livraison conversationnelle seule (11/12) : la route du superviseur a son propre contrôle et son interrupteur, posé
+# ici, côté hôte. LIVRAISON=conversation accepte une candidate dont le bac natif est rouge seulement si cette route passe ;
+# l'interrupteur est alors allumé. La livraison complète exige toujours le bac natif.
+IPC=$J/etat/superviseur-codex
+conversation_ok() {
+  [ -S "$IPC/socket" ] || { echo "Superviseur Codex absent ($IPC/socket)" >&2; return 1; }
+  docker exec jacquard node /app/scripts/test-conversation-codex-nas.mjs
+}
+interrupteur() {
+  if [ "$1" = actif ]; then
+    printf 'actif\n' > "$IPC/.conversation.tmp" && chmod 600 "$IPC/.conversation.tmp" && mv "$IPC/.conversation.tmp" "$IPC/conversation" || return 1
+  else rm -f "$IPC/conversation"; fi
+  journal_auto "route conversationnelle Codex : $1"
+  echo "Route conversationnelle Codex : $1"
+}
+candidat_sain() {
+  sante_ok 240 || return 1
+  if bac_codex_ok; then return 0; fi
+  # Route déjà allumée : les déploiements suivants restent jugés sur elle tant que le bac natif est rouge.
+  [ "${LIVRAISON:-complete}" = conversation ] || [ -f "$IPC/conversation" ] || return 1
+  echo "Bac natif Codex rouge : contrôle de la livraison conversationnelle seule" >&2
+  conversation_ok && interrupteur actif
 }
 # Attendre qu'aucun tour ne tourne avant de redémarrer (02/12, audit « imprimante » : le déploiement du noyau de 17:00
 # a coupé un tour de 13 min en plein travail). activite.json est écrit toutes les 30 s par Jacquard (server/redemarrage-auto.mjs) :
@@ -85,15 +122,34 @@ apres_noyau() {
     IDS=$(sed -n 's/^RECONSTRUIRE //p' "$2" | tail -1)
     echo "[$(date '+%F %T')] reconstruction de l'image jacquard (accord écrit, demandes $IDS)"
     if (cd "$J/code/deploy/nas" && lourd "reconstruction de l'image jacquard" docker compose build jacquard && attendre_calme && docker compose up -d jacquard); then
-      lancer reconstruit $IDS
-      if sante_ok 240; then echo "jacquard reconstruit et sain"; else echo "ATTENTION : jacquard ne répond pas après la reconstruction"; fi
+      if candidat_sain; then
+        lancer reconstruit $IDS || return 1
+        echo "jacquard reconstruit et sain"
+      else
+        echo "Échec de la santé ou du bac Codex après reconstruction" >&2
+        return 1
+      fi
     else
       echo "ATTENTION : reconstruction de l'image échouée : redémarrage sur l'image actuelle"
       docker restart jacquard >/dev/null
+      return 1
     fi
   else
-    redemarrer_si "$1"
+    redemarrer_si "$1" || return 1
+    if [ "$1" -eq 10 ]; then candidat_sain; else return "$1"; fi
   fi
+}
+
+# Verrou d'intégration de next : vrai quand il est libre ou périmé (plus de 3 h, ou date future).
+attendre_verrou_integration() {
+  V=$J/etat/integration-next.lock; FIN=$(( $(date +%s) + ${VERROU_ATTENTE_MIN:-30} * 60 ))
+  while [ -f "$V" ]; do
+    AGE=$(( $(date +%s) - $(stat -c %Y "$V" 2>/dev/null || echo 0) ))
+    if [ "$AGE" -ge 10800 ] || [ "$AGE" -lt -60 ]; then echo "Verrou d'intégration périmé (${AGE} s) : ignoré" >&2; return 0; fi
+    if [ "$(date +%s)" -ge "$FIN" ]; then echo "Intégration de next en cours ($(head -c 120 "$V" 2>/dev/null | tr '\n' ' ')) : déploiement refusé, relancer plus tard" >&2; return 1; fi
+    echo "Intégration de next en cours : déploiement en attente du verrou…" >&2; sleep 30
+  done
+  return 0
 }
 
 case "${1:-etat}" in
@@ -105,7 +161,7 @@ case "${1:-etat}" in
     ;;
   noyau)
     SORTIE=$(mktemp); lancer noyau --cle /hote/cle-noyau > "$SORTIE" 2>&1; R=$?; cat "$SORTIE"
-    apres_noyau "$R" "$SORTIE"; rm -f "$SORTIE"
+    apres_noyau "$R" "$SORTIE"; R=$?; rm -f "$SORTIE"; exit "$R"
     ;;
   surveiller)
     # Verrou : jamais deux surveillances en même temps.
@@ -116,7 +172,7 @@ case "${1:-etat}" in
     fi
     if ls "$J"/etat/deploiements/demandes/*.json >/dev/null 2>&1 && grep -lE '"statut": "(signee|accord_fil)"' "$J"/etat/deploiements/demandes/*.json >/dev/null 2>&1 || [ -n "$SANTE" ]; then
       SORTIE=$(mktemp); lancer surveiller --cle /hote/cle-noyau $SANTE > "$SORTIE" 2>&1; R=$?; cat "$SORTIE" >> "$HOTE/surveiller.log"
-      apres_noyau "$R" "$SORTIE" >> "$HOTE/surveiller.log" 2>&1; rm -f "$SORTIE"
+      apres_noyau "$R" "$SORTIE" >> "$HOTE/surveiller.log" 2>&1; R=$?; rm -f "$SORTIE"; exit "$R"
     fi
     ;;
   auto)
@@ -144,12 +200,11 @@ case "${1:-etat}" in
       exit 1
     fi
     journal_auto "sauvegarde $SV ; redémarrage du conteneur jacquard"
-    docker restart jacquard >/dev/null 2>&1
-    if sante_ok 240; then
+    if docker restart jacquard >/dev/null 2>&1 && candidat_sain; then
       lancer_auto auto-fin --ok --ts "$TS" --sauvegarde "$SV" --duree $(( $(date +%s) - T0 )) >> "$HOTE/auto.log" 2>&1
       exit 0
     fi
-    journal_auto "santé KO après 240 s : retour au commit d'avant + base sauvegardée"
+    journal_auto "échec du redémarrage, de la santé ou du bac Codex : retour au commit d'avant + base sauvegardée"
     docker stop jacquard >/dev/null 2>&1
     lancer_auto auto-fin --echec --ts "$TS" --sauvegarde "$SV" >> "$HOTE/auto.log" 2>&1
     docker start jacquard >/dev/null 2>&1
@@ -173,8 +228,34 @@ case "${1:-etat}" in
     mkdir -p "$AUTO" && chmod 700 "$AUTO"
     echo "Fini. Journal : $HOTE/auto.log ; Réglages › Versions montre le dernier redémarrage automatique."
     ;;
+  verifier-bac)
+    bac_codex_ok
+    ;;
+  verifier-conversation)
+    conversation_ok
+    ;;
+  conversation-activer)
+    conversation_ok && interrupteur actif
+    ;;
+  conversation-desactiver)
+    interrupteur inactif
+    ;;
   revenir|deployer)
-    lancer "$@"; redemarrer_si $?
+    # Un déploiement n'interrompt jamais une intégration de next en cours (etat/integration-next.lock, même règle que
+    # server/integration-next.mjs : verrou de moins de 3 h). Il attend (VERROU_ATTENTE_MIN, 30 min par défaut) puis
+    # refuse (code 75). Le retour arrière (revenir) ne l'attend pas : c'est une réparation.
+    if [ "$1" = deployer ]; then attendre_verrou_integration || exit 75; fi
+    lancer "$@"; R=$?
+    [ "$R" -eq 10 ] || exit "$R"
+    redemarrer_si 10 || exit 1
+    if [ "$1" = revenir ]; then interrupteur inactif; sante_ok 240; exit $?; fi
+    if candidat_sain; then exit 0; fi
+    echo "Vérification après déploiement en échec, retour à la version précédente" >&2
+    interrupteur inactif
+    lancer revenir; R=$?
+    case "$R" in 10) redemarrer_si 10 || exit 1 ;; 0) ;; *) exit "$R" ;; esac
+    sante_ok 240 || echo "Santé en échec après retour arrière" >&2
+    exit 1
     ;;
   etat|*)
     lancer etat

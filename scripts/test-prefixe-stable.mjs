@@ -48,6 +48,14 @@ try {
   db.createProject({ name: 'Nouveau projet', parent_id: 'jacquard', but: 'apparu entre deux tours', owner_id: 'proprio' });
   const t = db.createThread({ project_id: sous.id, title: 'fil' });
   db.addMessage({ thread_id: t.id, role: 'user', author: 'proprio', content: 'un message' });
+  const repere = '# Atelier de fichiers et de médias';
+  const guide = '# Ce que tu sais faire';
+  check('Fil de code : catalogues accessibles à la demande', !avant.code.includes(repere) && !avant.code.includes(guide) &&
+    avant.code.includes('chercher_outil') && /mes_capacites|bibliotheque avec capacites/.test(avant.code));
+  check('Autres fils : index complets au démarrage', avant.fil.includes(repere) && avant.fil.includes(guide));
+  const enfantCode = db.createProject({ name: 'Sous-projet code', parent_id: code.id });
+  check('Le fil de code hérite du projet ; son pilote garde le catalogue', !sys({ projet: enfantCode.id, kind: 'fil' }).includes(repere) &&
+    sys({ projet: enfantCode.id, kind: 'coordinateur' }).includes(repere));
   for (const p of [sous.id, code.id]) { const d = contexte.projectDir(p); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'memoire.md'), `mémoire changée ${Date.now()}`); writeFileSync(join(d, 'CONTEXTE.md'), `# Contexte\nchangé ${Date.now()}`); }
   await new Promise(r => setTimeout(r, 1100)); // l'heure change
   const lignes = [];

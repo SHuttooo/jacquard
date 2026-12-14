@@ -7,6 +7,18 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
 
+export function sensibleProjet(db, id) {
+  const vus = new Set();
+  while (id) {
+    if (vus.has(id)) return true;
+    vus.add(id);
+    const projet = db.getProject(id);
+    if (!projet || projet.sensible) return true;
+    id = projet.parent_id;
+  }
+  return false;
+}
+
 // Une ligne marquée N3, sous les deux formes : « [N3] » et « [N3 privé] » (en tête, après une puce éventuelle).
 export const RE_LIGNE_N3 = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?\[N3(?:\s+priv[ée])?\]/i;
 const RE_TAG = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?\[N([123])(?:\s+(?:libre|perso|priv[ée]))?\]/i;

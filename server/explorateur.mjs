@@ -302,14 +302,17 @@ export function createExplorateur(d) {
         const c = cibleNas(lieu, chemin); if (c.error) { json(res, c.status, { error: c.error }); return true; }
         if (!statSync(c.full).isDirectory()) { json(res, 400, { error: 'ce n’est pas un dossier' }); return true; }
         const items = [];
+        let copieLocale = false;
+        try { copieLocale = !c.lieu.nomsSeulement && !!d.copieLocaleDossier?.(U, c.full); } catch {}
         for (const e of await readdir(c.full, { withFileTypes: true })) {
           const rel = (c.rel ? c.rel + '/' : '') + e.name;
           if (refusExplorateur(rel)) continue;
+          if (e.isSymbolicLink()) copieLocale = false;
           let st = null; try { st = await stat(join(c.full, e.name)); } catch {}
           items.push({ nom: e.name, dossier: st ? st.isDirectory() : e.isDirectory(), taille: st?.size || 0, modifie: st?.mtime?.toISOString() || null });
         }
         items.sort((a, b) => (b.dossier - a.dossier) || a.nom.localeCompare(b.nom, 'fr', { numeric: true }));
-        json(res, 200, { lieu, chemin: c.rel, items: items.slice(0, 5000), tronque: items.length > 5000, noms_seulement: c.lieu.nomsSeulement, chemins_pc: cheminsPC(d.root, c.full) });
+        json(res, 200, { lieu, chemin: c.rel, items: items.slice(0, 5000), tronque: items.length > 5000, copie_locale: copieLocale, noms_seulement: c.lieu.nomsSeulement, chemins_pc: cheminsPC(d.root, c.full) });
         return true;
       }
       if (p === '/api/fichiers/info' && req.method === 'GET') {

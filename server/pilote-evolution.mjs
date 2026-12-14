@@ -1,3 +1,5 @@
+import { pruneSur } from './git-prune-sur.mjs';
+import { retirerChantier } from './retrait-chantier.mjs';
 // Pilote Évolution (transition vers Jacquard Évolution autonome, étapes 2 à 6 de docs/transition-jacquard-evolution.md) :
 // « que Jacquard Évolution fasse tout ce que tu [Claude] peux faire » — même méthode, sans Claude Code :
 //
@@ -18,7 +20,7 @@
 // Interrupteur : Réglages du projet › Évolution (ou jacquard.yaml › evolution.autonome: false). Coupé = plus aucun nouveau
 // chantier ; ceux en cours finissent leur vérification mais rien n'est livré tant que la boucle est coupée.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, mkdtempSync, lstatSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir, uptime as uptimeHote } from 'node:os';
 import { classerDifficulte } from './difficulte.mjs';
@@ -34,8 +36,8 @@ import { createSuiteNuit } from './evolution-suite-nuit.mjs';
 import { decisionReelle, ETATS_ACTIFS as ETATS_ACTIFS_FILE } from './file-next.mjs';
 import { reglagesRelecture, reglagesConcurrent, classerLot, choisirRelecteurs, relireLot, consigneSecondePasse, retenuesParMoteur, enregistrerContributions,
   lignesDiff, lignesParFichier, planComposition, ficheExtensions, choisirMeilleurChantier, familleDe, selectionDe, NOM_FAMILLE } from './relecture-croisee.mjs';
-import { reglagesTri, triSansModele, triValable, SYSTEME_TRI, promptTri, lireTri } from './tri-fiche.mjs';
-import { CONSIGNE_EXIGENCES, CONSIGNE_BILAN_EXIGENCES, lireExigences, exigencesManquantes } from './exigences-lot.mjs';
+import { reglagesTri, triSansModele, triValable, SYSTEME_TRI, promptTri, lireTri, verdictPourFiche } from './tri-fiche.mjs';
+import { assertionSurSource, verifierMatrice, CONSIGNE_PREUVES, CONSIGNE_EXIGENCES, CONSIGNE_BILAN_EXIGENCES, lireExigences, exigencesManquantes, ecarteNonReproduit } from './exigences-lot.mjs';
 
 export const PROJET = 'jacquard-next';
 export const SUJET_PILOTE = 'pilote-evolution';
@@ -56,10 +58,18 @@ export const REGLAGES_PILOTE = {
   essai_demarrage: true, port_essai: 7808,
   banc_interface: true, banc_attente_h: 6,
   relecture: true, relecture_attente_h: 6,
-  attente_lourd_s: 900,    // attente du verrou des charges lourdes (scripts/lourd.sh) avant d'abandonner et de réessayer
-  // Retente après charge lourde (07/12) : un passage arrêté par une charge lourde est refait toutes les retente_lourd_pas_min
-  // minutes, pendant retente_lourd_min au plus, au lieu d'attendre l'heure suivante. retente_lourd: false coupe.
-  retente_lourd: true, retente_lourd_min: 45, retente_lourd_pas_min: 5,
+  // Attente dans la FILE des charges lourdes (scripts/lourd.sh, ordre d'arrivée depuis le 09/12) : 4 h, pour ne plus perdre
+  // sa place au bout de 15 min (le lot était « reporté » puis se remettait en queue de file).
+  attente_lourd_s: 14400,
+  // Retente après charge (07/12, 09/12) : un passage arrêté par la charge du NAS ou une intégration de next est refait dès
+  // qu'elle est libre (contrôle léger toutes les retente_libre_s secondes), et au plus tard toutes les retente_lourd_pas_min
+  // minutes. retente_lourd_min : durée maximale des retentes (0 = jusqu'à ce que ça passe). retente_lourd: false coupe.
+  retente_lourd: true, retente_lourd_min: 0, retente_lourd_pas_min: 5, retente_libre_s: 30,
+  // Alerte (09/12, fiche 006b7053202e) : aucun lot lancé depuis alerte_sans_lot_h heures alors que des passages sont
+  // refusés pour une raison qui bloque (charge, intégration, file next, suite, quota) → signal dans /api/sante + une fiche.
+  alerte_sans_lot_h: 2,
+  // Cache des tests verts (09/12) : un test déjà vert sur le même commit du chantier et la même base n'est pas rejoué.
+  cache_tests: true,
   // Codeur des lots (06/12, audit des jetons) : Claude par défaut, car son cache de prompt divise le coût par ~10 face à
   // Gemini (antigravity), qui relit 2 à 10 M de jetons neufs par lot ; Opus pour une fiche jugée difficile ; Gemini
   // seulement si Claude est en quota (dernière erreur Claude = quota, depuis moins de quota_h heures). '' = ancien
@@ -76,8 +86,13 @@ export const REGLAGES_PILOTE = {
   // Carte « noyau » de la semaine (03/12) : une question groupée par semaine (plus tôt si un lot noyau est bloquant).
   noyau_hebdo: { jour: 'dimanche', heure: 18, abandon_semaines: 3 },
 };
-// Fiches écartées par le mode essai : cause dans le garde, ses règles, ou le PC / l'appli Electron (champ ou mots de la fiche).
-const RE_CAUSE_EXCLUE = /\bgarde\b|garde[-_]?(v2|evaluer|fou)|regles\.yaml|r[èe]gles du garde|regles-autorisees|\bPC\b|electron|appli(cation)? (de bureau|windows|du pc)|\bwindows\b|powershell|executer_sur_pc|pc_lire/i;
+// Fiches écartées par le mode essai : cause dans un fichier du NOYAU (08/12, fiche 9f4ef1d4410f). Avant, une exclusion par
+// MOTS (« garde », « PC », « Windows », « appli de bureau »…) écartait aussi chien-de-garde.mjs, les « garde-fous » et tout le
+// code du PC hors noyau, qu'Évolution ne pouvait donc jamais corriger. Désormais seul un chemin du noyau écarte la fiche :
+// garde.mjs (pas chien-de-garde.mjs), regles.yaml, protege.yaml, droits.mjs, regles-autorisees, bac-isole.mjs, versions.mjs,
+// accord-*.mjs, mise-en-service-auto, docker-gardien.mjs, scripts/maj, deploy/nas, Dockerfile, docker-compose.
+export const RE_CAUSE_EXCLUE = /(^|[^\w.-])(server\/)?garde\.mjs\b|regles\.yaml|protege\.yaml|(^|[^\w.-])(server\/)?droits\.mjs\b|regles-autorisees|r[èe]gles du garde|refus(é|ée)? (du|par le) garde\b|(?<!chien[ -]de[ -])\bgarde (refuse|bloque|interdit)|bac-isole\.mjs|(^|[^\w.-])(server\/)?versions\.mjs\b|accord-[\w-]+\.mjs|mise-en-service-auto|docker-gardien\.mjs|scripts\/maj\b|deploy\/nas\b|\bDockerfile\b|docker-compose\.ya?ml/i;
+export const RE_MENTION_NEGATIVE = /(\bne (pas|jamais|rien) (toucher|modifier|changer)|\bsans (toucher|modifier|changer)|\bne (touche|modifie)(nt)? (pas|jamais)|\bn['’]y touche(nt)? pas|\bhors (du )?noyau)\b(?:[^.;)\n]|\.(?=\w))*/gi;
 /** La fiche convient-elle au mode essai ? (gênant, et cause hors garde / regles.yaml / PC-Electron). Pur. */
 // Priorité donnée à la main (07/12) : champ « priorite » (nombre, plus petit d'abord) écrit dans la fiche d'après le tri
 // de l’utilisateur. Une fiche priorisée passe avant les autres et, en mode essai, est prise quelle que soit sa gravité ; la
@@ -86,7 +101,9 @@ export const prioriteDe = f => (f && f.priorite !== undefined && f.priorite !== 
 export function ficheEssai(f) {
   if (!f || (f.gravite !== 'genant' && prioriteDe(f) === null)) return false;
   const champs = [f.cause, f.composant, f.zone, f.lieu, f.outil, f.titre, f.constat, f.proposition, ...(Array.isArray(f.constats) ? f.constats : [])].filter(Boolean).join('\n');
-  return !RE_CAUSE_EXCLUE.test(champs);
+  // Une mention NÉGATIVE (« ne pas toucher garde.mjs ni regles.yaml », « sans modifier protege.yaml », « hors noyau (…) »)
+  // dit justement que le correctif est hors noyau : elle n'écarte pas la fiche (fiche réelle 4318b02a821d, P-053).
+  return !RE_CAUSE_EXCLUE.test(champs.replace(RE_MENTION_NEGATIVE, ' '));
 }
 // Lot vide « déjà corrigé » (04/12, bilan de la nuit 3) : le chantier écarte la fiche (correctif déjà présent ou non
 // reproductible) sans aucun commit. La fiche passe « à vérifier » au lieu d'être rouverte et relancée, et ce lot ne compte
@@ -282,7 +299,7 @@ export function assouplitGarde({ diff = '', relecture = '' } = {}) {
 /** État réel de la relecture d'un lot (audit = colonne audit du lot) en une phrase : jamais « OK » sans verdict OK. Pur. */
 export function etatRelecture(audit) {
   const a = audit || {};
-  if (a.statut === 'fini' && a.verdict === 'ok') return 'relecture de l\'Auditeur OK';
+  if (a.statut === 'fini' && a.verdict === 'ok') return a.mode === 'croisee' ? 'relecture croisée OK' : 'relecture de l\'Auditeur OK';
   if (a.statut === 'indisponible') return `relecture INDISPONIBLE, lot NON relu${a.erreur ? ` (${uneLigne(a.erreur, 120)})` : ''}`;
   if (a.saute) return 'relecture NON faite (désactivée dans les réglages)';
   return 'relecture : état inconnu, considérer le lot comme NON relu';
@@ -364,7 +381,7 @@ export function demandeGroupee(props) {
 export function createPiloteEvolution({ db, runner, autoAm, retours = null, root, attente = null, dossierEvolution = () => null, chantiers = runner?.chantiers, lancerAudit = null, dbPath = null, dossierBanc = () => null,
   reglages = () => ({}), executer = null, essaiDemarrage = null, maintenant = () => Date.now(), journal = () => {}, protegeYaml = () => { try { return readFileSync(join(root, 'config', 'protege.yaml'), 'utf8'); } catch { return ''; } },
   lourdSh = join(root, 'scripts', 'lourd.sh'), plateforme = process.platform, fileNext = null, uptimes = () => ({ hote: uptimeHote(), jacquard: process.uptime() }), connusEnService = null,
-  appelerMoteur = null, classement = null, typesFournisseurs = () => ({}), recalerFileNext = true, miseEnServiceAttend = () => false, charge = null, integration = undefined }) {
+  appelerMoteur = null, classement = null, moteursDuRole = null, placesAgents = null, typesFournisseurs = () => ({}), fournisseursActifs = () => null, recalerFileNext = true, miseEnServiceAttend = () => false, charge = null, integration = undefined }) {
   // Charges lourdes (01/12, E1) : tests et essai de démarrage du Pilote passent par scripts/lourd.sh du code EN SERVICE
   // (verrou commun etat/lourd.lock, basse priorité), comme server/promotion.mjs ; repli direct seulement sous Windows.
   const viaLourd = () => plateforme !== 'win32' && existsSync(lourdSh);
@@ -383,11 +400,33 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
   // tests affaiblis, livraison) se mesure base..branche : seulement les commits du chantier, même si next a bougé ou a été refait.
   try { db.raw.exec(`ALTER TABLE evolution_lots ADD COLUMN base TEXT`); } catch {}
   for (const c of ['groupe TEXT', 'moteur TEXT', 'compose_de TEXT', 'contributions TEXT']) { try { db.raw.exec(`ALTER TABLE evolution_lots ADD COLUMN ${c}`); } catch {} }
-  const etatLire = k => { try { return JSON.parse(db.raw.prepare(`SELECT v FROM evolution_etat WHERE k = ?`).get(k)?.v ?? 'null'); } catch { return null; } };
+  const etatLire = k => {
+    try {
+      const row = db.raw.prepare('SELECT v FROM evolution_etat WHERE k = ?').get(k);
+      if (!row) return null;
+      const valeur = JSON.parse(row.v);
+      if (k === 'interrupteur' && typeof valeur?.actif !== 'boolean') throw new Error('valeur non reconnue');
+      return valeur;
+    } catch (e) {
+      if (k !== 'interrupteur') return null;
+      journal(`Pilote Évolution : interrupteur illisible, boucle maintenue en pause (${e.message})`);
+      return { actif: false };
+    }
+  };
   const etatEcrire = (k, v) => db.raw.prepare(`INSERT INTO evolution_etat(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`).run(k, JSON.stringify(v));
   const iso = (t = maintenant()) => new Date(t).toISOString();
   const R = () => { let r = {}; try { r = reglages() || {}; } catch {} const x = reglagesEffectifs({ ...REGLAGES_PILOTE, ...r }); const i = etatLire('interrupteur'); if (i && typeof i.actif === 'boolean') x.autonome = i.actif; return x; };
   const actif = () => R().autonome !== false && !!db.getProject(PROJET);
+  function filSuspendu(th) {
+    const t = th && db.getThread?.(th);
+    return !!(runner?.estArrete?.(th) || t?.archive || t?.etat_orch === 'arrete' || ['pause','pause_filet','budget_atteint'].includes(t?.etat));
+  }
+  function attenteLivraison(th) {
+    const v = fileNext?.verrou?.();
+    if (v?.vivant && v.fil !== th) return `verrou de la file next tenu par le fil ${v.fil} (lot ${v.lot})`;
+    const e = integ?.etat?.();
+    return e?.en_cours ? e.raison || 'intégration en cours' : null;
+  }
   const emit = ev => { try { runner?.emit?.(ev); } catch {} };
   // Identité git par défaut (composition du codage concurrent : un commit) ; celle de l'environnement (docker-compose) prime.
   const env = { GIT_AUTHOR_NAME: 'Jacquard', GIT_AUTHOR_EMAIL: 'jacquard@localhost', GIT_COMMITTER_NAME: 'Jacquard', GIT_COMMITTER_EMAIL: 'jacquard@localhost', ...process.env, GIT_TERMINAL_PROMPT: '0' };
@@ -399,8 +438,14 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
   const lotsActifs = () => db.raw.prepare(`SELECT * FROM evolution_lots WHERE etat IN (${ACTIFS.map(() => '?').join(',')}) ORDER BY id`).all(...ACTIFS);
   // Chantiers qui OCCUPENT le Pilote (plafond « simultanes ») : un lot vert déjà entré dans la file next n'attend plus que
   // sa mise en service (« ok next ») ; il ne bloque plus la prise de nouvelles fiches (03/12, souci 10).
-  /** Chantiers du Pilote à la fois : simultanes, borné par simultanes_max (1 par défaut, 07/12). */
-  const plafondSimult = r => Math.max(0, Math.min(Number(r.simultanes ?? 1), Number(r.simultanes_max ?? 1)));
+  // En service, appliquer la même capacité que la file des fils, y compris les baisses de capacité du NAS.
+  // Les installations sans réglage partagé et les modes essai gardent leurs plafonds propres.
+  const plafondSimult = r => {
+    if (!placesAgents) return Math.max(0, Math.min(Number(r.simultanes ?? 1), Number(r.simultanes_max ?? 1)));
+    const n = placesAgents();
+    if (!Number.isInteger(n) || n < 0) throw new Error('Nombre de places des agents invalide.');
+    return r.essai?.actif ? Math.min(n, Math.max(0, Number(r.simultanes))) : n;
+  };
   const lotsOccupants = () => lotsActifs().filter(l => !(l.etat === 'vert' && l.file_next));
   /**
    * Lot LIVRÉ dans next → file next (sans doublon ; propriétaire : le fil « Évolution — mises en service », où l’utilisateur écrit
@@ -413,9 +458,11 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
     { const nk = noyauDe(l); if (nk.fichiers?.length && !nk.accord) return null; }
     if (l.groupe && !l.compose_de && etatLire(`groupe:${l.groupe}`)?.garde !== l.id) return null;
     try {
-      const commit = tryGit(['rev-parse', '--verify', '--quiet', l.branche]);
+      const rLivraison = parseJ(l.livraison, {}) || {};
+      const branche = rLivraison.branche || l.branche;
+      const commit = rLivraison.recalage?.commit || tryGit(['rev-parse', '--verify', '--quiet', branche]);
       let tests = []; try { tests = (JSON.parse(l.tests || '{}').resultats || []).filter(x => x.ok).map(x => String(x.test).replace(/^scripts\//, '')); } catch {}
-      const r = fileNext.proposerVert({ titre: `Évolution · ${uneLigne(l.titre, 120)}`, branche: l.branche, commit, fiche: l.fiche, tests, thread_id: filMiseEnService().id, project_id: PROJET, origine: 'pilote' });
+      const r = fileNext.proposerVert({ titre: `Évolution · ${uneLigne(l.titre, 120)}`, branche, commit, fiche: l.fiche, tests, thread_id: filMiseEnService().id, project_id: PROJET, origine: 'pilote' });
       if (r?.ok && r.lot?.id) { db.raw.prepare(`UPDATE evolution_lots SET file_next = ? WHERE id = ?`).run(r.lot.id, l.id); emit({ type: 'file-next' }); journal(`Pilote Évolution : lot ${l.id} vert → file next (lot ${r.lot.id}${r.deja ? ', déjà là' : ''})`); }
       else if (!r?.ok) journal(`Pilote Évolution : lot ${l.id} livré mais pas entré dans la file next (${uneLigne(r?.error || '?', 200)})`);
       return r;
@@ -547,7 +594,7 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
       `3. TESTE : ajoute ou complète un test, puis lance « node scripts/tests-cibles.mjs » dans ton chantier (tests ciblés + suite du garde, environnement propre) et, si tu touches au démarrage, « node scripts/essai-demarrage.mjs ». OBLIGATOIRE : ton test doit ÉCHOUER sans ton correctif et passer avec, en passant par le code que tu changes. Prouve-le avec « node scripts/tester-avant-correctif.mjs scripts/test-<nom>.mjs --base ${base || '<commit de départ du chantier>'} » (sans toucher au dépôt ; jamais git checkout, stash ni reset) et colle sa sortie dans ton bilan. Jacquard la rejoue lui-même : un lot sans test, ou dont le test passe déjà sans le correctif, est refusé ; commite en français (git add, git commit) dans ton chantier.`,
       `4. NE LIVRE PAS et NE DÉPLOIE PAS (ni livrer_chantier, ni deployer_next) : Jacquard vérifie lui-même ton chantier (tests ciblés + suite du garde, essai de démarrage sur une copie de la base, banc si l'interface change, relecture par l'Auditeur), puis le livre dans next. La mise en service attend « ok next » de l’utilisateur.`,
       `5. ${CONSIGNE_NAS_D_ABORD}`,
-      `6. Aucun secret ni donnée personnelle dans les tests, commits ou messages. Ne demande rien à l’utilisateur. Termine par un bilan court : reproduit ? corrigé (commit) ? test ? proposition noyau ? ${CONSIGNE_BILAN_EXIGENCES}`,
+      `6. Aucun secret ni donnée personnelle dans les tests, commits ou messages. Ne demande rien à l’utilisateur. Termine par un bilan court : reproduit ? corrigé (commit) ? test ? proposition noyau ? ${CONSIGNE_BILAN_EXIGENCES} ${CONSIGNE_PREUVES}`,
       `7. ${REGLE_FIN_DE_TOUR}`,
     ].filter(Boolean).join('\n');
   }
@@ -557,12 +604,14 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
    * version, ou une composition des meilleures parties, est choisie à la livraison (resoudreGroupe).
    */
   function lancerLot(f, { places = Infinity } = {}) {
+    if (!actif()) return { ok: false, raison: 'Pilote Évolution en pause' };
     const cc = reglagesConcurrent(R().codage_concurrent);
     // Chaque chantier concurrent compte dans « simultanes » (audit du 03/12) : moins de 2 places → un seul chantier.
-    const n = Math.min(3, (cc.moteurs || []).length, places);
+    const candidats = cc.actif && moteursDuRole ? (cc.moteurs || []).filter(m => moteursDuRole('code', [selectionDe(m)], false).length) : cc.moteurs || [];
+    const n = Math.min(3, candidats.length, places);
     if (cc.actif && n >= 2 && (!cc.gravites?.length || cc.gravites.includes(f.gravite))) {
       const groupe = `g-${f.id}-${maintenant().toString(36)}`;
-      const moteurs = cc.moteurs.slice(0, n);
+      const moteurs = candidats.slice(0, n);
       const lots = moteurs.map(m => lancerUn(f, { groupe, moteur: m }));
       journal(`Pilote Évolution : codage concurrent pour la fiche ${f.id} (${moteurs.join(', ')}, lots ${lots.map(x => x.lot).join(', ')})`);
       return { ...lots[0], concurrents: lots };
@@ -573,10 +622,11 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
   function codeurDe0(f) {
     const c = { ...REGLAGES_PILOTE.codeur, ...(R().codeur || {}) };
     if (!c.defaut) return null;
-    if (c.secours_quota && claudeEnQuota(c.quota_h)) return c.secours_quota;
+    const quota = c.secours_quota && String(c.defaut).startsWith('claude:') && claudeEnQuota(c.quota_h);
     const texte = [f.titre, f.constat, f.proposition].filter(Boolean).join('\n');
     let niveau = 'courant'; try { niveau = classerDifficulte({ texte, kind: 'tache', role: 'codeur', tache: true }).niveau; } catch {}
-    return niveau === 'difficile' && c.difficile ? c.difficile : c.defaut;
+    const prefere = quota ? c.secours_quota : niveau === 'difficile' && c.difficile ? c.difficile : c.defaut;
+    return moteursDuRole ? moteursDuRole('code', [prefere])[0] || null : prefere;
   }
   function claudeEnQuota(heures = 6) {
     try {
@@ -612,8 +662,16 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
     if (!appelerMoteur) return { lancer: true };
     enTri.add(f.id);
     const commits = (tryGit(['log', '--format=%h %s', '-n', '40', 'refs/heads/next']) || '').split('\n').filter(Boolean);
-    Promise.resolve().then(() => appelerMoteur({ selection: rt.modele, systeme: SYSTEME_TRI, prompt: promptTri(f, { commits }), effort: rt.effort, delai_s: rt.delai_s, run: { project_id: PROJET, kind: 'tri_fiche' } }))
-      .then(x => x?.ok ? { ...lireTri(x.texte), par: x.modele_exact || rt.modele } : { verdict: 'actionnable', raison: `tri indisponible (${uneLigne(x?.raison || '?', 120)}) : lot lancé`, par: rt.modele })
+    Promise.resolve().then(async () => {
+      const liste = moteursDuRole ? moteursDuRole('simple', [rt.modele]) : [rt.modele];
+      let reponse = { ok: false, raison: 'aucun moteur de tri disponible' };
+      for (const selection of liste) {
+        reponse = await appelerMoteur({ selection, systeme: SYSTEME_TRI, prompt: promptTri(f, { commits }), effort: rt.effort, delai_s: rt.delai_s, run: { project_id: PROJET, kind: 'tri_fiche' } });
+        if (reponse?.avantAppel !== true) break;
+      }
+      return reponse;
+    })
+      .then(x => x?.ok ? { ...verdictPourFiche(f, lireTri(x.texte)), par: x.modele_exact || rt.modele } : { verdict: 'actionnable', raison: `tri indisponible (${uneLigne(x?.raison || '?', 120)}) : lot lancé`, par: rt.modele })
       .catch(e => ({ verdict: 'actionnable', raison: `tri impossible (${uneLigne(e.message, 120)}) : lot lancé`, par: rt.modele }))
       .then(v2 => { enTri.delete(f.id); appliquerTri(f, v2); journal(`Pilote Évolution : tri de la fiche ${f.id} → ${v2.verdict}${v2.verdict === 'actionnable' ? '' : ` (${uneLigne(v2.raison, 160)})`}`); try { passage({ origine: 'tri' }); } catch (e) { journal(`Pilote Évolution : passage après tri impossible (${e.message})`); } });
     return { attente: true };
@@ -633,25 +691,46 @@ export function createPiloteEvolution({ db, runner, autoAm, retours = null, root
     for (const f of choix) { if (reste <= 0) break; const x = lancerLot(f, { places: reste }); out.push(x); reste -= x.concurrents?.length || 1; }
     return out;
   }
-  function lancerUn(f, { groupe = null, moteur = null } = {}) {
+  function lancerUn(f, { groupe = null, moteur = null, reprise = null } = {}) {
     const titre = uneLigne(f.titre, 120);
     const sel = moteur ? (String(moteur).includes(':') ? String(moteur) : `${selectionDe(moteur).split(':')[0]}:`) : null; // codeur : modèle par défaut du moteur
     const [prov, mod] = sel ? sel.split(':') : [null, null];
-    const th = db.createThread({ project_id: PROJET, title: `Évolution · ${moteur ? `${NOM_FAMILLE[familleDe(sel, typesFournisseurs())] || moteur} · ` : ''}${titre}`.slice(0, 70), kind: 'tache', provider: prov, model: mod || null });
-    if (sel) { try { db.updateThread(th.id, { choix_modele: sel }); } catch {} }
-    let dir = null; try { dir = chantiers?.assurer?.(th.id)?.dir || null; } catch {}
-    const base = tryGit(['rev-parse', '--verify', '--quiet', brancheDe(th.id)]) || null;
-    const consigne = consigneLot(f, dir, base) + (groupe ? `
+    const preparer = () => {
+      const th = db.createThread({ project_id: PROJET, title: `Évolution · ${moteur ? `${NOM_FAMILLE[familleDe(sel, typesFournisseurs())] || moteur} · ` : ''}${titre}`.slice(0, 70), kind: 'tache', provider: prov, model: mod || null });
+      if (sel) { try { db.updateThread(th.id, { choix_modele: sel }); } catch {} }
+      const chantier = chantiers?.assurer?.(th.id, { fige: true });
+      if (chantiers?.actif && !chantier?.base) throw new Error('impossible de figer la base du chantier');
+      const dir = chantier?.dir || null;
+      const base = chantier?.base || tryGit(['rev-parse', '--verify', '--quiet', brancheDe(th.id)]) || null;
+      const consigne = consigneLot(f, dir, base) + (reprise?.branche ? `\nReprise du lot ${reprise.lot} après recalage interrompu (${reprise.raison}). Relis le correctif conservé avec git diff ${reprise.base}..${reprise.pointe} et adapte-le à ta nouvelle base.\n` : '') + (groupe ? `
 Codage concurrent : un autre moteur code la même fiche dans un autre chantier. Fais la correction la plus juste et la plus petite possible ; Jacquard garde la meilleure version ou compose les meilleures parties des deux.` : '');
-    const t = db.createTask({ project_id: PROJET, thread_id: th.id, titre: `Évolution : ${titre}`.slice(0, 120), consigne, origine: `pilote-evolution:${f.id}`, role: R().role, max_essais: R().max_essais });
-    const id = Number(db.raw.prepare(`INSERT INTO evolution_lots(fiche, titre, thread_id, task_id, etat, branche, groupe, moteur, base, cree_le, maj_le) VALUES (?, ?, ?, ?, 'travail', ?, ?, ?, ?, ?, ?)`).run(f.id, titre, th.id, t.id, brancheDe(th.id), groupe, sel, base, iso(), iso()).lastInsertRowid);
+      const t = db.createTask({ project_id: PROJET, thread_id: th.id, titre: `Évolution : ${titre}`.slice(0, 120), consigne, origine: `pilote-evolution:${f.id}`, role: R().role, max_essais: R().max_essais });
+      const id = Number(db.raw.prepare(`INSERT INTO evolution_lots(fiche, titre, thread_id, task_id, etat, branche, groupe, moteur, base, cree_le, maj_le) VALUES (?, ?, ?, ?, 'travail', ?, ?, ?, ?, ?, ?)`).run(f.id, titre, th.id, t.id, brancheDe(th.id), groupe, sel, base, iso(), iso()).lastInsertRowid);
+      return { th, t, id, base };
+    };
+    let lancement;
+    if (reprise) {
+      // La reprise et le retrait de la file deviennent visibles ensemble, avant le démarrage du codeur.
+      db.raw.exec('SAVEPOINT lancement_reprise');
+      try {
+        lancement = preparer();
+        etatEcrire('relances_base', (etatLire('relances_base') || []).filter(y => y.lot !== reprise.lot));
+        db.raw.exec('RELEASE lancement_reprise');
+      } catch (e) {
+        db.raw.exec('ROLLBACK TO lancement_reprise; RELEASE lancement_reprise');
+        throw e;
+      }
+    } else {
+      lancement = preparer();
+    }
+    const { th, t, id, base } = lancement;
     suivre(f.id, { statut: 'en_cours', thread_id: th.id });
     annoterFiche(f.id, { lot: id, fil: th.id, etat: 'travail', le: iso() });
     emit({ type: 'thread', thread: th }); emit({ type: 'task', task: t });
-    journal(`Pilote Évolution : chantier lancé pour la fiche ${f.id} (« ${titre} », tâche #${t.id}${sel ? `, moteur ${sel}` : ''})`);
+    journal(`Pilote Évolution : lot lancé sur la base ${base || 'non disponible'} pour la fiche ${f.id} (« ${titre} », tâche #${t.id}${sel ? `, moteur ${sel}` : ''})`);
     // 08/12 : le moteur choisi par le Pilote est celui du tour (avant : « auto », et le routage économe remettait Sonnet).
     try { Promise.resolve(runner?.runTask?.(t.id, sel ? { sel } : undefined)).catch(e => journal(`Pilote Évolution #${t.id} : ${e.message}`)); } catch {}
-    return { lot: id, fiche: f.id, thread_id: th.id, task_id: t.id, ...(groupe ? { groupe, moteur: sel } : {}) };
+    return { lot: id, fiche: f.id, thread_id: th.id, task_id: t.id, base, ...(groupe ? { groupe, moteur: sel } : {}) };
   }
   const lancesJour = () => db.raw.prepare(`SELECT COUNT(*) n FROM evolution_lots WHERE cree_le >= ?`).get(iso(maintenant() - 86400e3)).n;
   /** Passage régulier (routine « toutes les heures »). Manuel (origine proprio) : sans attendre l'intervalle. */
@@ -698,7 +777,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
   // n'est réécrite qu'une fois par heure.
   function noterPassage(res) {
     let texte;
-    if (res?.lances?.length) texte = `Pilote Évolution : passage — lancé ${res.lances.map(x => x.fiche).join(', ')}`;
+    if (res?.lances?.length) texte = `Pilote Évolution : passage — lancé ${res.lances.map(x => `${x.fiche} sur ${x.base || 'base non disponible'}`).join(', ')}`;
     else texte = `Pilote Évolution : passage — rien : ${uneLigne(res?.info || 'aucune raison donnée', 200)}`;
     const avant = etatLire('passage_journal');
     if (res?.rien && avant?.texte === texte && maintenant() - Date.parse(avant.le) < 3600e3) return false;
@@ -713,6 +792,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     try { const r = R(), h = heureParis(maintenant()); if (!res.rien || !/prochain passage de jour/.test(res.info || '')) { if (h >= r.nuit[0] && h < r.nuit[1] && actif()) etatEcrire('dernier_passage_nuit', iso()); } } catch {}
     try { noterPassage(res); } catch {}
     try { suivreRetente(res); } catch {}
+    try { const a = surveillerSansLot(res); if (a) res.alerte_sans_lot = a; } catch (e) { journal(`Pilote Évolution : alerte « sans lot » impossible (${e.message})`); }
     return temoin ? { ...res, temoin } : res;
   }
   // Retente après charge lourde (07/12, fix/pilote-retente-lourd). Le 07/12, 4 passages sur 5 ont été perdus parce qu'une
@@ -728,8 +808,8 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
   function retenterApresCharge() {
     const r = R();
     if (retenteDepuis == null || r.retente_lourd === false || !actif()) return null;
-    const fenetre = (Number(r.retente_lourd_min) || 45) * 60e3, pas = (Number(r.retente_lourd_pas_min) || 5) * 60e3;
-    if (maintenant() - retenteDepuis > fenetre) {
+    const fenetre = (Number(r.retente_lourd_min) || 0) * 60e3, pas = (Number(r.retente_lourd_pas_min) || 5) * 60e3;
+    if (fenetre > 0 && maintenant() - retenteDepuis > fenetre) {
       retenteDepuis = null;
       journal(`Pilote Évolution : charge lourde toujours là après ${Math.round(fenetre / 60e3)} min de retentes ; prochain essai au passage de l'heure`);
       return { ok: true, rien: true, abandon: true };
@@ -738,13 +818,59 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     derniereRetente = maintenant();
     return passage({ origine: 'retente-charge' });
   }
+  /** Veille légère : un passage retenu par la charge repart dès que le NAS est libre. */
+  function retenterSiLibre() {
+    const r = R();
+    if (retenteDepuis == null || r.retente_lourd === false || !actif()) return null;
+    let c = null; try { c = charge?.etat?.({ frais: true, codage: true }); } catch {}
+    if (c && !c.libre) return null;
+    derniereRetente = maintenant();
+    return passage({ origine: 'retente-libre' });
+  }
+  // Heures sans lot lancé (09/12, fiche 006b7053202e) : le 09/12, aucun lot de 03:33 à 12:37 sans que personne ne le voie.
+  // Raisons qui bloquent (pas « rien à prendre », pas le rythme de jour) : au-delà de alerte_sans_lot_h, une ligne au journal,
+  // une fiche (dédoublonnée par signal) et le signal dans /api/sante ; une seule alerte par épisode.
+  const RAISON_BLOQUANTE = res => !!(res?.rien && (res.charge || res.integration || res.file_pleine || /suite complète|mise en service seule|part de quota/.test(res.info || '')));
+  function sansLot() {
+    const dl = etatLire('dernier_lancement') || db.raw.prepare(`SELECT MAX(cree_le) d FROM evolution_lots`).get()?.d || null;
+    const bloque = etatLire('sans_lot_bloque');
+    // Durée = depuis le PLUS RÉCENT du dernier lancement et du début du blocage : un dernier lot ancien (rien à prendre
+    // pendant 30 h) ne déclenche pas d'alerte au premier passage refusé (relecture du 09/12).
+    const ref = [dl, bloque?.depuis].filter(Boolean).sort().at(-1) || null;
+    const h = ref ? (maintenant() - Date.parse(ref)) / 3600e3 : null;
+    const seuil = Number(R().alerte_sans_lot_h) || 0;
+    return { dernier_lancement: dl, heures: h == null ? null : Math.round(h * 10) / 10, seuil_h: seuil, alerte: !!(seuil > 0 && h != null && h >= seuil && bloque), ...(bloque ? { raisons: bloque.raisons } : {}) };
+  }
+  function surveillerSansLot(res) {
+    if (res?.lances?.length) { etatEcrire('sans_lot_bloque', null); etatEcrire('sans_lot_alerte', null); return null; }
+    if (!RAISON_BLOQUANTE(res)) return null;
+    const b = etatLire('sans_lot_bloque') || { depuis: iso(), raisons: {} };
+    const cle = res.integration ? 'intégration de next' : res.charge ? 'charge du NAS' : res.file_pleine ? 'file next pleine' : uneLigne(res.info, 60);
+    b.raisons[cle] = (b.raisons[cle] || 0) + 1; etatEcrire('sans_lot_bloque', b);
+    const s = sansLot();
+    if (!s.alerte || etatLire('sans_lot_alerte') === (s.dernier_lancement || 'jamais')) return null;
+    etatEcrire('sans_lot_alerte', s.dernier_lancement || 'jamais');
+    const detail = Object.entries(b.raisons).map(([k, n]) => `${k} : ${n}`).join(', ');
+    const titre = `Évolution : aucun lot lancé depuis plus de ${s.seuil_h} h (passages refusés)`;
+    const constat = `Dernier lot lancé : ${s.dernier_lancement || 'aucun'} (${s.heures} h). Passages refusés depuis ${b.depuis} : ${detail}. Dernière raison : ${uneLigne(res.info, 200)}.`;
+    journal(`Pilote Évolution : ALERTE — ${titre}. ${constat}`);
+    let fiche = null;
+    try { fiche = autoAm.evolution?.({ titre, constat, proposition: 'Regarder ce qui tient la raison dominante (verrou d’intégration, charge, file next) et la libérer ; si c’est structurel, corriger la cause dans le code commun.', gravite: 'bloquant', signal: 'evolution-sans-lot', origine: 'serveur', prevenirFil: false })?.fiche || null; } catch {}
+    emit({ type: 'evolution' });
+    return { alerte: true, ...s, fiche };
+  }
   function passageBrut({ origine = 'routine' } = {}) {
     if (!actif()) return { ok: true, rien: true, info: 'boucle Évolution coupée (Réglages › Évolution)' };
     const r = R(), h = heureParis(maintenant()), nuit = h >= r.nuit[0] && h < r.nuit[1];
     // Cadence (06/12) : l'intervalle de jour part du dernier passage qui a lancé un chantier. Un passage vide (moteur libre,
     // rien à prendre, file pleine…) ne coûte plus une heure de plus au suivant.
     const dernier = etatLire('dernier_lancement');
-    if (!/^proprio|^test/.test(origine) && !nuit && dernier && !(etatLire('relances_base') || []).length && maintenant() - Date.parse(dernier) < r.intervalle_h * 3600e3 - 5 * 60e3) return { ok: true, rien: true, info: `prochain passage de jour dans ${Math.ceil((r.intervalle_h * 3600e3 - (maintenant() - Date.parse(dernier))) / 60e3)} min` };
+    // Places libres (08/12, fiche b913800a2d80) : avec plusieurs lots à la fois (simultanes > 1), l'intervalle de jour ne
+    // retient plus un passage tant qu'un lot tourne et qu'une place reste libre : la routine, la retente après charge et la
+    // fin d'un lot remplissent les places. Plafonds, file next, suite de nuit, quota et charge restent juges plus bas.
+    // Aucun lot en cours, ou toutes les places prises : l'intervalle s'applique comme avant (simultanes 1 inchangé).
+    const occupes = lotsOccupants().length, placesLibres = occupes > 0 && occupes < plafondSimult(r);
+    if (!/^proprio|^test/.test(origine) && !nuit && dernier && !placesLibres && !(etatLire('relances_base') || []).length && maintenant() - Date.parse(dernier) < r.intervalle_h * 3600e3 - 5 * 60e3) return { ok: true, rien: true, info: `prochain passage de jour dans ${Math.ceil((r.intervalle_h * 3600e3 - (maintenant() - Date.parse(dernier))) / 60e3)} min` };
     etatEcrire('dernier_passage', iso());
     try { tick(); } catch {}
     // File next plafonnée (03/12) : tant qu'elle est pleine, aucune nouvelle fiche (L’utilisateur est prévenu une fois). Elle est
@@ -762,15 +888,26 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     { const q = quotaEvo(); if (q.depasse) return { ok: true, rien: true, info: `part de quota d'Évolution dépassée (${resumeQuota(q)}) : pas de nouveau chantier` }; }
     // Charge du NAS (07/12) : charge lourde en cours (lourd.sh) ou charge au-dessus du seuil → pas de nouveau chantier ce
     // passage ; le suivant réessaie. Rien n'échoue.
-    { let e = null; try { e = charge?.etat?.(); } catch {} if (e && !e.libre) return { ok: true, rien: true, charge: true, info: `pas de nouveau chantier : ${e.raison}` }; }
-    // Intégration de next en cours (07/12, lot 14) : un lot lancé maintenant perdrait sa base quand next est refait. Même
-    // traitement qu'une charge lourde : rien n'échoue, la retente repasse toutes les 5 min.
-    { let e = null; try { e = integ?.etat?.(); } catch {} if (e?.en_cours) return { ok: true, rien: true, charge: true, integration: true, info: `pas de nouveau chantier : ${e.raison}` }; }
-    // Lots dont la base a disparu (next refait pendant le lot) : relancés UNE fois sur le next d'aujourd'hui, avant toute
-    // nouvelle fiche, dès que next est calme. Ils remplacent un lot perdu : pas de plafond en plus.
-    { const att = etatLire('relances_base') || []; if (att.length) { etatEcrire('relances_base', []); const lances = [];
-      for (const a of att) { const f = { ...ficheDe(a.fiche), id: a.fiche }; if (!f.titre) f.titre = a.titre || a.fiche; try { const x = lancerUn(f, { moteur: a.moteur || null }); etatEcrire(`relance_base:${x.lot}`, { de: a.lot, le: iso() }); journal(`Pilote Évolution : lot ${a.lot} relancé sur la nouvelle base de next (lot ${x.lot}, fiche ${a.fiche})`); lances.push({ ...x, relance_de: a.lot }); } catch (e) { journal(`Pilote Évolution : relance du lot ${a.lot} impossible (${e.message})`); } }
-      if (lances.length) return { ok: true, lances, relance_base: true }; } }
+    // Le CODAGE d'un lot n'est pas une charge lourde (09/12, fiche 006b7053202e) : seuls ses tests passent par lourd.sh. Un
+    // verrou tenu ne retient donc plus le lancement ; seule la charge moyenne du NAS le retient.
+    { let e = null; try { e = charge?.etat?.({ codage: true }); } catch {} if (e && !e.libre) return { ok: true, rien: true, charge: true, info: `pas de nouveau chantier : ${e.raison}` }; }
+    // Reprises de recalage avant les nouvelles fiches, dans les places disponibles.
+    { const att = etatLire('relances_base') || [];
+      const places = plafondSimult(r) - lotsOccupants().length;
+      if (att.length && places > 0) {
+        const lances = [];
+        for (const a of att.slice(0, places)) {
+          const f = { ...ficheDe(a.fiche), id: a.fiche };
+          if (!f.titre) f.titre = a.titre || a.fiche;
+          try {
+            const x = lancerUn(f, { moteur: a.moteur || null, reprise: a });
+            journal(`Pilote Évolution : lot ${a.lot} repris sur ${x.base} par le lot ${x.lot}`);
+            lances.push({ ...x, relance_de: a.lot });
+          } catch (e) { journal(`Pilote Évolution : reprise du lot ${a.lot} reportée (${e.message})`); }
+        }
+        if (lances.length) return { ok: true, lances, relance_base: true };
+      }
+    }
     if (r.fenetres) {
       // Mode essai (03/12) : plafond de la nuit ou de la journée EN COURS, chacune comptée à part.
       const f = fenetreEssai(maintenant(), r.nuit), plafond = f.nuit ? r.par_nuit : r.par_jour, periode = f.nuit ? 'cette nuit' : 'cette journée';
@@ -893,27 +1030,34 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     try { db.addMessage({ thread_id: l.thread_id, role: 'evenement', author: 'jacquard', content: `🔧 Vérification d'Évolution : aucun commit, fiche écartée par le chantier (« ${uneLigne(dit, 200)} ») — fiche « à vérifier », pas relancée` }); } catch {}
     return x;
   }
+  /** Tâche finie sans « fait » (bloque, alerte…) : si le dernier bilan du chantier écarte la fiche comme non reproduite et que
+   *  le chantier n'a aucun commit, la fiche passe « à vérifier » (videDejaCorrige), comme quand noter_amelioration a pu
+   *  l'écarter. Rend le lot mis à jour, ou null (échec normal). */
+  function nonReproduitSansCommit(l) {
+    if (l.groupe) return null;
+    let txt = ''; try { txt = db.raw.prepare(`SELECT content FROM messages WHERE thread_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 3`).all(l.thread_id).map(m => String(m.content || '')).join(String.fromCharCode(10)); } catch { return null; }
+    const dit = ecarteNonReproduit(txt); if (!dit) return null;
+    const n = l.branche ? tryGit(['rev-list', '--count', plageLog(l)]) : null;
+    if (n === null || String(n).trim() !== '0') return null;
+    return videDejaCorrige(l, { raison: `non reproduit (${dit})` });
+  }
   /** Base notée du lot si elle est bien un ancêtre de sa branche (sinon null : ancien lot ou base disparue). */
   const baseValide = (l, fin = l.branche) => (l?.base && fin && tryGit(['merge-base', '--is-ancestor', l.base, fin]) !== null ? l.base : null);
   /** Plage du diff d'un lot : base..fin (commits du chantier seulement) ; ancien lot sans base : next...fin. */
   const plage = (l, fin = l.branche) => { const b = baseValide(l, fin); return b ? `${b}..${fin}` : `next...${fin}`; };
-  /** Base notée mais plus dans next (next refait depuis le lancement) → raison du refus, sinon null. */
-  const baseHorsNext = l => (baseValide(l) && tryGit(['merge-base', '--is-ancestor', l.base, 'next']) === null
-    ? `la base du lot (${String(l.base).slice(0, 8)}) n'est plus dans next (next refait depuis le lancement) : le livrer y remettrait des commits retirés ; à refaire sur un chantier neuf` : null);
-  /**
-   * Base disparue (07/12, lot 14) : au lieu d'écarter le lot, il est relancé UNE fois sur un chantier neuf, au prochain
-   * passage où next est calme (retente dans 5 min). Le lot perdu passe « abandonne » : il ne compte pas comme un échec de la
-   * fiche. Un lot déjà relancé, ou d'un codage concurrent, garde l'échec net. → lot mis à jour, ou null (échec normal).
-   */
-  function relancerSurNouvelleBase(l, raison) {
-    if (l.groupe || etatLire(`relance_base:${l.id}`)) return null;
-    const x = majLot(l.id, { etat: 'abandonne', erreur: uneLigne(`${raison} — relancé une fois sur la nouvelle base de next`, 1000) });
+  /** Le chantier d'origine reste disponible pour la reprise du correctif. */
+  function relancerSurNouvelleBase(l, livraison) {
+    const { de, a, pointe } = livraison.recalage;
+    const raison = livraison.erreur;
+    const att = (etatLire('relances_base') || []).filter(x => x.fiche !== l.fiche);
+    etatEcrire('relances_base', [...att, { lot: l.id, fiche: l.fiche, titre: l.titre, moteur: l.moteur, branche: l.branche, base: de, pointe, raison, le: iso() }]);
+    const x = majLot(l.id, { etat: 'a_refaire', erreur: uneLigne(raison, 1000), livraison });
+    for (const id of parseJ(l.compose_de, [])) {
+      if (lot(id)?.etat === 'en_reserve') majLot(id, { etat: 'abandonne', erreur: `correctif conservé, repris via la composition ${l.id}` });
+    }
     sortirDeFile(l.id, raison);
-    const att = (etatLire('relances_base') || []).filter(a => a.fiche !== l.fiche);
-    etatEcrire('relances_base', [...att, { lot: l.id, fiche: l.fiche, titre: l.titre, moteur: l.moteur || null, le: iso() }]);
     annoterFiche(l.fiche, { etat: 'relance_base', lot: l.id, le: iso() });
-    journal(`Pilote Évolution : lot ${l.id} — base ${String(l.base).slice(0, 8)} sortie de next (next refait) : relancé une fois sur un chantier neuf, dès que next est calme`);
-    try { db.addMessage({ thread_id: l.thread_id, role: 'evenement', author: 'jacquard', content: `🔧 Vérification d'Évolution : next a été refait pendant ce lot ; il est relancé une fois sur un chantier neuf.` }); } catch {}
+    journal(`Pilote Évolution : lot ${l.id} — recalage de ${de} à ${a} à reprendre (${raison}), correctif conservé sur ${l.branche} à ${pointe}`);
     suivreRetente({ charge: true });
     return x;
   }
@@ -949,11 +1093,9 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     } finally {
       // La jonction node_modules d'abord (le lien seul, jamais sa cible) ; si elle résiste, on laisse le dossier plutôt que
       // de risquer un effacement récursif qui la traverserait.
-      const nm = join(d, 'node_modules');
-      try { if (existsSync(nm) && lstatSync(nm).isSymbolicLink()) unlinkSync(nm); } catch {}
-      let nmReste = true; try { lstatSync(nm); } catch { nmReste = false; }
-      if (!nmReste) { tryGit(['worktree', 'remove', '--force', d]); try { rmSync(d, { recursive: true, force: true }); } catch {} }
-      tryGit(['worktree', 'prune']);
+      // (server/retrait-chantier.mjs : git pour Windows vide la cible d'une jonction en retirant le worktree).
+      retirerChantier({ depot: root, dir: d, git: tryGit });
+      pruneSur({ cwd: root, journal: m => console.error('pilote évolution :', m) });
     }
   }
   /** Test déjà rouge avant le lot : une fiche à part (dédoublonnée par test), pour qu'il soit réparé sans bloquer les lots. */
@@ -979,10 +1121,26 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
   // redémarrage est repris au tick (audit du 03/12), au lieu de rester bloqué à vie.
   const enVerification = new Set();
   async function verifier(l) {
+    l = l && lot(l.id);
+    if (!l || !['travail','verification'].includes(l.etat)) return null;
     enVerification.add(Number(l.id));
     try { return await verifierBrut(l); } finally { enVerification.delete(Number(l.id)); }
   }
   const suiteVerif = x => { if (x?.etat === 'vert') return livrer(x); if (x?.etat === 'relecture') return lancerRelecture(x); return x; };
+  // Cache des tests verts (09/12) : clé = commit du chantier + base du lot ; valeur gardée dans evolution_etat (400 au plus).
+  function cleTestsVerts(l, dir) {
+    if (R().cache_tests === false) return null;
+    const sha = tryGit(['rev-parse', 'HEAD'], dir); if (!sha || !/^[0-9a-f]{40}$/.test(String(sha).trim())) return null;
+    const b = baseValide(l) || tryGit(['merge-base', 'next', l.branche]) || '';
+    return `${String(sha).trim()}|${String(b).trim()}`;
+  }
+  const dejaVert = (cle, t) => !!(cle && (etatLire('tests_verts') || {})[`${cle}|${t}`]);
+  function noterVert(cle, t) {
+    if (!cle) return;
+    const m = etatLire('tests_verts') || {}; m[`${cle}|${t}`] = iso();
+    const k = Object.keys(m); if (k.length > 400) for (const x of k.sort((a, b) => String(m[a]).localeCompare(String(m[b]))).slice(0, k.length - 400)) delete m[x];
+    etatEcrire('tests_verts', m);
+  }
   async function verifierBrut(l) {
     l = majLot(l.id, { etat: 'verification' });
     const dir = chantiers?.dirDe?.(l.thread_id);
@@ -995,12 +1153,25 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     // moment, groupe en test) ; les vérifier ou les livrer avec lui serait faux. Refus net, à refaire depuis next.
     { const b = baseValide(l); const fusions = b ? (tryGit(['rev-list', '--merges', `${b}..${l.branche}`]) || '').split('\n').filter(Boolean) : [];
       if (fusions.length) return echec(l, 'echec', `le chantier contient ${fusions.length} fusion(s) (${fusions.map(x => x.slice(0, 8)).join(', ')}) : il embarquerait des commits qui ne sont pas ceux du lot ; à refaire sur un chantier neuf`); }
-    // Base du lot sortie de next (next refait, groupe en test retiré) : livrer la branche y remettrait ces commits. Refus net.
-    // Une seule relance sur la nouvelle base (07/12, lot 14), puis échec net.
-    { const e = baseHorsNext(l); if (e) return relancerSurNouvelleBase(l, e) || echec(l, 'echec', e); }
+    if (l.base && !baseValide(l)) return echec(l, 'echec', 'la branche du chantier ne descend plus de sa base figée');
     const n = Number(String(brutN).trim());
     if (!n) { const fd = ficheDe(l.fiche); if (!l.groupe && ecarteParLeLot(l, fd)) { const x = videDejaCorrige(l, fd); if (x) return x; } return echec(l, 'vide', 'aucun commit dans le chantier'); }
     const fichiers = changes(l);
+    const preuveActive = R().preuve_avant_correctif !== false;
+    let testsLot = [];
+    if (preuveActive) {
+      const testsTouches = fichiers.filter(f => RE_FICHIER_TEST.test(f) && existsSync(join(dir, f)));
+      const ajoutes = new Set((tryGit(['diff', '--name-only', '--diff-filter=A', plage(l)]) || '').split('\n'));
+      const nouveaux = testsTouches.filter(f => ajoutes.has(f));
+      testsLot = nouveaux.length ? nouveaux : testsTouches;
+      if (!testsLot.length) return echec(l, 'echec', 'aucun test ajouté ou modifié par le lot : il faut une preuve avant correctif');
+      const plan = runner?.planFil?.lire(l.thread_id);
+      const ids = (plan?.items || []).flatMap(item => item.texte?.match(/^E\d+\b/) || []);
+      if (!ids.length) return echec(l, 'echec', 'liste initiale des exigences absente du plan');
+      const matrice = verifierMatrice(bilanCodeur(l), tryGit(['diff', '--no-color', '--no-ext-diff', '-U0', plage(l)]),
+        testsLot, parseJ(l.audit, {}).remarquesAttendues || [], ids);
+      if (matrice.length) return echec(l, 'echec', 'preuves du lot incomplètes : ' + matrice.join(' ; '));
+    }
     const { noyau } = separerNoyau(fichiers, [...motifsNoyau(protegeYaml()), ...NOYAU_EN_PLUS]);
     l = majLot(l.id, { fichiers });
     // Noyau touché (03/12) : plus de refus net. Le lot est vérifié jusqu'au bout comme les autres, puis il attend la carte
@@ -1023,12 +1194,18 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     // Échecs tolérés lus dans next (la référence), jamais dans le chantier : un lot ne peut pas se tolérer lui-même
     // (fichier du noyau depuis le 01/12, et tout ajout y est déjà refusé par affaiblitTests, E3).
     const connus = testsConnus(tryGit(['show', 'next:config/tests-connus.yaml']) || '');
+    // Cache des tests verts (09/12, fiche 006b7053202e) : le 09/12, test-securite.mjs a été rejoué une dizaine de fois par lot
+    // (reports, passes de relecture) sur le même code, le verrou lourd tenu à chaque fois. Un test vert sur le MÊME commit du
+    // chantier et la MÊME base n'est pas rejoué ; tout nouveau commit, ou une autre base, rejoue tout.
+    const empreinteVerte = cleTestsVerts(l, dir);
     for (const t of plan.tous) {
       if (!existsSync(join(dir, t))) { res.push({ test: t, ok: false, sortie: 'absent' }); break; }
+      if (dejaVert(empreinteVerte, t)) { res.push({ test: t, ok: true, duree_s: 0, cache: true }); continue; }
       const d0 = maintenant();
       const r = await lancerProc(process.execPath, ['--no-warnings', t], { cwd: dir, delai_s: R().delai_test_s, envPlus: { JACQUARD_INTEGRATION: '1' }, nom: `Pilote Évolution lot ${l.id} : ${t}` });
       if (r.occupe) return reporter(l, `NAS occupé par une autre charge lourde pendant ${t}`);
       const x = { test: t, ok: r.code === 0, duree_s: Math.round((maintenant() - d0) / 1000), fin: r.code === 0 ? '' : finDeSortie(r.sortie) };
+      if (x.ok) noterVert(empreinteVerte, t);
       if (!x.ok) x.cas = casEnEchec(r.sortie);
       res.push(x);
       if (x.ok) continue;
@@ -1047,19 +1224,26 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     // modifiée », deux fois) : les tests ajoutés ou modifiés par le lot sont rejoués sur sa BASE par
     // scripts/tester-avant-correctif.mjs ; ils doivent y échouer. Aucun test du lot, ou un test qui passe déjà sans le
     // correctif → échec, raison dans la fiche (la relecture ne reçoit que des lots prouvés).
-    if (R().preuve_avant_correctif !== false) {
-      // Tests NOUVEAUX du lot s'il en ajoute (un test existant seulement ajusté, fixture par ex., passe normalement sur la
-      // base) ; sinon ses tests modifiés.
-      const testsTous = fichiers.filter(f => RE_FICHIER_TEST.test(f) && existsSync(join(dir, f)));
-      const ajoutes = new Set((tryGit(['diff', '--name-only', '--diff-filter=A', plage(l)]) || '').split('\n').filter(Boolean));
-      const testsLot = testsTous.some(f => ajoutes.has(f)) ? testsTous.filter(f => ajoutes.has(f)) : testsTous;
-      if (!testsLot.length) return echec(l, 'echec', 'aucun test ajouté ou modifié par le lot : il faut un test qui échoue sans le correctif et passe avec (scripts/tester-avant-correctif.mjs)');
+    if (preuveActive) {
+      for (const test of testsLot) {
+        const mesure = res.find(x => x.test === test);
+        if (mesure && !mesure.ok) return echec(l, 'echec', 'test de preuve rouge avec le correctif : ' + test);
+        if (!mesure) {
+          const avec = await lancerProc(process.execPath, ['--no-warnings', test], { cwd: dir, delai_s: R().delai_test_s, envPlus: { JACQUARD_INTEGRATION: '1' }, nom: 'Test avec correctif : ' + test });
+          if (avec.occupe) return reporter(l, 'NAS occupé pendant le test avec correctif');
+          if (avec.code !== 0) return echec(l, 'echec', 'test de preuve rouge avec le correctif : ' + test);
+        }
+        const code = tryGit(['show', l.branche + ':' + test]);
+        if (code == null || assertionSurSource(code)) return echec(l, 'echec', 'test illisible ou assertion sur le source : ' + test);
+      }
       const b = baseValide(l) || tryGit(['merge-base', 'next', l.branche]);
       if (!b) return echec(l, 'echec', 'preuve avant correctif impossible : base du lot introuvable');
       if (!existsSync(join(dir, 'scripts', 'tester-avant-correctif.mjs'))) return echec(l, 'echec', 'preuve avant correctif impossible : scripts/tester-avant-correctif.mjs absent du chantier');
-      const r = await lancerProc(process.execPath, ['--no-warnings', 'scripts/tester-avant-correctif.mjs', ...testsLot, '--base', b], { cwd: dir, delai_s: R().delai_test_s, envPlus: { JACQUARD_INTEGRATION: '1' }, nom: `Pilote Évolution lot ${l.id} : preuve avant correctif` });
+      const clePreuve = `preuve-matrice-v1:${String(b).slice(0, 40)}:${testsLot.join(',')}`;
+      const r = dejaVert(empreinteVerte, clePreuve) ? { code: 0, sortie: '(déjà prouvée sur ce commit et cette base : pas rejouée)' } : await lancerProc(process.execPath, ['--no-warnings', 'scripts/tester-avant-correctif.mjs', ...testsLot, '--base', b], { cwd: dir, delai_s: R().delai_test_s, envPlus: { JACQUARD_INTEGRATION: '1' }, nom: `Pilote Évolution lot ${l.id} : preuve avant correctif` });
       if (r.occupe) return reporter(l, 'NAS occupé par une autre charge lourde pendant la preuve avant correctif');
       const preuve = { base: String(b).slice(0, 12), tests: testsLot, code: r.code, ok: r.code === 0, fin: finDeSortie(r.sortie) };
+      if (r.code === 0) noterVert(empreinteVerte, clePreuve);
       l = majLot(l.id, { tests: { ...parseJ(l.tests, {}), preuve } });
       if (r.code === 1) return echec(l, 'echec', `le test du lot passe déjà sans le correctif (rejoué sur la base ${preuve.base}) : il ne prouve pas la correction — ${preuve.fin}`);
       if (r.code !== 0) return echec(l, 'echec', `preuve avant correctif impossible (code ${r.code}) — ${preuve.fin}`);
@@ -1099,7 +1283,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     // Relecture croisée (03/12) : relecteurs d'autres moteurs que le codeur, en parallèle, par les fournisseurs du serveur.
     if (croiseeActive()) {
       let a0 = {}; try { a0 = JSON.parse(l.audit || '{}') || {}; } catch {}
-      const suite = a0.mode === 'croisee' ? { passe: a0.passe || 1, historique: a0.historique || [] } : { passe: 1, historique: [] };
+      const suite = a0.mode === 'croisee' ? { passe: a0.passe || 1, historique: a0.historique || [], remarquesAttendues: a0.remarquesAttendues || [] } : { passe: 1, historique: [] };
       return majLot(l.id, { etat: 'relecture', audit: { mode: 'croisee', statut: 'a_lancer', ...suite } });
     }
     if (!R().relecture || !lancerAudit) return majLot(l.id, { etat: 'vert', audit: { saute: true } });
@@ -1123,7 +1307,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
    *   remarques fusionnées, puis échec « à voir avec l’utilisateur » ; aucun relecteur joignable → nouvel essai plus tard, puis échec.
    */
   async function relectureCroisee(id) {
-    let l = lot(id); if (!l || l.etat !== 'relecture' || enRelecture.has(l.id)) return null;
+    let l = lot(id); if (!actif() || !l || filSuspendu(l.thread_id) || l.etat !== 'relecture' || enRelecture.has(l.id)) return null;
     let a; try { a = JSON.parse(l.audit || '{}') || {}; } catch { a = {}; }
     // « en_cours » sans relecture vivante dans ce processus (redémarrage pendant l'appel) : repris après delai_s (audit du 03/12).
     const perime = a.statut === 'en_cours' && (!a.le || maintenant() - Date.parse(a.le) > RC().delai_s * 1000);
@@ -1142,8 +1326,11 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
       const taille = classerLot({ fichiers, lignes: lignesDiff(diff), noyau, reglages: rc });
       const codeur = codeurDe(l);
       let q = {}; try { q = quotaEvo(true) || {}; } catch {}
-      const choix = choisirRelecteurs({ codeur: codeur.selection, taille: taille.taille, quotaDepasse: !!q.depasse, reglages: rc, types: typesFournisseurs() });
+      const disponibles = fournisseursActifs();
+      const choix = choisirRelecteurs({ codeur: disponibles ? (codeur.modele_exact || codeur.selection) : codeur.selection, taille: taille.taille, quotaDepasse: !!q.depasse, reglages: rc, types: typesFournisseurs(), fournisseursActifs: disponibles,
+        admissible: sel => !moteursDuRole || moteursDuRole('verification', [sel], false).length > 0 });
       if (choix.mode === 'reduit') journal(`Pilote Évolution : relecture du lot ${l.id} en mode réduit (part de quota d'Évolution dépassée) : ${choix.relecteurs.join(', ')}`);
+      if (choix.mode === 'meme_famille') journal(`Pilote Évolution : lot ${l.id}, ${choix.raisons[0]} (${choix.relecteurs.join(', ')})`);
       const f = retours?.lireFiche?.(l.fiche) || (autoAm.fiches?.() || []).find(x => x.id === l.fiche) || { id: l.fiche, titre: l.titre };
       // Exigences cochées par le codeur (08/12) : une exigence NON FAIT sans raison acceptable renvoie le lot au codeur
       // avant la relecture (qui ne paie pas pour un lot incomplet), dans la limite des secondes passes.
@@ -1157,8 +1344,14 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
             decision: { raison: `exigence(s) ${manquantes.map(e => e.id).join(', ')} non faite(s) d'après ton propre bilan` } });
       }
       const r = await relireLot({ relecteurs: choix.relecteurs, secours: choix.secours, effort: choix.effort, diff, reglages: rc, codeur: codeur.selection,
-        fiche: { id: l.fiche, titre: f.titre || l.titre, constat: f.constat, proposition: f.proposition, exigences: exig.length ? exig.map(e => `${e.id} : ${e.etat === 'fait' ? 'FAIT' : e.etat === 'non_fait' ? 'NON FAIT' : 'ÉCARTÉE'} — ${e.texte}`).join('\n') : '' },
-        appeler: o => appelerMoteur({ ...o, run: { thread_id: l.thread_id, project_id: PROJET, kind: 'relecture_croisee' } }) });
+        fiche: { id: l.fiche, titre: f.titre || l.titre, constat: f.constat, proposition: f.proposition, suiviRemarques: (a.remarquesAttendues || []).map((texte, i) => ({ texte, preuve: bilan.split('\n').find(ligne => ligne.startsWith(`R${i + 1} :`)) || '' })), exigences: exig.length ? exig.map(e => `${e.id} : ${e.etat === 'fait' ? 'FAIT' : e.etat === 'non_fait' ? 'NON FAIT' : 'ÉCARTÉE'} — ${e.texte}`).join('\n') : '' },
+        appeler: o => actif() && !filSuspendu(l.thread_id)
+          ? appelerMoteur({ ...o, run: { thread_id: l.thread_id, project_id: PROJET, kind: 'relecture_croisee' } })
+          : { ok: false, avantAppel: true, raison: 'relecture en pause' } });
+      if (lot(id)?.etat !== 'relecture') return null;
+      if (r.decision.etat === 'indisponible' && (!actif() || filSuspendu(l.thread_id))) {
+        return majLot(id, { audit: { ...a, statut: 'a_lancer' } });
+      }
       const ret = retenuesParMoteur(r.fusion);
       const relecteurs = r.resultats.map(x => ({ moteur: x.moteur, statut: x.statut, raison: x.raison || null, modele_exact: x.modele_exact || null, preuve_modele: x.preuve_modele || null, debut: x.debut, fin: x.fin, remarques: x.remarques.slice(0, 20), retenues: (ret[x.moteur] || []).length }));
       const passe = a.passe || 1;
@@ -1210,8 +1403,9 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
   function secondePasse(l, audit, r) {
     const passe = (audit.passe || 1) + 1;
     const consigne = consigneSecondePasse({ fusion: r.fusion, decision: r.decision, passe, lot: l.id, fiche: l.fiche });
+    if (!actif() || filSuspendu(l.thread_id)) return majLot(l.id, { audit: { ...audit, statut: 'seconde_passe_en_attente', fusion: r.fusion, raison_reprise: r.decision.raison } });
     const t = db.createTask({ project_id: PROJET, thread_id: l.thread_id, titre: `Évolution (seconde passe) : ${uneLigne(l.titre, 90)}`.slice(0, 120), consigne, origine: `pilote-evolution:${l.fiche}:passe-${passe}`, role: R().role, max_essais: R().max_essais });
-    const x = majLot(l.id, { etat: 'travail', task_id: t.id, audit: { ...audit, statut: 'seconde_passe', passe } });
+    const x = majLot(l.id, { etat: 'travail', task_id: t.id, audit: { ...audit, statut: 'seconde_passe', passe, remarquesAttendues: r.fusion.filter(x => x.classe !== 'extension').map(x => x.texte) } });
     journal(`Pilote Évolution : lot ${l.id} à revoir par la relecture croisée → seconde passe du codeur (tâche #${t.id}, ${r.fusion.length} remarque(s) fusionnée(s))`);
     try { db.addMessage({ thread_id: l.thread_id, role: 'evenement', author: 'jacquard', content: `🔁 Relecture croisée : à revoir — seconde passe demandée (${r.fusion.length} remarque(s)).` }); } catch {}
     emit({ type: 'task', task: t });
@@ -1219,7 +1413,10 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     return x;
   }
   async function lancerRelecture(l) {
+    l = l && lot(l.id);
+    if (!actif() || l?.etat !== 'relecture' || filSuspendu(l.thread_id)) return null;
     let a; try { a = JSON.parse(l.audit || '{}'); } catch { a = {}; }
+    if (a.statut === 'seconde_passe_en_attente') return secondePasse(l, a, { fusion: a.fusion, decision: { raison: a.raison_reprise } });
     if (a.mode === 'croisee') { relectureCroisee(l.id).catch(e => journal(`Pilote Évolution : ${e.message}`)); return l; } // hors de la file des tests
     if (a.statut !== 'a_lancer') return null;
     const fichiers = JSON.parse(l.fichiers || '[]');
@@ -1350,25 +1547,28 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     enFile(() => verifier(lot(l3.id)).then(suiteVerif)).catch(e => journal(`Pilote Évolution : composition ${l3.id} (${e.message})`));
     return false;
   }
-  /** 3e chantier : les fichiers choisis repris de chaque chantier source (git checkout <branche> -- <fichier>), un commit. */
+  /** 3e chantier : appliquer les changements retenus sur sa base figée, puis les commiter ensemble. */
   function composer(groupe, verts, plan) {
     const src = verts[0];
-    let th, dir;
-    try { th = db.createThread({ project_id: PROJET, title: `Évolution · composition · ${uneLigne(src.titre, 50)}`.slice(0, 70), kind: 'tache' }); dir = chantiers?.assurer?.(th.id)?.dir; } catch (e) { journal(`Pilote Évolution : composition impossible (${e.message})`); return null; }
+    let th, dir, base;
+    try { th = db.createThread({ project_id: PROJET, title: `Évolution · composition · ${uneLigne(src.titre, 50)}`.slice(0, 70), kind: 'tache' }); const chantier = chantiers?.assurer?.(th.id, { fige: true }); dir = chantier?.dir; base = chantier?.base || null; } catch (e) { journal(`Pilote Évolution : composition impossible (${e.message})`); return null; }
     if (!dir) return null;
     const parLot = new Map(verts.map(x => [x.id, x]));
     try {
       for (const p of plan.parties) {
-        const b = parLot.get(p.lot)?.branche; if (!b) throw new Error(`branche du lot ${p.lot} introuvable`);
-        if (tryGit(['cat-file', '-e', `${b}:${p.fichier}`], dir) === null) git(['rm', '-q', '--ignore-unmatch', '--', p.fichier], dir);
-        else git(['checkout', b, '--', p.fichier], dir);
+        const source = parLot.get(p.lot);
+        if (!source?.branche) throw new Error(`branche du lot ${p.lot} introuvable`);
+        const options = { cwd: dir, env, windowsHide: true, timeout: 120000 };
+        const diff = execFileSync('git', ['--literal-pathspecs', 'diff', '--binary', '--no-renames',
+          '--no-color', '--no-ext-diff', '--no-textconv', plage(source), '--', p.fichier], options);
+        if (!diff.length) throw new Error(`correctif du lot ${p.lot} absent pour ${p.fichier}`);
+        execFileSync('git', ['apply', '--3way', '--index', '-'], { ...options, input: diff, stdio: ['pipe', 'pipe', 'pipe'] });
       }
-      git(['add', '-A'], dir);
       const msg = [`Évolution : composition des chantiers concurrents (fiche ${src.fiche})`, '', ...plan.parties.map(p => `- ${p.fichier} ← lot ${p.lot} (${p.moteur}) : ${p.raison}`)].join('\n');
       git(['commit', '-q', '-m', msg], dir);
     } catch (e) { journal(`Pilote Évolution : composition du groupe ${groupe} impossible (${uneLigne(e.message, 160)})`); return null; }
-    const id = Number(db.raw.prepare(`INSERT INTO evolution_lots(fiche, titre, thread_id, task_id, etat, branche, groupe, moteur, compose_de, cree_le, maj_le) VALUES (?, ?, ?, NULL, 'verification', ?, ?, 'composition:', ?, ?, ?)`)
-      .run(src.fiche, `${src.titre} (composition)`.slice(0, 140), th.id, brancheDe(th.id), groupe, JSON.stringify(verts.map(x => x.id)), iso(), iso()).lastInsertRowid);
+    const id = Number(db.raw.prepare(`INSERT INTO evolution_lots(fiche, titre, thread_id, task_id, etat, branche, groupe, moteur, compose_de, base, cree_le, maj_le) VALUES (?, ?, ?, NULL, 'verification', ?, ?, 'composition:', ?, ?, ?, ?)`)
+      .run(src.fiche, `${src.titre} (composition)`.slice(0, 140), th.id, brancheDe(th.id), groupe, JSON.stringify(verts.map(x => x.id)), base, iso(), iso()).lastInsertRowid);
     journal(`Pilote Évolution : groupe ${groupe} composé dans le lot ${id} (${plan.parties.map(p => `${p.fichier} ← ${p.moteur}`).join(', ')})`);
     emit({ type: 'thread', thread: th });
     return lot(id);
@@ -1377,6 +1577,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     // Idempotent (audit du 03/12) : seul un lot « vert » se livre ; un lot déjà « livre » (ou autre) n'est jamais repris,
     // ni écrasé en « vide » par un second appel en file.
     l = lot(l?.id); if (!l || l.etat !== 'vert') return null;
+    if (filSuspendu(l.thread_id)) return l;
     // Lot noyau sans accord de l’utilisateur : préparé (résumé, « assouplit le garde »), il attend la carte de la semaine.
     const nk = noyauDe(l);
     if (nk.fichiers?.length && !nk.accord) return preparerProposition(l);
@@ -1387,8 +1588,10 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
       const pointe = tryGit(['rev-parse', l.branche]);
       if (!nk.commit || !pointe || pointe !== nk.commit) return reverifier(l, `la branche a changé depuis la carte (${String(nk.commit || '?').slice(0, 8)} → ${String(pointe || '?').slice(0, 8)})`);
     }
-    // Une seule relance sur la nouvelle base (07/12, lot 14), puis échec net.
-    { const e = baseHorsNext(l); if (e) return relancerSurNouvelleBase(l, e) || echec(l, 'echec', e); }
+    const base = baseValide(l);
+    if (l.base && !base) return echec(l, 'echec', 'la branche du chantier ne descend plus de sa base figée');
+    if (nk.accord && base && tryGit(['merge-base', '--is-ancestor', base, 'next']) === null)
+      return echec(l, 'echec', 'la base du commit accepté n’est plus dans next : nouvel accord nécessaire après recalage');
     // Lots d'autres fils dans la file next (07/12) : ils ne prennent plus les places du Pilote, mais un VRAI conflit (mêmes
     // fichiers) garde ce lot « vert » sans le livrer ; il occupe alors une place du Pilote et repasse au tick suivant.
     { const c = conflitFile(l); if (c) {
@@ -1396,15 +1599,34 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
       if (l.erreur !== raison) { majLot(l.id, { erreur: raison }); journal(`Pilote Évolution : lot ${l.id} pas livré, ${raison}`); }
       return lot(l.id);
     } }
-    const r = await chantiers.livrer(l.thread_id, { note: `Évolution, fiche ${l.fiche} : ${uneLigne(l.titre, 120)}`, ...(nk.accord ? { commit: nk.commit } : {}) });
+    const attendreIntegration = () => {
+      const courant = lot(l.id);
+      if (courant?.etat !== 'vert') return 'le lot a changé d’état';
+      if (!actif() && !noyauDe(courant).accord) return 'Pilote Évolution en pause';
+      if (filSuspendu(courant.thread_id)) return 'fil du lot arrêté ou en pause';
+      return attenteLivraison(courant.thread_id);
+    };
+    const attente = attendreIntegration();
+    const r = attente ? { reporte: true, erreur: attente } : await chantiers.livrer(l.thread_id, {
+      note: `Évolution, fiche ${l.fiche} : ${uneLigne(l.titre, 120)}`,
+      attendreIntegration, ...(nk.accord ? { commit: nk.commit } : { base, verifierRecalage: relancerTests }),
+    });
+    if (r.reporte) {
+      if (lot(l.id)?.etat !== 'vert') return lot(l.id);
+      const erreur = `intégration reportée : ${r.erreur}`;
+      if (l.erreur !== erreur) { journal(`Pilote Évolution : lot ${l.id} — ${erreur}`); return majLot(l.id, { erreur }); }
+      return l;
+    }
+    if (!r.ok && r.recalage) return relancerSurNouvelleBase(l, r);
     if (nk.accord && r.bouge) return reverifier(l, r.erreur || 'la branche a changé au moment de la livraison');
     if (!r.ok) return echec(l, 'echec', `livraison dans next : ${r.erreur || 'refusée'}`, { livraison: r });
     if (r.rien) return echec(l, 'vide', 'rien à livrer', { livraison: r });
-    const commit = tryGit(['rev-parse', 'next']) || r.next_apres;
+    const commit = r.next_apres && (tryGit(['rev-parse', '--verify', `${r.next_apres}^{commit}`]) || r.next_apres);
     try { integ?.connu?.(commit); } catch {} // sa propre livraison n'est pas une intégration (07/12)
     suivre(l.fiche, { statut: 'fait', commit, thread_id: l.thread_id });
     annoterFiche(l.fiche, { etat: 'livre', commit: String(commit).slice(0, 12), le: iso() });
-    const x = majLot(l.id, { etat: 'livre', livraison: r });
+    if (r.recalage) journal(`Pilote Évolution : lot ${l.id} recalé de ${r.recalage.de} à ${r.recalage.a}`);
+    const x = majLot(l.id, { etat: 'livre', erreur: null, livraison: { ...r, commit } });
     entrerDansFile(x); // file next : seulement maintenant que le lot est dans next (audit du 03/12)
     if (l.compose_de) for (const i of parseJ(l.compose_de, [])) majLot(i, { etat: 'abandonne', erreur: `codage concurrent : parties reprises dans la composition (lot ${l.id})` });
     if (l.compose_de) { try { const c = parseJ(lot(l.id).contributions, {}); enregistrerContributions(classement, { tache: 'code', project_id: PROJET, thread_id: l.thread_id, contributions: (c.code || []).map(y => ({ moteur: y.moteur, modele_exact: y.modele_exact, parties: (y.parties_gardees || []).length })) }); } catch {} }
@@ -1479,7 +1701,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     majLot(l.id, { noyau: { ...reste, accord_perime: accord ? { ...accord, commit, raison: uneLigne(raison, 200) } : null } });
     journal(`Pilote Évolution : lot noyau ${l.id} NON livré : ${raison} ; l'accord ne vaut que pour le commit accepté, le lot est revérifié et reviendra à la carte suivante`);
     try { const t = filMiseEnService(); const m = db.addMessage({ thread_id: t.id, role: 'assistant', author: 'jacquard', content: `🔧 Noyau : lot ${l.id} **non livré** malgré ton accord : ${uneLigne(raison, 200)}. L'accord ne valait que pour le commit montré ; le lot est revérifié et reviendra à la carte suivante.` }); emit({ type: 'message', thread_id: t.id, project_id: PROJET, message: m }); } catch {}
-    const x = await verifier(lot(l.id));
+    const x = await verifier(majLot(l.id, { etat: 'verification' }));
     if (x?.etat === 'vert') return livrer(x);
     if (x?.etat === 'relecture') return lancerRelecture(x);
     return x;
@@ -1618,7 +1840,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     enFile(() => noyauHebdo()).catch(e => journal(`Pilote Évolution (carte noyau) : ${e.message}`));
     for (const l of lotsActifs()) {
       if (l.etat === 'banc') lireBanc(l);
-      else if (l.etat === 'relecture') { const x = lot(l.id); let a = {}; try { a = JSON.parse(x.audit || '{}') || {}; } catch {} if (a.mode === 'croisee') relectureCroisee(x.id).catch(e => journal(`Pilote Évolution : ${e.message}`)); else if (x.audit_task) lireVerdict(x); else enFile(() => lancerRelecture(lot(l.id))); }
+      else if (l.etat === 'relecture') { const x = lot(l.id); let a = {}; try { a = JSON.parse(x.audit || '{}') || {}; } catch {} if (a.statut === 'seconde_passe_en_attente') enFile(() => lancerRelecture(lot(l.id))); else if (a.mode === 'croisee') relectureCroisee(x.id).catch(e => journal(`Pilote Évolution : ${e.message}`)); else if (x.audit_task) lireVerdict(x); else enFile(() => lancerRelecture(lot(l.id))); }
       else if (l.etat === 'vert') enFile(() => livrer(lot(l.id)));
       else if (l.etat === 'verification' || (l.etat === 'travail' && !l.task_id && l.compose_de)) {
         // Vérification interrompue (redémarrage) ou composition reportée (NAS occupé) : reprise après un délai (audit du 03/12).
@@ -1641,7 +1863,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     const r = R();
     if (r.enchainer_nuit === false || !actif() || !r.nuit) return null;
     const h = heureParis(maintenant()); if (!(h >= r.nuit[0] && h < r.nuit[1])) return null;
-    if (lotsOccupants().length >= (Number(r.simultanes) || 1)) return null;
+    if (lotsOccupants().length >= plafondSimult(r)) return null;
     if (maintenant() - dernierEnchainement < 4 * 60e3) return null;
     dernierEnchainement = maintenant();
     return passage({ origine: 'enchainement' });
@@ -1649,7 +1871,13 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
   function surTache(t) {
     const l = db.raw.prepare(`SELECT * FROM evolution_lots WHERE task_id = ? AND etat = 'travail'`).get(t.id);
     if (l) {
-      if (t.etat === 'fait') return enFile(() => verifier(lot(l.id)).then(x => { if (x?.etat === 'vert') return livrer(x); if (x?.etat === 'relecture') return lancerRelecture(x); return x; }));
+      if (t.etat === 'fait') return enFile(() => {
+        const actuel = lot(l.id);
+        if (actuel?.etat !== 'travail' || actuel.task_id !== t.id) return null;
+        return verifier(actuel).then(suiteVerif);
+      });
+      // Bilan « non reproduit » sans commit (09/12) : fiche « à vérifier », pas un échec ni « à voir avec l’utilisateur ».
+      { const x = nonReproduitSansCommit(l); if (x) return x; }
       return echec(l, 'echec', `la tâche s'est terminée « ${t.etat} »`);
     }
     const r = db.raw.prepare(`SELECT * FROM evolution_lots WHERE audit_task = ? AND etat = 'relecture'`).get(t.id);
@@ -1657,7 +1885,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     return null;
   }
   runner?.bus?.on?.('ev', ev => { if (ev?.type === 'task' && ev.task && ['fait', 'bloque', 'alerte', 'annule'].includes(ev.task.etat)) { try { surTache(ev.task); } catch (e) { journal(`Pilote Évolution : ${e.message}`); } } });
-  let minuteur = null;
+  let minuteur = null, veille = null;
   /**
    * Zombies (01/12, au démarrage) : un lot « travail » dont la tâche est encore « à faire » (ou « en cours » sans fil au
    * travail), alors que la boucle est COUPÉE et que le chantier est déjà dans next (branche fusionnée), ne partira jamais :
@@ -1674,6 +1902,7 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
       if (!t) continue;
       const vivant = !!(t.thread_id && (runner?.running?.has?.(t.thread_id) || db.raw.prepare(`SELECT 1 FROM orch_file WHERE thread_id = ?`).get(t.thread_id)));
       if (!(t.etat === 'a_faire' || (t.etat === 'en_cours' && !vivant))) continue;
+      if (l.base && l.branche && tryGit(['rev-parse', l.branche]) === l.base) continue; // Aucun commit depuis la création du chantier.
       if (!l.branche || tryGit(['merge-base', '--is-ancestor', l.branche, 'next']) === null) continue; // pas (encore) dans next
       const raison = 'faite ailleurs : Pilote Évolution coupé et chantier déjà dans next (rangée au démarrage)';
       majLot(l.id, { etat: 'fait_ailleurs', erreur: raison });            // d'abord le lot : surTache ne le reprend plus
@@ -1687,25 +1916,68 @@ Codage concurrent : un autre moteur code la même fiche dans un autre chantier. 
     return ranges;
   }
 
-  function demarrer(ms = 5 * 60e3) { if (minuteur) return; minuteur = setInterval(() => { try { tick(); } catch (e) { journal(`Pilote Évolution : ${e.message}`); } try { enchainerNuit(); } catch (e) { journal(`Pilote Évolution : enchaînement de nuit (${e.message})`); } try { retenterApresCharge(); } catch (e) { journal(`Pilote Évolution : retente après charge (${e.message})`); } }, ms); minuteur.unref?.(); }
-  const arreter = () => { clearInterval(minuteur); minuteur = null; };
+  function demarrer(ms = 5 * 60e3) { if (minuteur) return; minuteur = setInterval(() => { try { tick(); } catch (e) { journal(`Pilote Évolution : ${e.message}`); } try { enchainerNuit(); } catch (e) { journal(`Pilote Évolution : enchaînement de nuit (${e.message})`); } try { retenterApresCharge(); } catch (e) { journal(`Pilote Évolution : retente après charge (${e.message})`); } }, ms); veille = setInterval(() => { try { retenterSiLibre(); } catch (e) { journal(`Pilote Évolution : retente dès libération (${e.message})`); } }, Math.max(5, Number(R().retente_libre_s) || 30) * 1000); veille.unref?.(); minuteur.unref?.(); }
+  const arreter = () => { clearInterval(minuteur); minuteur = null; clearInterval(veille); veille = null; };
 
   // ------------------------------------------------------------------ Interrupteur, état, garde de livrer_chantier
   function regler({ actif: a } = {}) { if (typeof a !== 'boolean') throw new Error('actif : true ou false'); etatEcrire('interrupteur', { actif: a, le: iso() }); journal(`Pilote Évolution : boucle ${a ? 'activée' : 'coupée'} par l’utilisateur`); emit({ type: 'evolution' }); return etat(); }
   /** livrer_chantier par l'agent d'un lot du Pilote : seulement une fois le lot vérifié (vert). → null ou message de refus. */
   function refusLivraison(th) { const l = lotDuFil(th); if (!l || ['vert', 'livre'].includes(l.etat)) return null; return `ce chantier appartient au Pilote Évolution (lot ${l.id}, état « ${l.etat} ») : Jacquard le vérifie (tests ciblés, garde, essai de démarrage, banc, relecture) et le livre lui-même. Termine ton bilan sans livrer.`; }
+  function etatLot(th) {
+    const l = lotDuFil(th);
+    if (!l) return null;
+    const tests = parseJ(l.tests, {})?.resultats || [], livraison = parseJ(l.livraison, {});
+    return { lot: l.id, etat: l.etat, tests: { total: tests.length, verts: tests.filter(t => t.ok).length,
+      rouges: tests.filter(t => !t.ok && !t.preexistant).length, rouges_preexistants: tests.filter(t => t.preexistant).length },
+      relecture: etatRelecture(parseJ(l.audit, {})), commit_livre: l.etat === 'livre' ? livraison?.commit || livraison?.next_apres || null : null };
+  }
+  async function livrerDepuisFil(th) {
+    const l = lotDuFil(th);
+    if (!l) return null;
+    return enFile(async () => {
+      const courant = lotDuFil(th);
+      if (courant?.id !== l.id) return { ok: false, erreur: 'le lot du fil a changé' };
+      if (courant.etat === 'livre') return { ok: true, rien: true, deja_livre: true, ...etatLot(th) };
+      const refus = refusLivraison(th);
+      if (refus) return { ok: false, erreur: refus, ...etatLot(th) };
+      if (!actif()) return { ok: false, reporte: true, erreur: 'Pilote Évolution en pause', ...etatLot(th) };
+      if (filSuspendu(th)) return { ok: false, reporte: true, erreur: 'fil du lot arrêté ou en pause', ...etatLot(th) };
+      await livrer(courant);
+      const x = lotDuFil(th);
+      if (x?.etat === 'livre') return { ...parseJ(x.livraison, {}), ok: true, ...etatLot(th) };
+      return { ok: false, reporte: x?.etat === 'vert', erreur: x?.erreur || `lot en état « ${x?.etat} »`, ...etatLot(th) };
+    });
+  }
+  /**
+   * Travail restant d'Évolution (09/12, veille des Pilotes) : fiches ouvertes que le Pilote prendrait (mêmes filtres que le
+   * passage : essai, échecs, lots en cours) et lots non terminés. La veille des Pilotes s'en sert quand le plan du fil est
+   * fini mais que la file ne l'est pas : un Pilote qui coche « fait » sur un plan court ne coupe plus la boucle.
+   */
+  function travailRestant() {
+    const r = R();
+    let fiches = []; try { fiches = (autoAm.fiches?.() || []).filter(f => !r.essai?.actif || ficheEssai(f)); } catch {}
+    let lots = []; try { lots = lotsActifs(); } catch {}
+    let n = 0; try { n = choisirFiches(fiches, { enCours: new Set(lots.map(l => l.fiche)), echecs: echecsDe(), max_echecs: r.max_echecs, n: 1e6 }).length; } catch {}
+    let libres = 0; try { libres = Math.max(0, plafondSimult(r) - lotsOccupants().length); } catch {}
+    return { projet: PROJET, actif: actif(), fiches: n, lots: lots.length, libres };
+  }
   function etat() {
     const r = R();
+    const taches = runner?.tachesActives?.();
+    const actives = new Set(taches?.actives);
+    const enFile = new Set(taches?.file);
+    const travaux = lotsActifs().filter(l => l.etat === 'travail');
     const lots = db.raw.prepare(`SELECT id, fiche, titre, thread_id, task_id, etat, erreur, cree_le, maj_le, tests, banc, audit FROM evolution_lots ORDER BY id DESC LIMIT 30`).all().map(l => {
       let t = null, b = null; try { t = JSON.parse(l.tests || 'null'); } catch {} try { b = JSON.parse(l.banc || 'null'); } catch {}
-      return { ...l, tests: t ? { n: t.resultats?.length || 0, rouges: (t.resultats || []).filter(x => !x.ok).map(x => x.test) } : null, banc: b ? { statut: b.statut, captures: b.captures || [] } : null, audit: undefined };
+      return { ...l, attente_tache: l.etat === 'travail' && enFile.has(l.task_id) ? taches.raisons?.[l.task_id] || 'En attente d’une place' : null, tests: t ? { n: t.resultats?.length || 0, rouges: (t.resultats || []).filter(x => !x.ok).map(x => x.test) } : null, banc: b ? { statut: b.statut, captures: b.captures || [] } : null, audit: undefined };
     });
-    return { actif: actif(), reglages: { plafond_jour: r.plafond_jour, simultanes: r.simultanes, simultanes_max: plafondSimult(r), ...(r.fenetres ? { par_nuit: r.par_nuit, par_jour: r.par_jour } : {}), intervalle_h: r.intervalle_h, nuit: r.nuit, max_echecs: r.max_echecs }, lances_24h: lancesJour(), lances_nuit: lancesNuit(), nuits_essai: etatLire('nuits_essai') || [], dernier_passage_nuit: etatLire('dernier_passage_nuit'), en_cours: lotsOccupants().length,
-      dernier_passage: etatLire('dernier_passage'), fil_mise_en_service: etatLire('fil_mise_en_service'),
+    return { actif: actif(), reglages: { plafond_jour: r.plafond_jour, simultanes: plafondSimult(r), simultanes_max: plafondSimult(r), ...(r.fenetres ? { par_nuit: r.par_nuit, par_jour: r.par_jour } : {}), intervalle_h: r.intervalle_h, nuit: r.nuit, max_echecs: r.max_echecs }, lances_24h: lancesJour(), lances_nuit: lancesNuit(), nuits_essai: etatLire('nuits_essai') || [], dernier_passage_nuit: etatLire('dernier_passage_nuit'), en_cours: lotsOccupants().length,
+      lots_au_travail: travaux.filter(l => actives.has(l.task_id)).length, lots_en_file: travaux.filter(l => enFile.has(l.task_id)).length,
+      dernier_passage: etatLire('dernier_passage'), fil_mise_en_service: etatLire('fil_mise_en_service'), sans_lot: (() => { try { return sansLot(); } catch { return null; } })(),
       suite_nuit: (() => { try { return suiteNuit.etat(); } catch { return null; } })(),
       quota: (() => { try { const q = quotaEvo(); return { part: q.part, part_max: q.part_max, jetons: q.jetons, total: q.total, fenetre_jours: q.fenetre_jours, pause: !!etatLire('quota_pause'), resume: resumeQuota(q) }; } catch { return null; } })(), deploiement: 'sur « ok next » de l’utilisateur (mise en service seule : proposition noyau P2)',
       noyau: { pretes: propositionsPretes().length, demande: etatLire('noyau_demande')?.demande || null, dernier_envoi: etatLire('noyau_dernier_envoi'), reglage: NH(), dans_next: etatLire('noyau_dans_next') }, lots };
   }
 
-  return { quotaMesure: () => quotaEvo(true), enchainerNuit, retenterApresCharge, reconcilierFileNext, relancerTests, aRefaire, passage, routines, tick, surTache, verifier, livrer, lancerLot, noyauHebdo, propositionsPretes, proposerMiseEnService, calculerResume, faitsRelecture, refusLivraison, lotDuFil, regler, etat, actif, demarrer, arreter, lot, rangerZombies, lancerProc, essaiCopie: essai, relectureCroisee, resoudreGroupe };
+  return { travailRestant, quotaMesure: () => quotaEvo(true), enchainerNuit, retenterApresCharge, retenterSiLibre, sansLot, reconcilierFileNext, relancerTests, aRefaire, passage, routines, tick, surTache, verifier, livrer, lancerLot, noyauHebdo, propositionsPretes, proposerMiseEnService, calculerResume, faitsRelecture, refusLivraison, livrerDepuisFil, etatLot, attenteLivraison, lotDuFil, regler, etat, actif, demarrer, arreter, lot, rangerZombies, lancerProc, essaiCopie: essai, relectureCroisee, resoudreGroupe };
 }

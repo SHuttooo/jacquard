@@ -13,7 +13,7 @@ const vrai = (v, nom, detail = '') => { if (v) { ok++; console.log(`  ok   ${nom
 const dir = mkdtempSync(join(tmpdir(), 'retente-lourd-'));
 const MIN = 60e3;
 let n = 0;
-function monter({ filePleine = () => false } = {}) {
+function monter({ filePleine = () => false, plus = {} } = {}) {
   const db = openDb(join(dir, `p${n++}.db`));
   if (!db.getProject('jacquard-next')) db.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution' });
   const fiches = ['ddddddddddd1', 'ddddddddddd2'].map((id, i) => ({ id, gravite: 'genant', titre: `Défaut ${i + 1} à corriger dans le panneau`, statut: 'nouveau', occurrences: 1 }));
@@ -24,7 +24,7 @@ function monter({ filePleine = () => false } = {}) {
   const P = createPiloteEvolution({ db, runner: rp, autoAm, root: dir, chantiers: { assurer: () => null }, charge: { etat: () => S.charge },
     recalerFileNext: false, fileNext: { pleine: () => filePleine() ? { pleine: true, n: 3, max: 3 } : { pleine: false } },
     maintenant: () => S.t, journal: t => S.journal.push(t),
-    reglages: () => ({ simultanes: 1, intervalle_h: 2, quota: { part_max: 1, plancher_jetons: 1e12 } }), executer: () => ({ code: 0, sortie: '' }) });
+    reglages: () => ({ simultanes: 1, intervalle_h: 2, quota: { part_max: 1, plancher_jetons: 1e12 }, ...plus }), executer: () => ({ code: 0, sortie: '' }) });
   return { P, S, avance: m => { S.t += m * MIN; } };
 }
 
@@ -49,9 +49,9 @@ try {
     avance(10);
     vrai(P.retenterApresCharge() === null, 'une nouvelle charge sans passage arrêté : aucune retente (seul un passage arrêté en ouvre)');
   }
-  console.log('2. La charge dure plus de 45 min');
+  console.log('2. La charge dure plus de 45 min (limite réglée : retente_lourd_min 45)');
   {
-    const { P, S, avance } = monter();
+    const { P, S, avance } = monter({ plus: { retente_lourd_min: 45 } });
     P.passage({ origine: 'routine' });
     const faits = [];
     for (let m = 5; m <= 45; m += 5) { avance(5); const r = P.retenterApresCharge(); if (r) faits.push(r); }
@@ -92,10 +92,20 @@ try {
     avance(5);
     vrai(P.retenterApresCharge() === null, 'aucune retente : la retente ne contourne pas le rythme de jour');
   }
+  console.log('2 bis. Par défaut (09/12) : pas de limite, la retente continue jusqu’à ce que ça passe');
+  {
+    const { P, S, avance } = monter();
+    P.passage({ origine: 'routine' });
+    let abandon = false, n = 0;
+    for (let m = 5; m <= 180; m += 5) { avance(5); const r = P.retenterApresCharge(); if (r?.abandon) abandon = true; if (r) n++; }
+    vrai(!abandon && n === 36, '3 h de charge : 36 retentes, aucun abandon', JSON.stringify({ n, abandon }));
+    S.charge = { libre: true, raison: '' }; avance(5);
+    vrai(P.retenterApresCharge()?.lances?.length === 1, 'la charge finit : chantier lancé sans attendre l’heure');
+  }
   console.log('5. Branchement');
   {
     const src = (await import('node:fs')).readFileSync(new URL('../server/pilote-evolution.mjs', import.meta.url), 'utf8');
-    vrai(/retenterApresCharge\(\); \} catch/.test(src) && /retente_lourd: true, retente_lourd_min: 45, retente_lourd_pas_min: 5/.test(src), 'appelée par le minuteur de 5 min, réglages par défaut 45 / 5 min');
+    vrai(/retenterApresCharge\(\); \} catch/.test(src) && /retente_lourd: true, retente_lourd_min: 0, retente_lourd_pas_min: 5, retente_libre_s: 30/.test(src) && /retenterSiLibre\(\); \} catch/.test(src), 'appelée par le minuteur de 5 min et par la veille de 30 s, sans limite par défaut');
   }
 } finally {
   try { rmSync(dir, { recursive: true, force: true }); } catch {}

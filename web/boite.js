@@ -1,3 +1,4 @@
+import { relireMail } from './relire-mail.js';
 // Page « Messagerie » unifiée (#/messagerie, 30/11 ; v2 du 06/12) : WhatsApp, Discord, Telegram, Signal, SMS, LinkedIn,
 // Instagram, Messenger, Slack, Outlook de l'école et Gmail dans UNE boîte, tout gardé sur le NAS (archive chiffrée).
 // v2 : trois colonnes — COMPTES à gauche (Mail perso, Mail pro, puis un par réseau ; sélection multiple gardée sur
@@ -13,7 +14,7 @@
 //   conversation » ouvrent l'accès à CELLE-CI seulement (server/messages-acces-ia.mjs), « Retirer l'accès » le referme.
 // L'ancienne boîte Gmail en direct reste à #/messagerie/gmail.
 import { boutonSilenceHtml, menuCompteHtml, gererClicNotifs, gererChangementNotifs, chargerNotifs, surChangement as surNotifs } from './notifs-messages.js';
-const E = { q: '', mode: 'mixte', filtre: '', contact: '', voirPrive: false, demo: false, data: null, ouverte: null, onglet: '', regles: null, erreur: null,
+const E = { q: '', mode: 'mixte', filtre: '', contact: '', voirPrive: true, demo: false, data: null, ouverte: null, onglet: '', regles: null, erreur: null,
   sel: null, ia: { conv: null, sugg: [], charge: false },
   // Médias (07/12) : médias refusés par le serveur (→ carte fichier), pièces jointes de la réponse en cours, message cité.
   refuses: new Map(), pieces: [], citation: null, recupEnCours: new Set() };
@@ -32,7 +33,7 @@ const ESTMAIL = r => r === 'gmail' || r === 'mail';
 const CANAUX_ENVOI = new Set(['gmail', 'instagram', 'discord', 'mail']);
 const NIVEAUX = { aucun: 'Aucun', demande: 'À la demande', auto: 'Suggestions automatiques' };
 const NIVEAUX_AIDE = { aucun: 'Jacquard ne lit jamais ce compte : aucun bouton IA.', demande: 'Jacquard lit une conversation seulement quand tu le demandes (une fois, ou autorisée pour une durée).',
-  auto: 'Des réponses sont proposées à l’ouverture d’une conversation à répondre, par un petit modèle sans outil ; le contenu lui est donné comme non fiable ; les conversations privées (N3) restent exclues sauf accord.' };
+  auto: 'Un petit modèle sans outil propose des réponses à l’ouverture des conversations à traiter. Les conversations privées (N3) restent exclues.' };
 const DUREES = [['1h', '1 h'], ['24h', '24 h'], ['7j', '7 jours'], ['', 'toujours']];
 // Rendu « comme l'appli » (v3, 06/12) : bulles groupées par série (même auteur, même jour, moins de 10 min d'écart),
 // séparateurs de date, couleur stable par auteur dans les groupes. Aucun logo, aucun fond d'écran repris : couleurs et
@@ -201,7 +202,7 @@ export async function renderBoite(v, { api, esc, toast, confirmer = async t => c
     $('#bx-filtres').innerHTML = [chip('', 'Tout', !E.filtre), chip('non_lus', `Non lus <span class="n">${t.non_lus || 0}</span>`, E.filtre === 'non_lus'), chip('a_repondre', `À répondre <span class="n">${t.a_repondre || 0}</span>`, E.filtre === 'a_repondre')].join('');
     // Menu « … » : le reste, rarement utile.
     $('#bx-menu-l').innerHTML = [
-      `<button type="button" data-prive aria-pressed="${E.voirPrive}" title="Les conversations privées (N3) sont masquées ; les afficher est noté dans le journal">${E.voirPrive ? 'Masquer le privé' : 'Voir le privé'}</button>`,
+      `<button type="button" data-prive aria-pressed="${E.voirPrive}" title="Affichage personnel uniquement. Les droits des agents restent inchangés.">${E.voirPrive ? 'Masquer le privé' : 'Voir le privé'}</button>`,
       `<button type="button" data-demo aria-pressed="${E.demo}" title="Données simulées (dont un message piégé), pour voir la vue">${E.demo ? 'Quitter l’exemple' : 'Voir un exemple'}</button>`,
       `<button type="button" data-importer title="WhatsApp, Discord, Telegram, Signal, SMS, LinkedIn, Instagram, Messenger, Slack, mails (.eml/.mbox) ; tu peux aussi glisser le fichier sur la liste">Importer un export…</button>`,
       `<button type="button" data-taches>Tâches automatiques</button>`,
@@ -520,7 +521,7 @@ export async function renderBoite(v, { api, esc, toast, confirmer = async t => c
   // l'accès s'ouvre ici, à la demande.
   function bandeauIa() {
     const o = E.ouverte, conv = o?.conversation?.conv, a = o?.acces_ia, niv = o?.niveau_ia || 'demande';
-    if (niv === 'aucun') return '<div class="bx-ia" id="bx-ia" hidden></div>';
+    if (niv === 'aucun' || o?.conversation?.niveau === 'N3') return '<div class="bx-ia" id="bx-ia" hidden></div>';
     const sugg = E.ia.conv === conv ? E.ia.sugg : [], charge = E.ia.conv === conv && E.ia.charge;
     const jacquard = demanderAJacquard ? `<button type="button" class="bx-ia-lien" data-jacquard title="Donne cette conversation (encadrée « contenu non fiable ») à Jacquard dans la conversation principale, pour un brouillon plus travaillé">Brouillon par Jacquard</button>` : '';
     return `<div class="bx-ia" id="bx-ia" role="region" aria-label="Jacquard et cette conversation">
@@ -855,11 +856,11 @@ export async function renderBoite(v, { api, esc, toast, confirmer = async t => c
       const b = E.ouverte?.brouillons?.find(x => String(x.id) === id);
       const texte = carte.querySelector('[data-champ="texte"]')?.value ?? b?.texte;
       try {
-        let emp = b?.empreinte || null;
-        if (b && texte !== b.texte) { const mo = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: 'modifier', destinataires: b.destinataires, objet: b.objet, texte } }); emp = mo?.envoi?.empreinte || emp; }
+        let version = b;
+        if (b && texte !== b.texte) { const mo = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: 'modifier', destinataires: b.destinataires, objet: b.objet, texte } }); version = mo.envoi; }
         if (dec === 'copie') { try { await navigator.clipboard.writeText(texte); } catch { toast('Copie impossible ici : sélectionne le texte à la main', 'bad'); } }
-        if (dec === 'envoyer' && !(await confirmer(`Envoyer ce message à ${b?.destinataires} ? Il partira tout de suite.`))) return;
-        const r = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: dec, ...(dec === 'envoyer' ? { empreinte: emp } : {}) } });
+        if (dec === 'envoyer' && !(b?.canal === 'mail' || b?.canal === 'gmail' ? await relireMail(version) : await confirmer(`Envoyer ce message à ${b?.destinataires} ?`))) return;
+        const r = await api(`/api/envois/${id}`, { method: 'POST', body: { decision: dec, ...(dec === 'envoyer' ? { empreinte: version?.empreinte, relu: true } : {}) } });
         if (['envoyer', 'copie'].includes(dec)) await api(`/api/boite/conversation/${E.ouverte.conversation.conv}`, { method: 'POST', body: { etat: 'repondu' } }).catch(() => {});
         toast(dec === 'copie' ? 'Texte copié : colle-le dans l’application' : r.resultat || 'Fait');
       } catch (err) { toast(err.message, 'bad'); }

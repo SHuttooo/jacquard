@@ -58,15 +58,18 @@ try {
       return new Promise(res => tours.set(thread.id, () => { running.delete(thread.id); tours.delete(thread.id); runner.emit({ type: 'busy', thread_id: thread.id, project_id: thread.project_id, busy: false }); res({}); }));
     },
   };
-  let etatCharge = { libre: true, raison: '' };
-  const chargeO = { etat: () => etatCharge };
+  let etatCharge = { libre: true, raison: '' }, dernierOptsCharge = null;
+  const chargeO = { etat: (o = {}) => { dernierOptsCharge = o; return etatCharge.lourd !== undefined ? { ...decisionCharge({ lourd: etatCharge.lourd, charge: etatCharge.charge, seuil: etatCharge.seuil, codage: !!o.codage }) } : etatCharge; } };
   const next = db.createProject({ id: 'jacquard-next', name: 'Jacquard — évolution', kind: 'code', niveau: 'edition' });
   const autre = db.createProject({ name: 'Autre', kind: 'code', niveau: 'edition' });
   let regles = { orchestration: { profondeur_max: 3, fils_simultanes: 8, fils_par_projet: 8 } };
   const O = createOrchestration({ db, runner, getRegles: () => regles, charge: chargeO, dossierEtat: dir });
   const racine = db.coordinatorThread('jacquard');
   db.addMessage({ thread_id: racine.id, role: 'user', author: 'proprio', content: 'Trois chantiers' });
-  vrai(O.limites().chantiers_max === 2 && O.limites().projets_chantier.includes('jacquard-next'), 'par défaut : 2 chantiers à la fois, jacquard-next est un projet à chantiers', JSON.stringify(O.limites()));
+  // EG (09/12) : sans réglage de chantiers, le plafond suit « Fils en même temps » (8 ici), plus 2 fixes.
+  vrai(O.limites().chantiers_max === 8 && O.limites().projets_chantier.includes('jacquard-next'), 'par défaut : autant de chantiers que de fils en même temps (réglage de l’utilisateur), jacquard-next est un projet à chantiers', JSON.stringify(O.limites()));
+  { const r0 = regles; regles = { orchestration: { ...regles.orchestration, fils_simultanes: 4 } }; vrai(O.limites().chantiers_max === 4, 'fils en même temps = 4 → 4 chantiers, pas 2', JSON.stringify(O.limites())); regles = r0; }
+  regles = { orchestration: { ...regles.orchestration, chantiers_simultanes: 2 } }; // suite du banc : plafond explicite à 2
   const a = O.lancer({ from: 'jacquard', th: racine.id, cible: next, titre: 'Chantier A', consigne: 'x' });
   const b = O.lancer({ from: 'jacquard', th: racine.id, cible: next, titre: 'Chantier B', consigne: 'x' });
   let c = null, err = null; try { c = O.lancer({ from: 'jacquard', th: racine.id, cible: next, titre: 'Chantier C', consigne: 'x' }); } catch (e) { err = e; }
@@ -84,9 +87,15 @@ try {
   vrai(running.has(c.fil), 'A fini : C repart seul');
   // Charge : un nouveau chantier attend, puis repart quand la charge retombe.
   tours.get(b.fil)(); await new Promise(r => setTimeout(r, 30));
-  etatCharge = { libre: false, raison: 'une charge lourde tourne (suite garde)' };
+  // 09/12 (fiche 006b7053202e) : le verrou des charges lourdes seul ne retient plus le CODAGE d'un chantier (seuls ses tests
+  // y passent) ; un NAS chargé, si. Le simulacre applique la vraie décision (decisionCharge) avec l'option reçue.
+  etatCharge = { libre: false, raison: 'une charge lourde tourne (suite garde)', lourd: 'suite garde', charge: 0.5, seuil: 4 };
+  const v1 = O.lancer({ from: 'jacquard', th: racine.id, cible: next, titre: 'Chantier V1', consigne: 'x' });
+  vrai(!v1.en_file && running.has(v1.fil) && dernierOptsCharge?.codage === true, 'verrou des charges lourdes tenu, NAS peu chargé : le chantier démarre (codage ≠ charge lourde)', JSON.stringify({ v1, o: dernierOptsCharge }));
+  tours.get(v1.fil)(); await new Promise(r => setTimeout(r, 30));
+  etatCharge = { libre: false, raison: 'NAS chargé (charge 9.0 > seuil 4)', lourd: 'suite garde', charge: 9, seuil: 4 };
   const e = O.lancer({ from: 'jacquard', th: racine.id, cible: next, titre: 'Chantier E', consigne: 'x' });
-  vrai(e.en_file && !running.has(e.fil) && /charge lourde tourne/.test(e.attente || ''), 'charge lourde en cours : en file avec la raison, pas démarré', JSON.stringify(e));
+  vrai(e.en_file && !running.has(e.fil) && /NAS chargé/.test(e.attente || ''), 'NAS chargé : en file avec la raison, pas démarré', JSON.stringify(e));
   const f = O.lancer({ from: 'jacquard', th: racine.id, cible: autre, titre: 'Autre pendant la charge', consigne: 'x' });
   vrai(!f.en_file, 'la charge ne retient que les projets à chantiers');
   etatCharge = { libre: true, raison: '' }; O.pomper();

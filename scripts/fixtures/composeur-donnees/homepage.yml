@@ -1,0 +1,25 @@
+services:
+  homepage:
+    image: ghcr.io/gethomepage/homepage@sha256:19c5c09184458a41b7b5915e71463a39f36cd33540f41bdbed008791b8182d5f
+    container_name: homepage
+    restart: unless-stopped
+    ports:
+      - "100.64.0.10:3010:3000"
+    volumes:
+      - ./config:/app/config
+    environment:
+      HOMEPAGE_ALLOWED_HOSTS: "100.64.0.10:3010,192.168.1.10:3010,mon-nas.exemple.ts.net:3010,mon-nas:3010,localhost:3010"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - homepage_net
+
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+networks:
+  homepage_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.23.0.0/16

@@ -71,11 +71,13 @@ export function createMistralVibe(cfg) {
   return {
     ...cfg,
     supportsHistory: false,
-    async status() {
+    async status({ rafraichir = false } = {}) {
       const k = cfg.commande || 'vibe', c = cacheEtat.get(k);
-      if (c && Date.now() - c.at < 60000) return c.val;
+      if (!rafraichir && c && Date.now() - c.at < 60000) return c.val;
+      const generation = { ...c };
+      cacheEtat.set(k, generation);
       const val = await this._status();
-      cacheEtat.set(k, { at: Date.now(), val });
+      if (cacheEtat.get(k) === generation) cacheEtat.set(k, { at: Date.now(), val });
       return val;
     },
     async _status() {

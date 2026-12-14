@@ -82,11 +82,12 @@ export function createSuggestion({ db, runner = null, getProviders = () => ({ by
     for (const [i, sel] of sels.entries()) {
       if (i >= nPropres && !quotaVu) break;
       let [id, model = ''] = String(sel).split(':');
-      const p = getProviders().byId?.[id]; if (!p) continue;
-      if (i < nPropres && runner?.ecarteFond?.(p)?.quota) quotaVu = true;
-      if (p.type === 'agy-cli' && /^(flash|lite|)$/i.test(model)) { const st = await disponible(p).catch(() => ({})); const fam = Object.keys(st?.familles || {}).find(k => /flash|lite/i.test(k)); if (!fam && model) continue; model = fam || ''; }
+      const fournisseurs = getProviders();
+      const p = fournisseurs.byId?.[id]; if (!p && !fournisseurs.pauses?.[id]) continue;
+      if (i < nPropres && p && runner?.ecarteFond?.(p)?.quota) quotaVu = true;
+      if (p?.type === 'agy-cli' && /^(flash|lite|)$/i.test(model)) { const st = await disponible(p).catch(() => ({})); const fam = Object.keys(st?.familles || {}).find(k => /flash|lite/i.test(k)); if (!fam && model) continue; model = fam || ''; }
       let chain = []; try { chain = resolveChain(`${id}:${model}`, { role: 'verification', project }); } catch {}
-      for (const { provider, model: mod } of chain.slice(0, 1)) {
+      for (const { provider, model: mod } of chain) {
         if (!(await disponible(provider).catch(() => ({ ok: false }))).ok) continue;
         if (precedent) { try { runner?.logActivity?.({ project_id: project?.id || null, thread_id: thread?.id || null, agent: 'jacquard', texte: texteBascule({ tache: 'Suggestion', de: precedent, vers: { provider, model: mod }, raison: precedent.raison }) }); } catch {} precedent = null; }
         const t0 = Date.now(); let text = '', usage = null;

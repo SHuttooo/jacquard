@@ -29,7 +29,7 @@ const defautJacquard = (racine, plateforme) => (DJ && racine ? DJ.dossierJacquar
 
 // Zones toujours protégées : liste à côté de ce fichier. Absente (appli livrée ancienne) : on garde Documents\Projets seul.
 let ZP = null; for (const f of [path.join(__dirname, '..', 'server', 'zones-protegees-pc.cjs'), path.join(__dirname, 'zones-protegees-pc.cjs')]) { try { ZP = require(f); break; } catch {} }
-const CAPACITES = ['analyse', 'langages', 'arret', 'partiel', 'acces', 'telechargement', 'pcoutils', 'modejeu', 'pcoutils2', 'explorateur', 'montrer', ...(LECT ? ['lecture'] : [])];
+const CAPACITES = ['protocole1', 'analyse', 'langages', 'arret', 'partiel', 'acces', 'telechargement', 'pcoutils', 'modejeu', 'pcoutils2', 'explorateur', 'montrer', ...(process.platform === 'win32' ? ['duree_longue'] : []), ...(LECT ? ['lecture'] : [])];
 // Explorateur (01/12) : partage du NAS vu de ce PC (Windows : \\nas\… ; Linux : /mnt/nas/…) et programmes jamais lancés.
 const PARTAGE_NAS = { win: /^\\\\nas\\/i, posix: /^\/mnt\/nas\// };
 const EXEC = /\.(exe|msi|bat|cmd|com|scr|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|reg|cpl|jar|sh|bash|run|bin|appimage|desktop|deb|rpm|py|pyw|pl|rb|command|app)$/i;
@@ -161,25 +161,50 @@ function tuerArbre(p, plateforme = process.platform, prep = null) {
 }
 
 /** Lance une commande, sans fenêtre. surSortie(texte cumulé) est appelé au fil de l'eau. Renvoie { code, sortie, duree_ms, arrete }. */
-function executer({ langage, commande, dossier, surSortie = () => {}, signal = null, dureeMax = DUREE_MAX_MS, plateforme = process.platform, env = process.env }) {
+function executer({ langage, commande, dossier, surSortie = () => {}, signal = null, dureeMax = DUREE_MAX_MS, duree_longue = false, plateforme = process.platform, env = process.env }) {
   return new Promise(resolve => {
     const t0 = Date.now();
+    if (signal?.aborted) return resolve({ code: null, sortie: '(arrêtée à ta demande)', duree_ms: 0, arrete: 'arrêtée à ta demande' });
+    if (duree_longue === true && plateforme !== 'win32') return resolve({ code: null, sortie: 'Durée longue indisponible : supervision Windows requise.', duree_ms: 0, arrete: null });
     let prep;
     try { prep = preparer(langage, commande, { plateforme, env }); }
     catch (e) { return resolve({ code: null, sortie: `Impossible de lancer : ${e.message}`, duree_ms: 0, arrete: null }); }
-    const p = spawn(prep.exe, prep.args, { cwd: dossier, env: prep.env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'], detached: plateforme !== 'win32' });
+    let lance;
+    try { lance = duree_longue === true && plateforme === 'win32' ? require('./processus-longue-duree.cjs').superviser(prep) : prep; }
+    catch (e) { fs.rmSync(prep.fichier, { force: true }); return resolve({ code: null, sortie: `Supervision impossible : ${e.message}`, duree_ms: 0, arrete: null }); }
+    const p = spawn(lance.exe, lance.args, { cwd: dossier, env: lance.env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'], detached: plateforme !== 'win32' });
     let sortie = '', arrete = null, fini = false;
-    const ajoute = d => { if (sortie.length < SORTIE_MAX) { sortie += d.toString('utf8'); if (sortie.length >= SORTIE_MAX) sortie = sortie.slice(0, SORTIE_MAX) + '\n(sortie coupée : trop longue)'; surSortie(sortie); } };
+    let debutSortie = '', finSortie = '', sortieTronquee = false;
+    const marqueTroncature = '\n(sortie coupée : journal intermédiaire retiré ; derniers logs ci-dessous)\n';
+    const ajoute = d => {
+      const texte = d.toString('utf8');
+      if (duree_longue === true) {
+        // Garder les URL du démarrage et les logs les plus récents, même après
+        // plusieurs heures. La mémoire et les envois restent bornés à 200 k.
+        if (debutSortie.length < 2000) debutSortie += texte.slice(0, 2000 - debutSortie.length);
+        finSortie += texte;
+        if (finSortie.length > SORTIE_MAX) sortieTronquee = true;
+        if (sortieTronquee) finSortie = finSortie.slice(-(SORTIE_MAX - debutSortie.length - marqueTroncature.length));
+        sortie = sortieTronquee ? debutSortie + marqueTroncature + finSortie : finSortie;
+        surSortie(sortie);
+      } else if (sortie.length < SORTIE_MAX) {
+        sortie += texte;
+        if (sortie.length >= SORTIE_MAX) sortie = sortie.slice(0, SORTIE_MAX) + '\n(sortie coupée : trop longue)';
+        surSortie(sortie);
+      }
+    };
     p.stdout.on('data', ajoute); p.stderr.on('data', ajoute);
     const stop = raison => { if (fini) return; arrete = raison; tuerArbre(p, plateforme, prep); };
-    const minuteur = setTimeout(() => stop('plus de 10 minutes'), dureeMax);
+    // Uniquement le booléen explicite lève la limite. Le garde et l'accord sont
+    // toujours traités par l'appelant, avant d'atteindre ce lanceur.
+    const minuteur = duree_longue === true ? null : setTimeout(() => stop('plus de 10 minutes'), dureeMax);
     const surSignal = () => stop('arrêtée à ta demande');
     if (signal) { if (signal.aborted) surSignal(); else signal.addEventListener('abort', surSignal, { once: true }); }
     const finir = code => {
       if (fini) return; fini = true;
       clearTimeout(minuteur); signal?.removeEventListener?.('abort', surSignal);
       try { fs.rmSync(prep.fichier, { force: true }); if (prep.pidfile) fs.rmSync(prep.pidfile, { force: true }); if (prep.stopfile) fs.rmSync(prep.stopfile, { force: true }); } catch {}
-      if (arrete) sortie += `\n(${arrete})`;
+      if (arrete) sortie = sortie.slice(0, SORTIE_MAX) + `\n(${arrete})`;
       resolve({ code: Number.isInteger(code) ? code : null, sortie, duree_ms: Date.now() - t0, arrete });
     };
     p.on('error', e => { sortie += `Impossible de lancer ${prep.exe} : ${e.message}`; finir(null); });
@@ -261,8 +286,16 @@ function creerExecuteur(o) {
   // derrière le NAS, d'où de faux refus). Le NAS la compare à la sienne et prévient l’utilisateur ; relue au plus une fois par minute.
   let gardeEmp = { t: 0, v: '' };
   const empreinteGarde = () => { if (Date.now() - gardeEmp.t > 60000) { let v = ''; try { v = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(o.root || '', 'server', 'garde.mjs'))).update(fs.readFileSync(path.join(o.root || '', 'config', 'regles.yaml'))).digest('hex').slice(0, 16); } catch {} gardeEmp = { t: Date.now(), v }; } return gardeEmp.v; };
-  const h = () => ({ 'x-pc-jeton': jeton(), 'x-pc-os': plateforme === 'win32' ? 'windows' : 'ubuntu', 'x-pc-capacites': CAPACITES.join(','), 'x-pc-jeu': jeu(), 'x-pc-garde': empreinteGarde(), 'x-jacquard-client': '1', 'content-type': 'application/json' });
-  const envoyer = (id, corps) => f(`${o.origin}/api/pc/travail/${id}`, { method: 'POST', headers: h(), body: JSON.stringify(corps), signal: AbortSignal.timeout(15000) }).then(r => r.json()).catch(() => ({}));
+  const h = () => ({ 'x-pc-jeton': jeton(), 'x-pc-nom': encodeURIComponent(os.hostname()), 'x-pc-os': plateforme === 'win32' ? 'windows' : 'ubuntu', 'x-pc-capacites': CAPACITES.join(','), 'x-pc-jeu': jeu(), 'x-pc-garde': empreinteGarde(), 'x-jacquard-client': '1', 'content-type': 'application/json' });
+  const poster = (id, corps) => f(`${o.origin}/api/pc/travail/${id}`, { method: 'POST', headers: h(), body: JSON.stringify(corps), signal: AbortSignal.timeout(15000) }).then(r => r.json()).catch(() => ({}));
+  const { creerProtocolePC, dossierActions } = require('./protocole-pc.cjs');
+  const protocole = creerProtocolePC({
+    // Un journal appartient au couple NAS/association. Sa sortie ne part jamais vers un autre NAS.
+    dossier: () => dossierActions(o.jetonFichier, o.origin, jeton()),
+    poster,
+  });
+  const envoyer = protocole.envoyer;
+
   const noter = l => { try { fs.appendFileSync(o.journal, JSON.stringify({ at: new Date().toISOString(), ...l }) + '\n'); } catch {} };
 
   // « Récupère X dans Téléchargements » (accord B) : lecture seule de la racine Téléchargements DE CE PC ; chaque fichier part au NAS
@@ -537,6 +570,7 @@ function creerExecuteur(o) {
       await envoyer(t.id, { refus: true, sortie: `Refusé sur le PC : ${avis.raison}` });
       return;
     }
+    if (!tourne) return envoyer(t.id, { sortie: 'Pas lancée : exécuteur arrêté.', code: null });
     const ctrl = new AbortController(); enCours.set(t.id, ctrl); etat.en_cours = enCours.size;
     // Mode jeu (#121) : un travail lourd ou qui ouvrirait une fenêtre attend la fin du jeu (Arrêter reste possible).
     const jeu = await attendreFinDuJeu(t, ctrl);
@@ -546,7 +580,7 @@ function creerExecuteur(o) {
       await envoyer(t.id, { sortie: jeu === 'arrete' ? 'Pas lancée : arrêtée à ta demande pendant le mode jeu.' : `Pas lancée : l’utilisateur joue encore (mode jeu, ${classer(t).raison}). Relance-la plus tard.`, code: null });
       return;
     }
-    etat.dernier = { id: t.id, commande: t.commande, debut: new Date().toISOString() };
+    etat.dernier = { id: t.id, commande: t.commande, duree_longue: t.duree_longue === true, debut: new Date().toISOString() };
     // Toutes les 1,5 s : la sortie déjà produite, et la question « L’utilisateur a-t-il cliqué sur Arrêter ? ».
     let envoiPartiel = null, cumul = '';
     const partiel = v2 ? setInterval(async () => {
@@ -556,11 +590,12 @@ function creerExecuteur(o) {
       if (r?.arreter) ctrl.abort();
     }, 1500) : null;
     const depuis = Date.now();
-    const r = await executer({ langage, commande: t.commande, dossier, signal: ctrl.signal, plateforme, surSortie: s => { cumul = s; } });
+    const r = await executer({ langage, commande: t.commande, dossier, signal: ctrl.signal, plateforme, duree_longue: t.duree_longue === true, surSortie: s => { cumul = s; } });
     if (FT && dossier) { try { const tx = FT.texteFichiersTouches(FT.fichiersTouches(dossier, { depuis })); if (tx) r.sortie = `${r.sortie}\n\n${tx}`; } catch {} }
+    if (r.sortie.length > SORTIE_MAX + 100) r.sortie = r.sortie.slice(0, SORTIE_MAX) + '\n(sortie coupée : trop longue)';
     if (partiel) clearInterval(partiel);
     enCours.delete(t.id); etat.en_cours = enCours.size;
-    noter({ id: t.id, etape: 'fin', origine: t.origine || 'agent', langage, commande: t.commande, dossier, garde: avis.decision, force, code: r.code, duree_ms: r.duree_ms, arrete: r.arrete, sortie: r.sortie.slice(0, 2000) });
+    noter({ id: t.id, etape: 'fin', origine: t.origine || 'agent', langage, commande: t.commande, dossier, duree_longue: t.duree_longue === true, garde: avis.decision, force, code: r.code, duree_ms: r.duree_ms, arrete: r.arrete, sortie: t.duree_longue === true ? r.sortie.slice(-2000) : r.sortie.slice(0, 2000) });
     await envoyer(t.id, { sortie: r.sortie, code: r.code, duree_ms: r.duree_ms });
   }
 
@@ -588,14 +623,22 @@ function creerExecuteur(o) {
       let t = null;
       try {
         if (enCours.size >= 3) { await pause(1000); continue; }
+        await protocole.retransmettre();
         const r = await f(`${o.origin}/api/pc/travail?attente=15`, { headers: h(), signal: AbortSignal.timeout(25000) });
         if (r.status === 403) { etat = { ...etat, actif: false, erreur: 'jeton refusé : réassocie le PC' }; await pause(30000); continue; }
         t = await r.json(); etat = { ...etat, actif: true, erreur: null };
       } catch (e) { etat = { ...etat, actif: false, erreur: e.message }; await pause(5000); continue; }
       if (t && t.id) {
         // Les avis du garde passent tout de suite ; une exécution tourne à côté (la boucle reste disponible).
-        if (t.mode === 'analyse') await traiter(t).catch(e => noter({ id: t.id, erreur: e.message }));
-        else traiter(t).catch(e => { noter({ id: t.id, erreur: e.message }); envoyer(t.id, { sortie: `Erreur sur le PC : ${e.message}`, code: null }); });
+        const lancer = () => traiter(t).catch(e => {
+          noter({ id: t.id, erreur: e.message });
+          return envoyer(t.id, t.mode === 'analyse' ? { analyse: { decision: 'deny', raison: e.message } }
+            : { sortie: `Erreur sur le PC : ${e.message}`, code: null });
+        });
+        if (t.protocole != null || t.action_id != null) {
+          try { await protocole.recevoir(t, lancer); } catch (e) { noter({ id: t.id, erreur: e.message }); await pause(1000); }
+        } else if (t.mode === 'analyse') await lancer();
+        else lancer().catch(e => noter({ id: t.id, erreur: e.message }));
       } else if (Date.now() - t0 < 1000) await pause(3000); // serveur ancien (pas d'attente longue) : on ne martèle pas le NAS
     }
   }

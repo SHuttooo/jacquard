@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { attendreServeur } from './lib-test-serveur.mjs';
 import { EventEmitter } from 'node:events';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -236,7 +237,38 @@ try {
   // ======================= 4. Serveur réel (routes, outils des agents) =======================
   const sdir = join(dir, 'srv'); mkdirSync(sdir);
   const TOKEN = 'jeton-test-orchestration';
-  const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'server', 'index.mjs')], { env: { ...process.env, JACQUARD_TEST_DIR: sdir, JACQUARD_PORT: '7796', JACQUARD_TEST_TOKEN: TOKEN }, stdio: 'ignore' });
+  const preload = `
+    import { registerHooks } from 'node:module';
+    const fetchLocal = globalThis.fetch;
+    globalThis.fetch = (url, opts) => {
+      if (new URL(url).hostname !== '127.0.0.1') throw Error('Réseau sortant interdit');
+      return fetchLocal(url, opts);
+    };
+    registerHooks({ load(url, opts, next) {
+      const result = next(url, opts);
+      if (!url.endsWith('/server/index.mjs')) return result;
+      const source = Buffer.from(result.source).toString('utf8');
+      if (!source.includes('function getProviders() {')) throw Error('Point de test manquant');
+      return { ...result, source: source.replace('function getProviders() {', ${JSON.stringify(`function getProviders() {
+        const faux = { id: 'codex', type: 'codex-cli', supportsHistory: true, modeles: ['synthese'], modele_defaut: 'synthese',
+          async status() { return { ok: true, models: ['synthese'] }; },
+          async *chat({ history }) {
+            const mots = String(history.at(-1)?.content || '');
+            const id = /Lis ton message #([0-9]+)/.exec(mots)?.[1];
+            yield { type: 'text', text: id ? 'Réveil synthétique du message #' + id : 'Tour de test' };
+            yield { type: 'done', usage: {} };
+          } };
+        return { list: [faux], byId: { codex: faux }, defaut: 'codex', abonnements: {}, images: {} };
+      }
+      function fournisseursSansTest() {`)}) };
+    } });
+  `;
+  const demarrer = () => spawn(process.execPath, ['--no-warnings', '--import', 'data:text/javascript,' + encodeURIComponent(preload), join(ROOT, 'server', 'index.mjs')], {
+    env: { ...process.env, JACQUARD_TEST_DIR: sdir, JACQUARD_TEST_REEL: '0', JACQUARD_PORT: '7796', JACQUARD_TEST_TOKEN: TOKEN, JACQUARD_ATTENTE_AUTO: '0' },
+    stdio: 'ignore', windowsHide: true,
+  });
+  let srv = demarrer();
+  const arreter = async () => { if (srv.exitCode == null && srv.signalCode == null) { const fin = once(srv, 'exit'); srv.kill(); await fin; } };
   const B = 'http://127.0.0.1:7796';
   let cookie = '';
   const f = async (p, { method = 'GET', body } = {}) => { const r = await fetch(B + p, { method, headers: { 'content-type': 'application/json', 'x-jacquard-client': '1', ...(cookie ? { cookie } : {}) }, body: body && JSON.stringify(body) }); const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]; return { status: r.status, j: await r.json().catch(() => ({})) }; };
@@ -252,6 +284,18 @@ try {
     const now = new Date().toISOString();
     let parent = null;
     for (let p = 1; p <= 3; p++) { const id = `fil-p${p}`; sdb.prepare(`INSERT INTO threads(id, project_id, title, kind, created_at, updated_at, permissions, parent_thread_id, profondeur) VALUES (?, ?, ?, 'fil', ?, ?, 'auto', ?, ?)`).run(id, pr.id, `Profondeur ${p}`, now, now, parent, p); parent = id; }
+    const idCoord = 'coordinateur-g3', idFil = 'travailleur-g3', idTiers = 'tiers-g3', idPrive = 'incognito-g3', idHerite = 'incognito-herite-g3', idSensible = 'fil-sensible-g3';
+    const autreCompte = 'projet-tiers-g3', projetPrive = 'projet-prive-g3', sousProjetPrive = 'projet-enfant-g3';
+    const ajouterProjet = sdb.prepare('INSERT INTO projects(id,name,parent_id,sensible,owner_id,created_at) VALUES (?,?,?,?,?,?)');
+    ajouterProjet.run(autreCompte, autreCompte, null, 0, 'autre-compte', now);
+    ajouterProjet.run(projetPrive, projetPrive, pr.id, 1, 'proprio', now);
+    ajouterProjet.run(sousProjetPrive, sousProjetPrive, projetPrive, 0, 'proprio', now);
+    const ajouterFil = sdb.prepare('INSERT INTO threads(id,project_id,title,kind,created_at,updated_at,permissions,parent_thread_id,incognito) VALUES (?,?,?,?,?,?,\'auto\',?,?)');
+    for (const [id, projet, kind, parentId, incognito] of [
+      [idCoord, pr.id, 'coordinateur', null, 0], [idFil, pr.id, 'fil', idCoord, 0],
+      [idTiers, autreCompte, 'fil', null, 0], [idPrive, pr.id, 'fil', null, 1],
+      [idHerite, pr.id, 'fil', idPrive, 0], [idSensible, sousProjetPrive, 'fil', null, 0],
+    ]) ajouterFil.run(id, projet, id, kind, now, now, parentId, incognito);
     sdb.close();
     const r4 = await agent('lancer_fil', { _project: pr.id, _thread: 'fil-p3', projet: pr.id, titre: 'trop profond', consigne: 'x', type: 'code' });
     check('Agent à la profondeur 3 : lancer_fil refusé (409, message clair)', r4.status === 409 && /profondeur maximale atteinte/.test(r4.j.error || ''), JSON.stringify(r4));
@@ -272,6 +316,55 @@ try {
     check('Validation par l’utilisateur, la demande est close', v.status === 200 && v.j.valide && !(await f('/api/demandes')).j.some(d => d.type === 'workflow' && d.statut === 'ouverte'), JSON.stringify(v.j));
     const mauvais = await f('/api/workflows/valider', { method: 'POST', body: { project: pr.id, nom: 'essai', empreinte: 'autre' } });
     check('Validation d’une version qu’il n’a pas vue : refusée', mauvais.status === 400);
-  } finally { srv.kill(); await pause(600); }
+
+    // Transport typé via les mêmes routes que les outils MCP, réouvert après redémarrage.
+    const ecrireFil = (source, fil, type, texte, extra = {}) => agent('ecrire_fil', { _project: pr.id, _thread: source, fil, type, texte, ...extra });
+    const lireFil = (source, fil, message) => agent('lire_fil', { _project: pr.id, _thread: source, fil, message });
+    const attendreReveil = async (id, message) => {
+      for (let i = 0; i < 50; i++) {
+        const l = await lireFil(id, id);
+        if (l.j.messages?.some(m => m.texte === `Réveil synthétique du message #${message}`)) return true;
+        await pause(100);
+      }
+      return false;
+    };
+    const messages = [];
+    for (const [type, source, dest, texte] of [
+      ['question', idCoord, idFil, 'Quel est le résultat de la mesure ?'],
+      ['reponse', idFil, idCoord, 'La mesure confirme le témoin.'],
+      ['passation', idCoord, idFil, 'Reprends la relecture depuis le chapitre deux.'],
+      ['statut', idFil, idCoord, 'Relecture du chapitre deux terminée.'],
+      ['escalade', idFil, idCoord, 'Deux résultats se contredisent : quelle mesure retenir ?'],
+    ]) {
+      const repond_a = type === 'reponse' ? messages[0]?.id : undefined;
+      const r = await ecrireFil(source, dest, type, texte, { repond_a });
+      if (r.status !== 200 || !r.j.message_id) throw new Error(`Mesure G3 ${type} : ${JSON.stringify(r)}`);
+      messages.push({ type, source, dest, texte, id: r.j.message_id, ...(repond_a ? { repond_a } : {}) });
+      if (type !== 'statut') check(`G3 : le destinataire est réveillé pour ${type} avec le numéro du message`, await attendreReveil(dest, r.j.message_id));
+    }
+    const etat = await lireFil(idCoord, idCoord);
+    check('G3 : le statut est lisible sans réveiller le coordinateur', etat.j.messages?.some(m => m.n === messages[3].id) &&
+      !etat.j.messages?.some(m => m.texte.includes(`Lis ton message #${messages[3].id}`)));
+    check('G3 : une réponse ne peut pas référencer un message reçu d’un autre fil', (await ecrireFil(idCoord, idFil, 'reponse', 'référence inversée', { repond_a: messages[0].id })).status === 404);
+    check('G3 : type inconnu et transfert déguisé refusés', (await ecrireFil(idCoord, idFil, 'autre', 'non')).status === 400 &&
+      (await ecrireFil(idCoord, idFil, 'statut', 'non', { passer_la_main: true })).status === 400);
+    check('G3 : écriture inter-comptes, lignée incognito et lignée sensible refusées',
+      (await ecrireFil(idCoord, idTiers, 'statut', 'non')).status === 404 &&
+      (await ecrireFil(idCoord, idHerite, 'statut', 'non')).status === 404 &&
+      (await ecrireFil(idCoord, idSensible, 'statut', 'non')).status === 403);
+    const ordinaire = await ecrireFil(idFil, idCoord, undefined, 'Relais témoin sans type');
+    check('G3 : le relais sans type reste compatible', ordinaire.status === 200 && (await lireFil(idCoord, idCoord)).j.messages?.some(m => m.texte.includes('Relais témoin sans type') && !m.message_fil));
+    await arreter();
+    srv = demarrer();
+    if (!await attendreServeur(B + '/api/login/etat')) throw new Error('redémarrage G3 indisponible');
+    for (const { id, source, dest, type, texte, repond_a } of messages) {
+      const page = await lireFil(dest, dest), detail = await lireFil(dest, dest, String(id));
+      const metadonnees = { type, source, ...(repond_a ? { repond_a } : {}) };
+      const occurrences = page.j.messages?.filter(m => m.n === id) || [];
+      check(`G3 : ${type} lisible une fois après redémarrage dans la liste et par numéro`, occurrences.length === 1 &&
+        JSON.stringify(occurrences[0].message_fil) === JSON.stringify(metadonnees) &&
+        JSON.stringify(detail.j.message?.message_fil) === JSON.stringify(metadonnees) && detail.j.message.texte.includes(texte));
+    }
+  } finally { await arreter(); }
 } catch (e) { ko++; console.log('ERREUR', e.stack || e.message); }
 finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} console.log(`\n${ok} réussis, ${ko} échecs`); process.exit(ko ? 1 : 0); }

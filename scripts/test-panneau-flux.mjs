@@ -12,7 +12,7 @@ const check = (nom, cond, detail = '') => { if (cond) { ok++; console.log(`OK   
 
 const src = readFileSync(new URL('../web/panneau-droit.js', import.meta.url), 'utf8')
   .replace("import { enCours, chargerEnCours } from '/en-cours.js';", 'const enCours = () => globalThis.__E; const chargerEnCours = async () => {};')
-  .replace("from '/statut-fil.js';", `from '${new URL('../web/statut-fil.js', import.meta.url).href}';`);
+  .replace(/from '\/(statut-fil|fils-roles)\.js';/g, (_, nom) => `from '${new URL(`../web/${nom}.js`, import.meta.url).href}';`);
 const f = join(mkdtempSync(join(tmpdir(), 'panneau-flux-')), 'panneau.mjs');
 writeFileSync(f, src);
 globalThis.document = { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, hidden: true };
@@ -36,6 +36,15 @@ globalThis.__E = {
   travaux: [], finis: [], compte_finis: 0, attente: 0,
 };
 P.installerPanneau({ S, esc, ic: () => '', provName: x => x, demandesHtml: () => '', tachesHtml: () => '', compteAttente: () => 0, go() {}, api: async () => ({}) });
+{
+  const avant = S.orch.noeuds;
+  S.orch.noeuds = [...avant, { id: 'sa:test', kind: 'sous-agent', parent_thread_id: 'T0', project_id: 'jacquard', titre: 'Examiner le résultat', etat: 'en_cours' }];
+  const vue = P._fluxHtml().html;
+  const carte = vue.split('data-pd-k="f:sa:test"')[1]?.split('data-pd-k=')[0] || '';
+  check('un sous-agent direct ouvre ses détails depuis sa ligne', /<button[^>]*class="pd-o"[^>]*data-pd-info/.test(carte) && carte.includes('Examiner le résultat'));
+  check('aucune ouverture de fil ou commande destinée à un identifiant synthétique', !/(data-thread-go|data-ec-stop|data-pd-relancer)="[^"]*sa:test/.test(vue));
+  S.orch.noeuds = avant;
+}
 const h = P._fluxHtml();
 const html = h.html + h.attention;
 const lignes = html.match(/data-pd-k="[^"]+"/g) || [];
@@ -49,6 +58,16 @@ check('Sous-fil f3 (N-2) : pas montré dans le fil ouvert (règle N-1)', !/data-
 // « Agents en cours »). En cours ne compte que les fils et tâches.
 check('Panneau : aucun processus ni commande PC (ni sous f1, ni repli « fond »)', !/data-pd-k="(p|pc|w):/.test(html) && !/data-pd-arb=/.test(html) && !/arrière-plan|npm run dev|sleep 600|5173/.test(html), html.slice(0, 600));
 check('En cours : le compteur ne compte que les fils (1)', /<span>En cours<\/span><span class="pd-n">1<\/span>/.test(h.html));
+{
+  const avant = S.orch.noeuds, E0 = globalThis.__E;
+  S.orch.noeuds = [...avant, { id: 'f6', titre: 'En file de test', etat: 'file', attente_raison: 'Plus de place', project_id: 'jacquard', parent_thread_id: 'T0' }];
+  globalThis.__E = { ...E0, agents: [...E0.agents, { id: 'f4', etat: 'en_cours', project_id: 'jacquard', parent: 'T0' }] };
+  const vue = P._fluxHtml().html;
+  check('À suivre : la file a son compteur et son motif ; un instantané actif périmé ne réactive pas un fil fini',
+    /pd-sec-asuivre[\s\S]*En file de test[\s\S]*Plus de place/.test(vue) && /e-fini[^>]*data-pd-k="f:f4"/.test(vue) && /<span>En cours<\/span><span class="pd-n">1<\/span>/.test(vue));
+  S.orch.noeuds = avant;
+  globalThis.__E = E0;
+}
 { const E0 = globalThis.__E; globalThis.__E = { ...E0, agents: [], processus: E0.processus, pc: E0.pc };
   S.proj.taches = []; const sav = S.orch.noeuds; S.orch.noeuds = sav.filter(n => n.etat !== 'en_cours');
   const h2 = P._fluxHtml();
@@ -103,7 +122,7 @@ check('normTitre : « Évolution : X » = « Évolution · X »', P.normTitre('#
   const k = P._fluxHtml().html;
   check('Jacquard : fils directs sans parent + fils lancés par le Pilote, même vieux de 8 jours', /f:d1/.test(k) && /f:d2/.test(k) && /f:d3/.test(k), k.slice(0, 800));
   check('Jacquard : ni N-2, ni autre projet, ni le Pilote lui-même', !/f:d4/.test(k) && !/f:x1/.test(k) && !/f:C0/.test(k));
-  check('Jacquard : le plus récent en haut (d3 < d1 < d2)', k.indexOf('f:d3') < k.indexOf('f:d1') && k.indexOf('f:d1') < k.indexOf('f:d2'));
+  check('Jacquard : À relire dans À suivre ; les Inactifs restent triés par date', /pd-sec-asuivre[\s\S]*f:d2[\s\S]*pd-sec-inactifs/.test(k) && k.indexOf('f:d3') < k.indexOf('f:d1'));
   check('estDirect : un fil sans parent n’est pas N-1 d’un fil ordinaire', !P.estDirect({ id: 'a', parent: null, pid: 'jacquard' }, { id: 'f9', kind: 'fil', project_id: 'jacquard' }));
 }
 

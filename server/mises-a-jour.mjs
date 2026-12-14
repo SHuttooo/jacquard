@@ -24,7 +24,10 @@ export const SECU = /^(server\/(garde|securite|index|runner|mcp|versions|mises-a
 // l'intérieur. Un déploiement qui les touche se fait depuis l'hôte (deploy/nas/maj.sh).
 export const MONTES_LECTURE_SEULE = ['server/garde.mjs', 'config/protege.yaml', 'server/journal-service.mjs', 'server/journal-externe.mjs'];
 // Clés de config/jacquard.yaml lues à chaque usage (rechargeables à chaud). Toutes les autres sont prises au démarrage.
-export const CLES_A_CHAUD = ['langue', 'moteur_principal', 'notifications', 'hotes_autorises', 'mises_a_jour'];
+export const CLES_A_CHAUD = ['langue', 'moteur_principal', 
+  'notifications', 'hotes_autorises', 'mises_a_jour',
+  'preuve', 'compaction', 'fin', 'relances_auto', 'modele_fond', 'quota_seuils',
+];
 
 // Classe les fichiers changés entre deux versions : ce qu'il faut faire pour que le changement prenne effet.
 //   rien        : docs, tests, notes (aucun effet sur le service)

@@ -64,6 +64,15 @@ export const ABREGES = {
       allocation_pct: ALLOC,
       allocation_tokens: 'variante : cible en tokens comptés',
       droits: "ce que TU lui donnes (facultatif) : niveau ≤ le tien, outils pris parmi les tiens ; refusé au-delà. Envoi, suppression, secrets : toujours l'accord de l’utilisateur",
+      // Allègement du contexte de départ (09/12) : la liste des rôles est dans l'énumération et dans bibliotheque.
+      role: 'rôle préconçu (outils, modèle, consigne et compte rendu du rôle ; prioritaire sur type). Détail : bibliotheque',
+      skill: 'skill de spécialité (ex. presentation-stylee, images, longs-documents) : sans modele, moteur préféré de la spécialité',
+      message_proprio: 'joindre TEL QUEL le dernier message de l’utilisateur (à faire chaque fois que tu transmets sa demande)',
+      environnement: 'ferme (ni réseau ni PC) | perso | standard ; jamais plus large que le tien : le plus étroit qui suffit',
+      livrable: 'livrable piloté : un seul pilote actif par livrable ou projet',
+      pilote: 'true : ce fil devient le pilote actif unique du projet (ou du livrable)',
+      passer_la_main: 'true : passage de main (tes sous-fils en cours lui sont rattachés)',
+      rattacher_sous_fils: 'ids des sous-fils en cours à lui rattacher',
     },
   },
   creer_tache: {

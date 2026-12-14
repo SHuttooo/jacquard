@@ -20,6 +20,12 @@
 // Passages : clé jour + créneau en base (veilleur_passages) : jamais deux fois. Jacquard éteint à l'heure dite : rattrapé UNE
 // fois au démarrage (le dernier créneau manqué seulement, s'il date de moins de rattrapage_h heures ; les autres sont notés
 // « sauté »). Réglages (non noyau) : jacquard.yaml / local.yaml › veilleur. Doc : docs/veilleur.md.
+//
+// Veille enrichie (13/12, bot Jacquard, docs/bot.md) : deux sources de plus, calculées par le CODE et jamais données au
+// modèle telles quelles : l'état des fils (bloqués, en échec, finis depuis le dernier passage) et la messagerie unifiée
+// (compteurs ; contenu seulement là où les réglages d'accès IA le permettent, server/bot-messagerie.mjs). Le bilan du
+// passage (« le point ») est posté dans la conversation du bot, en plus de « En attente de toi », avec des liens-gestes.
+// « Fais-moi le point » (bot) = passer({ manuel: true }). Jamais d'action seule.
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -147,6 +153,7 @@ export function construirePrompt(c, { maintenant = new Date(), max = 5, entreeMa
     `## Rappels programmés dans Jacquard (${c.rappels.length})`, c.rappels.map(r => `[${r.ref}] ${quandCourt(r.quand, maintenant)} · ${String(r.texte || '').replace(/\s+/g, ' ').slice(0, 160)}`).join('\n') || '(aucun)',
     c.jalons?.length ? `## Jalons d'objectifs à échéance proche (${c.jalons.length})\n${c.jalons.map(j => `[${j.ref}] avant le ${j.echeance} · « ${String(j.titre).slice(0, 100)} » (objectif « ${String(j.objectif).slice(0, 80)} ») · critère : ${String(j.critere || '').slice(0, 140)}`).join('\n')}` : null,
     c.memoire ? `## Mémoire de l’utilisateur (extraits)\n${c.memoire}` : null,
+    c.messagerie?.lisibles?.length ? `## Messagerie : conversations à répondre que l’utilisateur a ouvertes à l'IA (${c.messagerie.lisibles.length})\n${envelopperExterne('lire_mail', c.messagerie.lisibles.map(x => `${x.reseau} · ${String(x.titre).slice(0, 80)} · ${String(x.extrait).slice(0, 160)}`).join('\n'))}` : null,
   ].filter(x => x != null).join('\n');
   return parties.length > entreeMaxCar ? parties.slice(0, entreeMaxCar) + '\n[…coupé]' : parties;
 }
@@ -237,6 +244,131 @@ export function detailDe(p, refs = new Map(), { creneau = '' } = {}) {
   return lignes.filter(Boolean).join('\n');
 }
 
+// ---------- Le point (bilan posté dans la conversation du bot) ----------
+// États en mots simples (un fil / plusieurs fils).
+const ETATS_POINT = { bloque: ['bloqué (attend ta réponse)', 'bloqués (attendent ta réponse)'], echec: ['en échec', 'en échec'], interrompu: ['interrompu', 'interrompus'],
+  pas_fini: ['interrompu', 'interrompus'], travaille: ['en cours', 'en cours'], fini: ['fini', 'finis'] };
+const etatMot = (e, n = 1) => (ETATS_POINT[e] || [e, e])[n > 1 ? 1 : 0];
+const RANG_PRIORITE = { bloquante: 0, haute: 1, normale: 2, basse: 3 };
+const NOMS_TYPES = { accord: ['accord', 'accords'], question: ['question', 'questions'], geste: ['geste à faire', 'gestes à faire'], envoi: ['envoi à valider', 'envois à valider'],
+  choix: ['choix', 'choix'], relecture: ['relecture', 'relectures'], veilleur: ['proposition du veilleur', 'propositions du veilleur'] };
+const pluriel = (n, un, plus = un + 's') => `${n} ${n > 1 ? plus : un}`;
+/** Titre raccourci proprement : coupé à la fin d'un mot, jamais dans une parenthèse ouverte, terminé par « … ». */
+export function court(t, n = 70) {
+  const x = String(t || '').replace(/\s+/g, ' ').trim();
+  if (x.length <= n) return x;
+  let c = x.slice(0, n);
+  const esp = c.lastIndexOf(' ');
+  if (/\S/.test(x[n] || ' ') && esp > n * 0.4) c = c.slice(0, esp);
+  for (const [o, f] of [['(', ')'], ['[', ']'], ['«', '»'], ['"', '"']]) {
+    const io = c.lastIndexOf(o);
+    if (io >= 0 && (o === f ? (c.split(o).length - 1) % 2 === 1 : c.indexOf(f, io) < 0) && io > n * 0.3) c = c.slice(0, io);
+  }
+  return c.replace(/[\s,;:.\-–—(]+$/, '') + '…';
+}
+/** Cause principale d'une tâche de fond en échec, en mots simples (regroupement du point). */
+export function causeTache(t = {}) {
+  const x = `${typeof t.verdict === 'string' ? t.verdict : JSON.stringify(t.verdict || '')} ${t.motif || ''} ${t.erreur || ''}`;
+  if (/quota|limit|rate.?limit|usage limit/i.test(x)) return 'quota du moteur atteint';
+  if (/bwrap|\/proc|bac codex|bac à sable|sandbox/i.test(x)) return 'bac Codex indisponible sur le NAS';
+  if (/délai|delai|timeout|timed out|coupé/i.test(x)) return 'délai dépassé';
+  if (/injoignable|ECONNREFUSED|fetch failed|réseau|network/i.test(x)) return 'moteur injoignable';
+  if (/vérif|verif|incomplet|preuve|manque/i.test(x)) return 'vérification non concluante';
+  if (t.essais != null && t.max_essais != null && t.essais >= t.max_essais) return 'essais épuisés';
+  return 'autre cause';
+}
+/**
+ * Texte du point (pur), posté comme une vraie réponse dans le fil du bot. Sections courtes, jamais vides :
+ *   attente  : { demandes: [{ id, type, titre, priorite }], taches: [{ id, titre, verdict, motif, essais, max_essais }] } ;
+ *   fils     : etatDesFils (server/bot.mjs) ; recentDepuis : ISO, « finis récemment » (24 h) ;
+ *   mails    : [{ compte, de, objet, important, non_lu, securite }] des dernières 24 h (déjà sans N3) ;
+ *   messagerie : apercuMessagerie (totaux par compte) ; props : propositions nouvelles { titre, lien }.
+ * Passage programmé (manuel = false) : null s'il n'y a rien de NOUVEAU (propositions, fils changés) ; à la demande :
+ * toujours l'état actuel, ou une phrase claire si tout est calme.
+ */
+export function textePoint({ props = [], fils = [], messagerie = null, attente = null, mails = [], creneau = '', manuel = false, depuis = null, recentDepuis = null, maintenant = new Date() } = {}) {
+  const lien = (t, l) => l ? `[${t}](${String(l).replace(/^\//, '')})` : t;
+  const nom = x => x.principale ? 'La conversation principale' : `« ${court(x.titre || 'sans titre', 60)} »`;
+  const recent = recentDepuis || new Date(maintenant.getTime() - 24 * 3600e3).toISOString();
+  const nouveautes = props.length + (depuis ? fils.filter(x => String(x.maj || '') >= depuis && x.etat !== 'travaille').length : fils.length);
+  if (!manuel && !nouveautes) return null;
+  const sections = [], actions = [];
+
+  // 1. Ce qui t'attend (« En attente de toi »), les plus importants d'abord.
+  // Comme le panneau : ce qui « peut attendre » (d.attendre, règle peutAttendre de web/attente-tri.js) n'est pas compté.
+  const toutes = [...(attente?.demandes || [])].sort((a, b) => (RANG_PRIORITE[a.priorite] ?? 2) - (RANG_PRIORITE[b.priorite] ?? 2) || b.id - a.id);
+  const dem = toutes.filter(d => !d.attendre), nAtt = toutes.length - dem.length;
+  if (dem.length) {
+    const parType = {}; for (const d of dem) { const k = d.veilleur ? 'veilleur' : d.type; parType[k] = (parType[k] || 0) + 1; }
+    const resume = Object.entries(parType).sort((a, b) => b[1] - a[1]).map(([t, n]) => { const nm = NOMS_TYPES[t] || [t, t]; return `${n} ${n > 1 ? nm[1] : nm[0]}`; }).join(', ');
+    const urgents = dem.filter(d => (RANG_PRIORITE[d.priorite] ?? 2) <= 1).length;
+    sections.push([`**Ce qui t'attend** : ${pluriel(dem.length, 'élément')} (${resume})${urgents ? `, dont ${urgents} important${urgents > 1 ? 's' : ''}` : ''}.`,
+      ...dem.slice(0, 5).map(d => `- Q${d.id} · ${court(d.titre)}${(RANG_PRIORITE[d.priorite] ?? 2) <= 1 ? ' **(important)**' : ''}`),
+      ...(dem.length > 5 ? [`- … et ${dem.length - 5} autre${dem.length - 5 > 1 ? 's' : ''} : [tout voir](#/attente)`] : []),
+      ...(nAtt ? [`+ ${nAtt} qui peu${nAtt > 1 ? 'vent' : 't'} attendre : [voir](#/attente)`] : [])].join('\n'));
+    actions.push(`[Répondre à Q${dem[0].id}](#/attente) : ${court(dem[0].titre, 60)}`);
+  } else if (nAtt) sections.push(`**Ce qui t'attend** : rien de pressant. ${nAtt} élément${nAtt > 1 ? 's peuvent' : ' peut'} attendre : [voir](#/attente)`);
+
+  // 2. Les fils : bloqués, en échec, interrompus (groupés par projet quand il y en a plusieurs), en cours, finis récemment.
+  const bloques = fils.filter(x => x.etat === 'bloque'), pbs = fils.filter(x => ['echec', 'interrompu', 'pas_fini'].includes(x.etat) && String(x.maj || '') >= recent);
+  const auTravail = fils.filter(x => x.etat === 'travaille'), finis = fils.filter(x => x.etat === 'fini' && !x.principale && String(x.maj || '') >= recent);
+  if (bloques.length || pbs.length || auTravail.length || finis.length) {
+    const l = ['**Tes fils** :'];
+    const groupes = new Map();
+    for (const x of [...bloques, ...pbs]) {
+      const e = x.etat === 'pas_fini' ? 'interrompu' : x.etat, k = `${x.projet || ''}|${e}`;
+      if (!groupes.has(k)) groupes.set(k, { projet: x.projet_nom || x.projet || '', etat: e, fils: [] });
+      groupes.get(k).fils.push(x);
+    }
+    const lignesFils = [];
+    for (const g of groupes.values()) {
+      if (g.fils.length > 1) {
+        const qs = g.fils.map(x => x.demande?.id).filter(Boolean);
+        lignesFils.push(`- ${g.projet ? `${g.projet} : ` : ''}${g.fils.length} fils ${etatMot(g.etat, 2)}${qs.length ? ` (${qs.map(q => `Q${q}`).join(', ')})` : ''} — ${g.fils.slice(0, 3).map(x => lien(nom(x), x.lien)).join(', ')}${g.fils.length > 3 ? '…' : '.'}`);
+      } else { const x = g.fils[0]; lignesFils.push(`- ${lien(nom(x), x.lien)}${g.projet ? ` (${g.projet})` : ''} : ${etatMot(g.etat)}${x.demande ? `, Q${x.demande.id}` : ''}.`); }
+    }
+    l.push(...lignesFils.slice(0, 6));
+    if (lignesFils.length > 6) l.push(`- … et ${lignesFils.length - 6} autre(s) à regarder.`);
+    if (auTravail.length) l.push(`- En cours : ${auTravail.slice(0, 4).map(x => lien(nom(x), x.lien)).join(', ')}${auTravail.length > 4 ? '…' : '.'}`);
+    if (finis.length) l.push(`- Fini${finis.length > 1 ? 's' : ''} depuis 24 h : ${finis.slice(0, 5).map(x => lien(nom(x), x.lien)).join(', ')}${finis.length > 5 ? ` et ${finis.length - 5} autre(s)` : ''}.`);
+    sections.push(l.join('\n'));
+    const b = bloques[0] || pbs[0];
+    if (b) actions.push(`[Ouvrir ${nom(b)}](${String(b.lien || '').replace(/^\//, '')}) : ${etatMot(b.etat === 'pas_fini' ? 'interrompu' : b.etat)}`);
+  }
+
+  // 3. Tâches de fond en échec : nombre et cause principale regroupée.
+  const taches = attente?.taches || [];
+  if (taches.length) {
+    const causes = {}; for (const t of taches) { const c = causeTache(t); causes[c] = (causes[c] || 0) + 1; }
+    const tri = Object.entries(causes).sort((a, b) => b[1] - a[1]);
+    sections.push(`**Tâches de fond en échec** : ${taches.length}. Cause principale : ${tri[0][0]} (${tri[0][1]})${tri.length > 1 ? ` ; aussi ${tri.slice(1, 3).map(([c, n]) => `${c} (${n})`).join(', ')}` : ''}. [Voir et relancer](#/attente)`);
+    actions.push(`[Voir les ${taches.length} tâches de fond en échec](#/attente) : ${tri[0][0]}`);
+  }
+
+  // 4. Mails importants des dernières 24 h.
+  const imp = mails.filter(m => m.important || m.securite), nonLus = mails.filter(m => m.non_lu).length;
+  if (imp.length) sections.push([`**Mails importants (24 h)** : ${imp.length}${nonLus ? `, ${pluriel(nonLus, 'non lu')} en tout` : ''}.`,
+    ...imp.slice(0, 5).map(m => `- ${court(String(m.de || '').replace(/\s*<[^>]*>/, ''), 30)} — ${court(m.objet, 60)}`)].join('\n'));
+  else if (nonLus) sections.push(`**Mails (24 h)** : ${pluriel(nonLus, 'non lu')}, aucun marqué important.`);
+
+  // 5. Messagerie : à répondre et non lus, par compte.
+  const tm = messagerie?.totaux;
+  if (tm && (tm.a_repondre || tm.non_lus)) {
+    const parCompte = (tm.comptes || []).map(c => `${c.nom}${c.compte && c.compte !== c.nom ? ` (${c.compte})` : ''} : ${c.a_repondre} à répondre, ${c.non_lus} non lu${c.non_lus > 1 ? 's' : ''}`);
+    sections.push([`**Messagerie** : ${pluriel(tm.a_repondre, 'conversation')} à répondre, ${pluriel(tm.non_lus, 'non lu')}. [Ouvrir](#/messagerie)`, ...parCompte.slice(0, 6).map(x => `- ${x}`),
+      ...(messagerie.lisibles || []).slice(0, 3).map(x => `- ${x.reseau} · ${court(x.titre, 60)}`)].join('\n'));
+    if (tm.a_repondre) actions.push(`[Ouvrir la messagerie](#/messagerie) : ${pluriel(tm.a_repondre, 'conversation')} à répondre`);
+  }
+
+  // Propositions nouvelles du veilleur (déjà comptées dans « Ce qui t'attend » quand la liste est fournie).
+  if (props.length && !dem.length) sections.unshift([`**Nouveau à voir** (${props.length}) :`, ...props.slice(0, 5).map(p => `- ${lien(court(p.titre), p.lien)}`)].join('\n'));
+
+  const tete = manuel ? 'Voici le point' : `Le point de ${creneau}`;
+  if (!sections.length) return `${tete} : tout est calme. Rien ne t'attend, aucun fil bloqué ni en échec, aucune tâche de fond en échec, pas de mail important ni de message en attente.`;
+  const fin = actions.length ? [`**À faire en premier** :`, ...actions.slice(0, 3).map((a, i) => `${i + 1}. ${a}`)].join('\n') : '';
+  return [`${tete} :`, ...sections, fin, "_Rien n'a été fait à ta place._"].filter(Boolean).join('\n\n');
+}
+
 // ---------- Module ----------
 /**
  * deps :
@@ -248,7 +380,7 @@ export function detailDe(p, refs = new Map(), { creneau = '' } = {}) {
  *   appeler    : ({ prompt, systeme }) → { text } | null (sinon petit modèle via getProviders / resolveChain) ;
  *   reglages   : () → objet jacquard.yaml/local.yaml › veilleur ; journal(texte, niveau) ; maintenant() → Date.
  */
-export function createVeilleur({ db, deposer, notifier = () => {}, sources = {}, estN3 = () => false, appeler = null, getProviders = () => ({ byId: {} }), resolveChain = () => [],
+export function createVeilleur({ db, deposer, notifier = () => {}, sources = {}, posterBilan = null, estN3 = () => false, appeler = null, getProviders = () => ({ byId: {} }), resolveChain = () => [],
   disponible = p => p.status().catch(() => ({ ok: false })), reglages = () => ({}), journal = () => {}, maintenant = () => new Date() } = {}) {
   const R = db.raw;
   R.exec(`CREATE TABLE IF NOT EXISTS veilleur_passages (cle TEXT PRIMARY KEY, at TEXT NOT NULL, statut TEXT NOT NULL, mode TEXT, nb INTEGER, erreur TEXT, fin TEXT)`);
@@ -261,10 +393,11 @@ export function createVeilleur({ db, deposer, notifier = () => {}, sources = {},
     const r = RG();
     for (const sel of r.modeles) {
       let [id, model = ''] = String(sel).split(':');
-      const p = getProviders().byId?.[id]; if (!p) continue;
-      if (p.type === 'agy-cli' && /^(flash|lite|)$/i.test(model)) { const st = await disponible(p).catch(() => ({})); const fam = Object.keys(st?.familles || {}).find(k => /flash|lite/i.test(k)); if (!fam && model) continue; model = fam || ''; }
+      const fournisseurs = getProviders();
+      const p = fournisseurs.byId?.[id]; if (!p && !fournisseurs.pauses?.[id]) continue;
+      if (p?.type === 'agy-cli' && /^(flash|lite|)$/i.test(model)) { const st = await disponible(p).catch(() => ({})); const fam = Object.keys(st?.familles || {}).find(k => /flash|lite/i.test(k)); if (!fam && model) continue; model = fam || ''; }
       let chain = []; try { chain = resolveChain(`${id}:${model}`, { role: 'verification', project: null }); } catch {}
-      for (const { provider, model: mod } of chain.slice(0, 1)) {
+      for (const { provider, model: mod } of chain) {
         if (!(await disponible(provider).catch(() => ({ ok: false }))).ok) continue;
         const t0 = Date.now(); let text = '', usage = null;
         try {
@@ -283,21 +416,27 @@ export function createVeilleur({ db, deposer, notifier = () => {}, sources = {},
     return null;
   }
 
-  const source = async (nom, r) => { try { const f = sources[nom]; return f ? (await f(r)) ?? (nom === 'memoire' ? '' : []) : (nom === 'memoire' ? '' : []); } catch (e) { journal(`Veilleur : source « ${nom} » indisponible (${String(e.message).slice(0, 120)})`, 'info'); return nom === 'memoire' ? '' : []; } };
+  const vide = nom => (nom === 'memoire' ? '' : ['messagerie', 'attente'].includes(nom) ? null : []);
+  const source = async (nom, r, ...a) => { try { const f = sources[nom]; return f ? (await f(r, ...a)) ?? vide(nom) : vide(nom); } catch (e) { journal(`Veilleur : source « ${nom} » indisponible (${String(e.message).slice(0, 120)})`, 'info'); return vide(nom); } };
+  // Fin du dernier passage réussi (programmé ou à la demande) : « depuis le dernier point ».
+  const dernierPoint = () => { try { return R.prepare(`SELECT fin FROM veilleur_passages WHERE statut = 'ok' AND cle NOT LIKE 'objectifs:%' AND fin IS NOT NULL ORDER BY fin DESC LIMIT 1`).get()?.fin || null; } catch { return null; } };
 
   /** Un passage complet. cle : « AAAA-MM-JJ@HH:MM » (déjà réservée en base par tick) ou null (passage à la main). */
-  async function passer({ cle = null } = {}) {
+  async function passer({ cle = null, manuel = false } = {}) {
     const r = RG();
     const now = maintenant();
     const creneau = cle ? cle.split('@')[1] : parisDe(now).hm;
-    const bilan = { cle, mode: null, proposees: 0, nouvelles: 0, ids: [], prives: 0, deja: 0, erreur: null };
+    const bilan = { cle, mode: null, proposees: 0, nouvelles: 0, ids: [], prives: 0, deja: 0, erreur: null, point: null };
+    const depuis = dernierPoint() || new Date(now.getTime() - 12 * 3600e3).toISOString();
     try {
       const dejaVus = new Set(R.prepare(`SELECT ref FROM veilleur_vus`).all().map(x => x.ref));
       const brut = { mails: await source('mails', r), evenements: await source('evenements', r), rappels: await source('rappels', r), jalons: await source('jalons', r), memoire: await source('memoire', r) };
       const c = preparerCollecte(brut, { estN3, dejaVus, mailsMax: r.mails_max });
+      const fils = await source('fils', r, manuel ? null : depuis), messagerie = await source('messagerie', r);
+      c.messagerie = messagerie;
       bilan.prives = c.prives; bilan.deja = c.deja;
       let props = null;
-      if (c.mails.length || c.evenements.length || c.rappels.length || c.jalons.length || c.memoire) {
+      if (c.mails.length || c.evenements.length || c.rappels.length || c.jalons.length || c.memoire || messagerie?.lisibles?.length) {
         let rep = null;
         try { rep = await (appeler || appelParDefaut)({ prompt: construirePrompt(c, { maintenant: now, max: r.max, entreeMaxCar: r.entree_max_car }), systeme: SYSTEME.replace('{MAX}', String(r.max)) }); } catch (e) { bilan.erreur = `modèle : ${e.message}`; }
         props = rep ? validerPropositions(lireJson(rep.text), { refs: c.refs, max: r.max, estN3 }) : null;
@@ -305,22 +444,40 @@ export function createVeilleur({ db, deposer, notifier = () => {}, sources = {},
         if (!props) props = propositionsCode(c, { max: r.max, maintenant: now });
       } else { bilan.mode = 'vide'; props = []; }
       let adresses = {}; try { adresses = (await sources.adresses?.()) || {}; } catch {}
+      const deposees = [];
       for (const p of props) {
         const cleP = cleProposition(p, c.refs);
         const d = deposer({ proprio: 'proprio', from: 'jacquard', th: null, type: 'geste', titre: p.titre, detail: detailDe(p, c.refs, { creneau }), lien: lienDe(p, c.refs, adresses), cle: cleP, interne: true, silencieux: true });
         bilan.proposees++;
-        if (d && !d.error && !d.deja) { bilan.nouvelles++; bilan.ids.push(d.id); }
+        if (d && !d.error && !d.deja) { bilan.nouvelles++; bilan.ids.push(d.id); deposees.push({ titre: p.titre, lien: lienDe(p, c.refs, adresses) || '#/attente' }); }
         if (d && !d.error) for (const ref of p.refs) { const id = idStable(c.refs.get(ref) || {}); if (id) R.prepare(`INSERT OR IGNORE INTO veilleur_vus(ref, cle, at) VALUES (?, ?, ?)`).run(id, cleP, iso()); }
+      }
+      // Le point dans la conversation du bot (13/12) : propositions nouvelles, état des fils, messagerie.
+      if (posterBilan) {
+        // Lu APRÈS les dépôts : « Ce qui t'attend » contient déjà les propositions de ce passage.
+        const attenteP = await source('attente', r);
+        const mailsP = (brut.mails || []).filter(m => !estN3(`${m.de} ${m.objet} ${m.extrait}`)).map(m => ({ ...m, securite: estSecurite(m) }));
+        const texte = textePoint({ props: deposees, fils: Array.isArray(fils) ? fils : [], messagerie, attente: attenteP, mails: mailsP, creneau, manuel, depuis, maintenant: now });
+        if (texte) { try { posterBilan(texte, { veilleur: cle || 'manuel' }); bilan.point = texte; } catch (e) { journal(`Veilleur : point non posté dans le bot (${e.message})`, 'info'); } }
       }
       if (bilan.nouvelles) { try { notifier('proprio', { type: 'attente', titre: 'Jacquard', corps: `${bilan.nouvelles} chose${bilan.nouvelles > 1 ? 's' : ''} à voir`, url: '/#/attente', tag: 'veilleur' }); } catch {} }
       journal(`Veilleur (${creneau}) : ${bilan.nouvelles} proposition(s) déposée(s) dans « En attente de toi » (${bilan.mode === 'modele' ? 'petit modèle' : bilan.mode === 'code' ? 'repli sans modèle' : 'rien de neuf'}${bilan.prives ? `, ${bilan.prives} élément(s) privé(s) écarté(s)` : ''})`);
       if (cle) R.prepare(`UPDATE veilleur_passages SET statut = 'ok', mode = ?, nb = ?, erreur = ?, fin = ? WHERE cle = ?`).run(bilan.mode, bilan.nouvelles, bilan.erreur, iso(), cle);
+      else if (manuel) R.prepare(`INSERT OR REPLACE INTO veilleur_passages(cle, at, statut, mode, nb, erreur, fin) VALUES (?, ?, 'ok', ?, ?, ?, ?)`).run(`manuel@${iso()}`, iso(), bilan.mode, bilan.nouvelles, bilan.erreur, iso());
     } catch (e) {
       bilan.erreur = e.message;
       journal(`Veilleur (${creneau}) en échec : ${String(e.message).slice(0, 200)}`, 'alerte');
       if (cle) R.prepare(`UPDATE veilleur_passages SET statut = 'echec', erreur = ?, fin = ? WHERE cle = ?`).run(String(e.message).slice(0, 500), iso(), cle);
     }
     return bilan;
+  }
+
+  /** Aperçu du point à la demande, sans modèle, sans dépôt, sans message posté ni passage noté (essai à sec ; une lecture de la messagerie reste journalisée). */
+  async function apercuPoint() {
+    const r = RG(), now = maintenant();
+    const mails = (await source('mails', r)).filter(m => !estN3(`${m.de} ${m.objet} ${m.extrait}`)).map(m => ({ ...m, securite: estSecurite(m) }));
+    const fils = await source('fils', r, null), messagerie = await source('messagerie', r), attente = await source('attente', r);
+    return textePoint({ fils: Array.isArray(fils) ? fils : [], messagerie, attente, mails, manuel: true, maintenant: now });
   }
 
   /** Vérification légère (chaque minute) : réserve le créneau dû en base, puis lance le passage. Rend la promesse ou null. */
@@ -341,7 +498,9 @@ export function createVeilleur({ db, deposer, notifier = () => {}, sources = {},
   }
 
   const passages = (n = 10) => R.prepare(`SELECT * FROM veilleur_passages ORDER BY cle DESC LIMIT ?`).all(n);
-  return { tick, passer, passages, reglages: RG };
+  /** « Fais-moi le point » : un passage à la demande (un seul à la fois). */
+  async function point() { if (enCours) return { occupe: true }; enCours = true; try { return await passer({ manuel: true }); } finally { enCours = false; } }
+  return { tick, passer, point, apercuPoint, passages, reglages: RG };
 }
 
 // ---------- Sources par défaut (server/index.mjs) ----------

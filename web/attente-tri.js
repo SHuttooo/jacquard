@@ -14,14 +14,17 @@
 
 // ---------- Tâches de fond ----------
 // Ce que disent les moteurs et Jacquard quand c'est le forfait qui manque, pas le travail (fiabilite.mjs reconnaît les mêmes).
-export const RE_QUOTA_TACHE = /(quota|hit your (weekly|daily|session|usage)? ?limit|usage limit|weekly limit|daily limit|rate.?limit|limite (hebdo|de la semaine|du jour|d.usage)|à court de quota|forfait (épuisé|atteint)|resource.?exhausted|too many requests|\b429\b|aucun vérificateur (disponible|joignable))/i;
+export const RE_QUOTA_TACHE = /(quota|hit your (weekly|daily|session|usage)? ?limit|usage limit|weekly limit|daily limit|rate.?limit|limite (hebdo|de la semaine|du jour|d.usage)|à court de quota|forfait (épuisé|atteint)|resource.?exhausted|too many requests|\b429\b)/i;
 const ETATS_ECHEC = ['bloque', 'alerte'];
 
 /** La tâche est-elle arrêtée par un quota (et pas par son travail) ? */
 export function estQuotaTache(t) {
   if (!t) return false;
   if (t.quota === true) return true;
-  return RE_QUOTA_TACHE.test(String(t.verdict || '')) || RE_QUOTA_TACHE.test(String(t.raison || ''));
+  const verdict = lireVerdictTache(t.verdict);
+  if (typeof verdict?._quota === 'boolean') return verdict._quota;
+  const causes = Array.isArray(verdict?.manque) ? verdict.manque : [];
+  return [verdict?.probleme, ...causes, typeof t.verdict === 'string' && !verdict ? t.verdict : '', t.raison, t.motif].some(texte => RE_QUOTA_TACHE.test(String(texte || '')));
 }
 
 /**

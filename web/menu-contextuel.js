@@ -9,6 +9,7 @@
 //    téléphone reste la sienne (copier, partager).
 import { ICONS, ALIAS } from './icones.js';
 import { decaler, oublierOrdre, ordreActuel, masquerNav } from '/barre-modifiable.js';
+import { SEL_ONGLETS, idsOnglets } from '/onglets-haut.js';
 import { PASTILLES, FICHIERS, entreesFichier, cibleDe as fichierDe } from '/fichiers-glisser.js';
 import { entreesOu } from '/actions-fichier.js';
 import { PALETTE_PROJETS } from '/teintes.js';
@@ -193,9 +194,14 @@ function entreesFil(item) {
   return [
     { titre: coord ? (pid === X.ROOT_PID ? 'Conversation principale' : 'Pilote') : (t?.title || 'Fil') },
     { t: 'Ouvrir', i: 'ouvrir', f: () => X.go({ pid, tid }) },
+    { t: 'Architecture du fil', i: 'tree', f: () => { location.hash = '#/carte/fil/' + encodeURIComponent(tid); } },
     ...(X.bureau() ? [] : [{ t: 'Ouvrir dans un nouvel onglet', i: 'ouvrir', f: () => nouvelleFenetre(hashFil(pid, tid)) }]),
     ...(coord ? [] : [
       { t: 'Renommer…', i: 'renommer', f: () => X.renommerFil(tid) },
+      ...(t?.pilote_id || t?.hors_pilote ? [{ t: t.hors_pilote ? 'Rattacher au Pilote' : 'Mettre hors Pilote', i: 'ordre', f: async () => {
+        try { await X.api(`/api/threads/${encodeURIComponent(tid)}`, { method: 'PATCH', body: { hors_pilote: !t.hors_pilote } }); }
+        catch (e) { X.toast(e.message); }
+      } }] : []),
       { t: 'Déplacer vers un projet…', i: 'deplacer', sub: true, f: () => sousMenu('Déplacer ce fil vers', cheminsProjets(p => p.id !== pid).map(p => ({ t: p.nom, i: 'dossier', f: () => X.deplacerFil(tid, p.id) }))) },
       '-',
       { t: 'Monter', i: 'haut', off: i <= 0, f: () => decaler('fils', pid, liste, tid, -1) },
@@ -268,7 +274,7 @@ function entreesNav(item) {
 
 function entreesOnglet(item) {
   const id = item.dataset.tab;
-  const liste = [...document.querySelectorAll('#tabs > [data-tab]')].map(b => b.dataset.tab), i = liste.indexOf(id);
+  const liste = idsOnglets(), i = liste.indexOf(id); // barre + menu « … » : une seule liste
   return [
     { titre: item.firstChild?.textContent?.trim() || id },
     { t: 'Ouvrir', i: 'ouvrir', f: () => item.click() },
@@ -333,7 +339,7 @@ function ouvrirSur(cible, x, y) {
     const a = cible.closest('a[href], a[data-fichier]'), pre = cible.closest('pre'), img = cible.closest('img');
     const fil = cible.closest('#threads [data-thread]');
     const proj = !fil && cible.closest('#side [data-go], #crumbs [data-go]');
-    const nav = cible.closest('.side-nav > [data-nav]'), onglet = cible.closest('#tabs > [data-tab]');
+    const nav = cible.closest('.side-nav > [data-nav]'), onglet = cible.closest(SEL_ONGLETS);
     const carteFil = cible.closest('[data-thread-go], [data-goto-thread]');
     const rc = cible.closest('[data-rc-ouvrir]'); // Récents : ligne de la barre, carte du tableau, ligne de la liste
     const msg = messageDe(cible);

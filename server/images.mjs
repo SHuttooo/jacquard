@@ -5,8 +5,8 @@
 // Chaque génération tourne dans un dossier jetable (data/images-travail/<id>), sans les clés API de l'environnement
 // (proc.mjs : envSansCles), puis l'image est rangée dans la bibliothèque (dossier « images » du NAS) avec une fiche .json
 // (prompt exact, fournisseur, date, origine). Rien n'est jamais supprimé : « retirer » masque l'image dans l'appli.
-import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
-import { join, extname, basename, relative, isAbsolute, resolve } from 'node:path';
+import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, writeFileSync, rmSync, readFileSync, renameSync } from 'node:fs';
+import { join, extname, basename, relative, isAbsolute, resolve, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { runLines, tryJson } from './providers/proc.mjs';
@@ -46,6 +46,31 @@ function cheminsCites(obj, acc = []) {
   return acc;
 }
 
+/** Réglages des images demandées par les agents (fonction pure). */
+export function normaliserReglagesImages(r = {}) {
+  const n = Math.round(Number(r.limite_horaire_agents));
+  return { limite_horaire_agents: Number.isFinite(n) && n > 0 ? Math.min(n, 1000) : 0 };
+}
+
+/**
+ * Pause avant une nouvelle tentative si TOUS les échecs viennent d'une limite de débit du fournisseur, sinon 0.
+ * Délai croissant (15, 30, 60 min…), plafonné à 2 h ; au plus 12 reprises (réglables : images.reprise_limite_min, reprises_max).
+ */
+export function pauseLimiteImages(echecs, reprise, r = {}) {
+  const LIMITE = /rate.?limit|too many requests|\b429\b|quota|usage limit|limit(e)? (atteinte|reached)|rythme maximal|try again (later|in)|resource.?exhausted|trop de demandes/i;
+  if (!echecs?.length || !echecs.every(e => LIMITE.test(e))) return 0;
+  const max = Number.isFinite(Number(r.reprises_max)) && r.reprises_max !== null && r.reprises_max !== '' ? Math.max(0, Math.min(50, Math.floor(Number(r.reprises_max)))) : 12;
+  if (reprise >= max) return 0;
+  const base = (Number(r.reprise_limite_min) || 15) * 60e3;
+  return Math.min(base * 2 ** reprise, 2 * 3600e3);
+}
+
+/** Prochaine heure pleine (l'heure du compteur horaire des agents), en HH:MM. */
+export function heureSuivante(maintenant = new Date()) {
+  const d = new Date(maintenant); d.setMinutes(60, 0, 0);
+  return d.toTimeString().slice(0, 5);
+}
+
 export function createImages({ db, dossier, travail, getProviders, chargeQuota = () => null, logActivity = () => {}, emit = () => {}, home = homedir() }) {
   mkdirSync(travail, { recursive: true });
   let enCours = 0; const file = [];
@@ -74,7 +99,7 @@ export function createImages({ db, dossier, travail, getProviders, chargeQuota =
 
   // ---------- Codex (ChatGPT) ----------
   async function viaCodex(pv, { prompt, refs, T, signal, modele }) {
-    const b = findCodex(pv.commande);
+    const b = await findCodex(pv.commande);
     if (!b) throw new Error('Codex CLI introuvable');
     const depuis = Date.now();
     const consigne = [
@@ -165,11 +190,16 @@ export function createImages({ db, dossier, travail, getProviders, chargeQuota =
     db.raw.prepare(`INSERT INTO images(id, owner, project_id, thread_id, prompt, fournisseur, modele, references_, parent_id, statut, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'en_cours', ?)`)
       .run(id, owner || null, project_id, thread_id, prompt, essais[0], modele || null, JSON.stringify(refs.map(r => basename(r))), parent_id, cree_le);
     emit({ type: 'image', project_id, image: vue(get(id)) });
+    let signalerFile = () => {};
+    const enFile = new Promise(r => { signalerFile = r; });
     const fin = (async () => {
       await prendre();
       const T = join(travail, id), t0 = Date.now();
-      const echecs = [];
+      let echecs = [];
       try {
+       // Vraie limite du fournisseur (13/12) : l'image reste en file et repart seule, sans question à l’utilisateur.
+       for (let reprise = 0; ; reprise++) {
+        echecs = [];
         mkdirSync(join(T, 'references'), { recursive: true });
         for (const r of refs) copyFileSync(r, join(T, 'references', basename(r)));
         const delai = (reglages().delai_s || 480) * 1000;
@@ -189,8 +219,25 @@ export function createImages({ db, dossier, travail, getProviders, chargeQuota =
             return vue(get(id));
           } catch (e) { echecs.push(`${NOMS_IMAGES[pid] || pid} : ${String(e.message).slice(0, 400)}`); }
         }
+        const pause = pauseLimiteImages(echecs, reprise, reglages());
+        if (!pause) break;
+        const a = new Date(Date.now() + pause);
+        const note = `en file : limite du fournisseur atteinte, reprise automatique vers ${a.toTimeString().slice(0, 5)}`;
+        db.raw.prepare(`UPDATE images SET erreur = ? WHERE id = ?`).run(note, id);
+        emit({ type: 'image', project_id, image: vue(get(id)) });
+        logActivity({ project_id, thread_id, agent: 'jacquard', texte: `Image mise en file (${note}) : ${prompt.slice(0, 80)}` });
+        signalerFile({ reprendre_a: a.toISOString(), note });
+        rendre(); // la place de génération est libérée pendant l'attente
+        await new Promise(r => setTimeout(r, pause));
+        await prendre();
+        try { rmSync(T, { recursive: true, force: true }); } catch {} // recréé (références comprises) en tête de boucle
+       }
         db.raw.prepare(`UPDATE images SET statut = 'echec', erreur = ?, duree_ms = ? WHERE id = ?`).run(echecs.join(' | ').slice(0, 2000), Date.now() - t0, id);
         logActivity({ project_id, thread_id, agent: 'jacquard', texte: `Image non générée : ${echecs.join(' | ').slice(0, 200)}`, niveau: 'alerte' });
+        return vue(get(id));
+      } catch (e) {
+        // Toute erreur hors fournisseur (référence disparue pendant l'attente…) donne un état final, jamais « en cours » sans fin.
+        db.raw.prepare(`UPDATE images SET statut = 'echec', erreur = ?, duree_ms = ? WHERE id = ?`).run(String(e?.message || e).slice(0, 2000), Date.now() - t0, id);
         return vue(get(id));
       } finally {
         try { rmSync(T, { recursive: true, force: true }); } catch {} // dossier jetable de Jacquard (copies), jamais un fichier de l’utilisateur
@@ -198,7 +245,7 @@ export function createImages({ db, dossier, travail, getProviders, chargeQuota =
         emit({ type: 'image', project_id, image: vue(get(id)) });
       }
     })();
-    return { image: vue(get(id)), fin };
+    return { image: vue(get(id)), fin, enFile };
   }
 
   function lister({ owner, q = '', favoris = false, limite = 60, avant = null, project_id = null } = {}) {
@@ -228,5 +275,17 @@ export function createImages({ db, dossier, travail, getProviders, chargeQuota =
     return p;
   }
 
-  return { generer, lister, modifier, fichier, get: id => vue(get(id)), disponibles, chaine, dossier };
+  // Réglages visibles (13/12, page Images) : aucun plafond maison ne bride l'abonnement sans réglage visible.
+  // limite_horaire_agents : images que les agents d'un même projet peuvent demander par heure ; 0 = pas de plafond
+  // (seule la vraie limite du fournisseur compte).
+  const fichierReglages = join(dirname(travail), 'images-reglages.json');
+  function reglagesAgents() {
+    try { return normaliserReglagesImages(JSON.parse(readFileSync(fichierReglages, 'utf8'))); } catch { return normaliserReglagesImages({}); }
+  }
+  function reglerAgents(v = {}) {
+    const r = normaliserReglagesImages({ ...reglagesAgents(), ...v });
+    writeFileSync(fichierReglages + '.tmp', JSON.stringify(r)); renameSync(fichierReglages + '.tmp', fichierReglages);
+    return r;
+  }
+  return { generer, lister, modifier, fichier, get: id => vue(get(id)), disponibles, chaine, dossier, reglagesAgents, reglerAgents };
 }

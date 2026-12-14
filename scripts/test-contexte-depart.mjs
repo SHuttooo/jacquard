@@ -24,6 +24,8 @@ const tmp = mkdtempSync(join(tmpdir(), 'ctx-depart-'));
 // Serveur MCP de Jacquard lancé pour de vrai (stdio) : tools/list, puis des tools/call.
 function mcp(env) {
   const p = spawn(process.execPath, [join(ROOT, 'server', 'mcp.mjs')], { env: { ...process.env, JACQUARD_URL: 'http://127.0.0.1:1', JACQUARD_TOKEN: 'x', JACQUARD_OUTILS_MODE: '', JACQUARD_OUTILS_COMPLETS: '', ...env }, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  // Décodage UTF-8 sur le flux (et non morceau par morceau) : un caractère coupé entre deux morceaux faussait les descriptions.
+  p.stdout.setEncoding('utf8');
   let buf = '', n = 0; const att = new Map();
   p.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { const m = JSON.parse(l); att.get(m.id)?.(m); } catch {} } });
   const req = (method, params) => new Promise(ok => { const id = ++n; att.set(id, ok); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); setTimeout(() => ok({ timeout: true }), 15000); });

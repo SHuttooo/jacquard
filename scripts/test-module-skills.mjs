@@ -17,6 +17,7 @@ import { nettoyerMethode, resteExecutable, preparerMethode } from '../server/met
 import { createSkillsModule, classerRecherche, scoreCompetence, etoilesDe, semaineDe } from '../server/skills-module.mjs';
 import { rolesInactifsFichier, fichierInactifs } from '../server/skills-etats.mjs';
 import { outilsSkills, ajouterOutilsSkills } from '../server/mcp-skills.mjs';
+import { veilleSkillsHtml } from '../web/skills.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
 const dir = mkdtempSync(join(tmpdir(), 'jacquard-module-skills-'));
@@ -160,11 +161,18 @@ Termine par un résumé clair.`;
   check('Rôle noté (étoiles) et réactivé', rolesBib.ids(null).includes(roleFil.id) && classement.stats('role', roleFil.id, { tache: 'c:recherche-web' }).signaux > 0);
 
   // Passage de la semaine.
+  const veilleInitiale = veilleSkillsHtml({ semaine: mod.etatSemaine() });
+  check('Veille des skills : échéance prévue, minuterie arrêtée et aucun passage connu', veilleInitiale.includes('Planifié, suivi automatique inactif')
+    && veilleInitiale.includes('Aucun passage hebdomadaire enregistré') && veilleInitiale.includes('Suggestions indisponibles'));
   maintenant = Date.now() + 40 * J;
   const b = await mod.hebdo({ forcer: true });
   check('Semaine : historique écrit (skills et rôles)', b.historique > 3 && db.raw.prepare(`SELECT COUNT(*) n FROM skills_historique`).get().n > 3, b);
   check('Semaine : revue (sans usage depuis longtemps) dans le bloc « Revue de la semaine », pas dans « À relire », plafonnée', b.revue >= 1 && b.revue <= 8 && mod.revueSemaine().length >= 1 && !mod.aRelire().some(x => x.genre === 'revue' && !x.contenu), b);
   check('Semaine : « Quoi de neuf » rempli depuis la collection (lecture seule)', b.quoi_de_neuf === 1 && mod.quoiDeNeuf()[0]?.url === 'https://github.com/collection/skills/blob/main/skills/nouvelle/SKILL.md', mod.quoiDeNeuf());
+  const veilleApres = veilleSkillsHtml({ ...mod.page(), mcp: { suggestions: [{ nom: '<MCP>', url: 'https://github.com/exemple/mcp' }] } });
+  check('Veille des skills : bilan et source MCP, import de skill soumis à relecture', veilleApres.includes('1 collection(s) consultée(s)')
+    && veilleApres.includes('Importer pour relecture') && veilleApres.includes('https://github.com/exemple/mcp')
+    && veilleApres.includes('&lt;MCP&gt;') && (veilleApres.match(/data-importer-url/g) || []).length === 1);
   check('Semaine : 2e modèle pas sollicité quand il n’y a rien à juger (simples signalements)', b.recommandations === 0, b);
   check('Semaine : rien n’a été activé tout seul', !competences.etats.lire('skill', 'veille-x').actif);
   const b2 = await mod.hebdo();

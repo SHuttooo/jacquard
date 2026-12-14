@@ -28,6 +28,7 @@ import { noteSchemaOutil } from './indices-outils.mjs'; // refus d'un schéma d'
 import { noteCheminProche, racinesDepuisEnv, interditsDepuisEnv } from './chemins-proches.mjs'; // suite de E2 (1/12)
 
 const ENV = process.env;
+import { lirePlanBac } from './env-plan-bac.mjs';
 const permis = new Set((ENV.JACQUARD_OUTILS || '').split(',').map(s => s.trim()).filter(Boolean));
 // Contexte d'agy rangé dans un fichier (au-delà de ~150 Ko, server/providers/agy-cli.mjs) : Gemini ne peut le lire que par
 // lire_fichier (read_file natif refusé par read_file(*)). Bug du 03/12 (empreinte 4037d64e2ef0) : un fil sans Read (coordinateur :
@@ -93,7 +94,7 @@ const globRe = g => new RegExp('^' + String(g).replace(/[.+^${}()|[\]\\]/g, '\\$
 
 // Où le bac écrit (pour la note après une erreur, écart E2) : son allowWrite, sinon les dossiers du garde.
 function ctxBac() {
-  let bac = null; try { bac = JSON.parse(ENV.JACQUARD_BAC_BASH || 'null'); } catch {}
+  let bac = lirePlanBac(ENV); // variable, ou fichier du tour si le plan dépasse la borne d'environnement (10/12)
   return { ecriture: bac?.filesystem?.allowWrite || String(ENV.JACQUARD_DIRS || '').split(';').filter(Boolean), domaines: [] };
 }
 // Chemin introuvable (suite de E2, 1/12) : erreur claire + chemins existants les plus proches, dans les dossiers lisibles.
@@ -142,7 +143,7 @@ function lancer(commande, dossier, delai) {
   return new Promise(res => {
     let bin = 'bash', args = ['-c', commande];
     if (process.platform === 'linux') {
-      let bac = null; try { bac = JSON.parse(ENV.JACQUARD_BAC_BASH || 'null'); } catch {}
+      let bac = lirePlanBac(ENV); // variable, ou fichier du tour si le plan dépasse la borne d'environnement (10/12)
       if (!bac) return res({ code: -1, sortie: 'bac à sable indisponible : commande refusée par prudence' });
       // Même lanceur que les bancs du bac (server/bac-isole.mjs, argsBwrap) : réseau, IPC et nom d'hôte à part (07/12).
       let plan = null; try { plan = JSON.parse(ENV.JACQUARD_BAC_PLAN || 'null'); } catch {}

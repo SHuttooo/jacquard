@@ -24,7 +24,8 @@ historique_projets:
   taille_max_mo: 20
   exclure_projets: []                 # ids de projets sans historique
   exclure_forgejo: []                 # ids gardés seulement sur le NAS
-  forgejo: { url: 'https://git.example.org', proprietaire: proprio, prefixe: 'projet-' }
+  # Compte Forgejo DÉDIÉ conseillé (non admin, propriétaire des dépôts projet-*), jamais celui de l'outil forge des agents.
+  forgejo: { url: 'https://git.example.org', proprietaire: proprio, prefixe: 'projet-', cle: forgejo }
 
 # Conversion pour afficher l'équivalent API (donné en dollars par les outils) en euros.
 taux_usd_eur: 0.86

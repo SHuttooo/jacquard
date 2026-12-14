@@ -19,11 +19,47 @@ import { lireCles } from './services-nas.mjs';
 const MEDIAS = ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv', 'mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus',
   'iso', 'img', 'dmg', 'vmdk', 'vdi', 'qcow2', 'blend1', 'psd', 'raw', 'cr2', 'nef', 'arw', 'dng', 'heic', 'tif', 'tiff',
   'safetensors', 'gguf', 'ckpt', 'pt', 'onnx', 'bin', 'npz', 'h5'];
-const DOSSIERS_EXCLUS = ['node_modules', '.jacquard-ecartes', '_corbeille', '.claude', '__pycache__', '.venv', 'venv', '.cache', '.next', 'dist', 'build', '.pytest_cache', '.ipynb_checkpoints', '$RECYCLE.BIN', '@eaDir', '#recycle', '.Trash-1000'];
+const DOSSIERS_EXCLUS = ['node_modules', '.jacquard-ecartes', '_corbeille', '.claude', '__pycache__', '.venv', 'venv', '.cache', '.next', 'dist', 'build', '.pytest_cache', '.ipynb_checkpoints', '$RECYCLE.BIN', '@eaDir', '#recycle', '.Trash-1000', '_prive', 'prive'];
 // Secrets : jamais dans Git, même privé (même liste d'esprit que l'explorateur et le garde).
 const SECRETS = ['.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', 'id_rsa*', 'id_ed25519*', 'credentials*', '*credentials.json', '.git-credentials',
   'auth.json', '*token*', '*secret*', '*.kdbx', 'phrase.hash', '*.db', '*.db-wal', '*.db-shm', '*.sqlite', '*.sqlite3', 'oauth*', '.netrc'];
 const DIVERS = ['.DS_Store', 'Thumbs.db', 'desktop.ini', '~$*', '*.tmp', '*.swp', '*.lock.tmp'];
+
+// Secrets dans le CONTENU (07-08/12, consigne de l’utilisateur « aucune fuite ») : un fichier qui en contient n'entre jamais
+// dans Git (ni sur le NAS ni sur Forgejo), même si son nom est banal. Il reste dans le dossier, protégé par les instantanés.
+export const MOTIFS_SECRETS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'clé privée'],
+  [/\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{40,}/, 'jeton GitHub'],
+  [/\bglpat-[A-Za-z0-9_-]{20,}/, 'jeton GitLab'],
+  [/\bsk-ant-[A-Za-z0-9_-]{20,}/, 'clé Anthropic'],
+  [/\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/, 'clé OpenAI'],
+  [/\bAKIA[0-9A-Z]{16}\b/, 'clé AWS'],
+  [/\bAIza[0-9A-Za-z_-]{35}\b/, 'clé Google'],
+  [/\bya29\.[0-9A-Za-z_-]{20,}|"(?:refresh|access)_token"\s*:\s*"[^"]{12,}"/, 'jeton OAuth'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/, 'jeton Slack'],
+  [/\b[MN][A-Za-z\d]{23,}\.[\w-]{6}\.[\w-]{27,}/, 'jeton Discord'],
+  [/\b\d{8,10}:AA[A-Za-z0-9_-]{30,}/, 'jeton Telegram'],
+  [/(?:^|[\s"'{,;])(?:password|passwd|pwd|mot[_ -]?de[_ -]?passe|mdp|api[_-]?key|apikey|secret|client[_-]?secret|token|jeton|bearer)["']?\s*[:=]\s*["']?(?![$<{(%]|process\.env|env\.|os\.environ|getenv|none|null|undefined|true|false|xxx|\*\*\*|<)([^\s"',;]{8,})/im, 'mot de passe ou clé en clair'],
+];
+const TAILLE_SCAN = 2 * 1048576;
+export const SECRET_CLAIR = 'mot de passe ou clé en clair';
+// Alerte FORTE : format de clé connu, ou mot-clé (password, token…) suivi d'une valeur littérale → fichier hors de Git.
+// Alerte FAIBLE : mot-clé suivi d'une expression de code (« Jeton = ++JetonX; », « TOKEN = randomBytes(24)… ») →
+// le fichier reste versionné (perdre la sauvegarde du code source serait pire), l'alerte est seulement signalée.
+const RE_CLAIR = new RegExp(MOTIFS_SECRETS.find(m => m[1] === SECRET_CLAIR)[0].source, 'gim'); // groupe 1 = la valeur
+const pareilCode = v => /^[+\-!&*~]/.test(v) || /[()[\]]|->|::|\+\+|--/.test(v) || /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+;?$/.test(v);
+/** Rend { quoi, fort } pour l'alerte la plus grave du texte, sinon null. */
+export function analyserSecret(texte) {
+  for (const [re, quoi] of MOTIFS_SECRETS) if (quoi !== SECRET_CLAIR && re.test(texte)) return { quoi, fort: true };
+  let faible = null;
+  for (const m of String(texte).matchAll(RE_CLAIR)) { if (!pareilCode(m[1])) return { quoi: SECRET_CLAIR, fort: true }; faible = { quoi: SECRET_CLAIR, fort: false }; }
+  return faible;
+}
+/** Rend la raison si le texte contient un secret (alerte forte : le fichier sort de Git), sinon null. */
+export function secretDans(texte) {
+  const r = analyserSecret(texte);
+  return r?.fort ? r.quoi : null;
+}
 
 const RE_SECRET = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|kdbx|db|db-wal|db-shm|sqlite3?)|id_(rsa|ed25519).*|credentials.*|.*credentials\.json|\.git-credentials|auth\.json|.*token.*|.*secret.*|phrase\.hash|oauth.*|\.netrc)$/i;
 const ext = n => (n.match(/\.([^.\\/]+)$/)?.[1] || '').toLowerCase();
@@ -88,7 +124,8 @@ export function createHistoriqueProjets({ db, projectDir, dossier, reglages = ()
   function ecrireExclusions(pid, exclus) {
     const lignes = ['# Écrit par Jacquard (server/historique-projets.mjs) à chaque sauvegarde : ne pas modifier à la main.',
       '/.git', ...DOSSIERS_EXCLUS.map(d => `${d}/`), ...MEDIAS.map(e => `*.${e}`), ...SECRETS, ...DIVERS,
-      '# Fichiers trop gros ou sous-dépôts trouvés au dernier passage :', ...exclus.map(x => `/${echapGlob(x.chemin)}`)];
+      '# Fichiers trop gros ou sous-dépôts trouvés au dernier passage :', ...exclus.map(x => `/${echapGlob(x.chemin)}`),
+      '# Fichiers où un secret a été trouvé (gardés hors de Git) :', ...Object.keys(lireEtat()[pid]?.secrets || {}).map(c => `/${echapGlob(c)}`)];
     mkdirSync(join(gitDir(pid), 'info'), { recursive: true });
     writeFileSync(join(gitDir(pid), 'info', 'exclude'), lignes.join('\n') + '\n');
   }
@@ -108,6 +145,30 @@ export function createHistoriqueProjets({ db, projectDir, dossier, reglages = ()
       // Un fichier devenu secret ou trop gros depuis : retiré de l'index (il reste dans le dossier et dans les anciennes versions).
       const suivis = (await git(pid, ['ls-files', '-ci', '--exclude-standard']).catch(() => '')).split('\n').filter(Boolean);
       if (suivis.length) await git(pid, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...suivis.slice(0, 500)]).catch(() => {});
+      // Contenu des fichiers ajoutés ou modifiés : un secret trouvé → fichier retiré de l'index et exclu pour la suite.
+      const prets = (await git(pid, ['diff', '--cached', '--name-only', '--diff-filter=AM', '-z']).catch(() => '')).split('\0').filter(Boolean);
+      const trouves = {}, alertes = {};
+      for (const c of prets) {
+        let t; try { const f = join(projectDir(pid), c); if (lstatSync(f).size > TAILLE_SCAN) continue; t = readFileSync(f); } catch { continue; }
+        if (t.subarray(0, 8000).includes(0)) continue; // binaire
+        const a = analyserSecret(t.toString('utf8'));
+        if (a?.fort) trouves[c] = a.quoi; else if (a) alertes[c] = a.quoi;
+      }
+      // Alertes faibles : fichier gardé dans Git, signalé dans l'onglet Historique (liste remplacée à chaque enregistrement).
+      { const av = lireEtat()[pid]?.alertes || {}; const n = {};
+        for (const [c, x] of Object.entries(av)) if (!prets.includes(c) && existsSync(join(projectDir(pid), c))) n[c] = x;
+        for (const [c, quoi] of Object.entries(alertes)) n[c] = { quoi, depuis: av[c]?.depuis || new Date().toISOString() };
+        noterEtat(pid, { alertes: Object.keys(n).length ? n : undefined });
+        const neuves = Object.keys(alertes).filter(c => !av[c]);
+        if (neuves.length) journal(pid, `Historique : ${neuves.length} fichier(s) à vérifier (motif « ${SECRET_CLAIR} » sur du code, gardés dans Git) : ${neuves.slice(0, 5).join(', ')}`); }
+      if (Object.keys(trouves).length) {
+        await git(pid, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...Object.keys(trouves).slice(0, 500)]).catch(() => {});
+        const e = lireEtat()[pid]?.secrets || {};
+        for (const [c, quoi] of Object.entries(trouves)) e[c] = { quoi, depuis: new Date().toISOString() };
+        noterEtat(pid, { secrets: e });
+        ecrireExclusions(pid, exclus);
+        journal(pid, `Historique : ${Object.keys(trouves).length} fichier(s) gardé(s) hors de Git car ils contiennent un secret (${[...new Set(Object.values(trouves))].join(', ')}) : ${Object.keys(trouves).slice(0, 5).join(', ')}`);
+      }
       const st = (await git(pid, ['status', '--porcelain'])).split('\n').filter(Boolean);
       if (!st.length && !neuf) return { rien: true };
       const corps = [neuf ? 'Premier enregistrement du projet par Jacquard.' : '', details].filter(Boolean).join('\n\n');
@@ -122,9 +183,10 @@ export function createHistoriqueProjets({ db, projectDir, dossier, reglages = ()
 
   // ---------- Forgejo ----------
   const forge = () => { const g = R().forgejo || {}; return { actif: g.actif !== false && !!g.url, url: String(g.url || '').replace(/\/+$/, ''), proprietaire: g.proprietaire || 'proprio', prefixe: g.prefixe ?? 'projet-' }; };
-  // Jeton : fichier secret des services du NAS (clé « forgejo », rangée par secrets-services/ajouter-cle.sh forgejo,
+  // Jeton : fichier secret des services du NAS (clé historique_projets.forgejo.cle, « forgejo » par défaut, rangée par ajouter-cle.sh,
+  // d'un compte Forgejo DÉDIÉ non admin, jamais celui de l'outil forge des agents ;
   // jamais dans l'environnement que les agents héritent), sinon FORGEJO_TOKEN ou historique_projets.forgejo.jeton.
-  const jeton = () => { let k = null; try { const c = cles()?.forgejo; k = typeof c === 'string' ? c : c?.cle || c?.jeton || c?.token || null; } catch {} return k || env.FORGEJO_TOKEN || R().forgejo?.jeton || null; };
+  const jeton = () => { let k = null; try { const c = cles()?.[R().forgejo?.cle || 'forgejo']; k = typeof c === 'string' ? c : c?.cle || c?.jeton || c?.token || null; } catch {} return k || env.FORGEJO_TOKEN || R().forgejo?.jeton || null; };
   const nomDistant = pid => `${forge().prefixe}${pid}`.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 100);
   const pousseesEnAttente = new Map();
   function pousserBientot(pid) { clearTimeout(pousseesEnAttente.get(pid)); const t = setTimeout(() => { pousseesEnAttente.delete(pid); pousser(pid).catch(() => {}); }, 5000); t.unref?.(); pousseesEnAttente.set(pid, t); }
@@ -185,7 +247,7 @@ export function createHistoriqueProjets({ db, projectDir, dossier, reglages = ()
   async function liste(pid, { limite = 50, avant = null } = {}) {
     if (!projetConnu(pid)) throw Object.assign(new Error('projet inconnu'), { code: 404 });
     const e = lireEtat()[pid] || {}, g = forge();
-    const base = { actif: R().actif, exclus: e.exclus || [], poussee: e.poussee || null, forgejo: g.actif && !db.getProject(pid)?.sensible ? `${g.url}/${g.proprietaire}/${nomDistant(pid)}` : null, sensible: !!db.getProject(pid)?.sensible };
+    const base = { actif: R().actif, exclus: [...(e.exclus || []), ...Object.entries(e.secrets || {}).map(([chemin, x]) => ({ chemin, raison: `contient un secret (${x.quoi}) : gardé hors de Git` }))], alertes: Object.entries(e.alertes || {}).map(([chemin, x]) => ({ chemin, raison: `à vérifier : motif « ${x.quoi} » sur du code, gardé dans Git` })), poussee: e.poussee || null, forgejo: g.actif && !db.getProject(pid)?.sensible ? `${g.url}/${g.proprietaire}/${nomDistant(pid)}` : null, sensible: !!db.getProject(pid)?.sensible };
     if (sansRepo(pid)) return { ...base, versions: [] };
     const n = Math.max(1, Math.min(200, Number(limite) || 50));
     const so = await git(pid, ['log', `-n${n}`, '--format=%x1e%H%x1f%aI%x1f%s%x1f%b', '--shortstat', ...(okSha(avant) ? [`${avant}~1`] : [])]).catch(() => '');

@@ -198,12 +198,12 @@ export function createEnCours({ db, runner, orchestration, executeurs = null, sc
       const o = orchestration.instantane(visible, { heures: 24 });
       agents = (o.noeuds || []).filter(n => ['en_cours', 'file', 'attend'].includes(n.etat))
         .map(n => ({ id: n.id, titre: n.kind === 'coordinateur' ? `Pilote · ${n.projet}` : n.titre, projet: n.projet, project_id: n.project_id, etat: n.etat, sous_agent: n.kind === 'sous-agent',
-          moteur: n.model || n.provider || null, machine: n.machine || null, depuis: n.en_cours_depuis, duree_ms: n.duree_ms, parent: n.parent_thread_id }));
+          moteur: n.model || n.provider || null, machine: n.machine || null, depuis: n.en_cours_depuis, duree_ms: n.duree_ms, parent: n.parent_thread_id, hors_pilote: n.hors_pilote }));
       // Fils de l’utilisateur qui travaillent (pas dans l'arbre délégué)
       for (const id of runner.running?.keys?.() || []) {
         if (agents.some(a => a.id === id)) continue;
         const t = db.getThread(id); if (!t || !visible(t.project_id)) continue;
-        agents.push({ id, titre: t.kind === 'coordinateur' ? (t.project_id === 'jacquard' ? 'Conversation principale' : `Pilote · ${projet(t.project_id)}`) : t.title, projet: projet(t.project_id), project_id: t.project_id, etat: 'en_cours', depuis: null });
+        agents.push({ id, titre: t.kind === 'coordinateur' ? (t.project_id === 'jacquard' ? 'Conversation principale' : `Pilote · ${projet(t.project_id)}`) : t.title, projet: projet(t.project_id), project_id: t.project_id, etat: 'en_cours', depuis: null, hors_pilote: !!t.hors_pilote || !!db.filDeLigneePrivee?.(t) });
       }
     } catch {}
     if (D) agents = agents.filter(a => a.sous_agent ? D.ids.has(a.parent) : D.ids.has(a.id));

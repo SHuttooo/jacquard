@@ -51,7 +51,11 @@ export function createFileMessages({ db, emit, archive = null }) {
   // mode : ce qui va se passer maintenant (« injection » : lu au prochain point d'arrêt ; « file » : tour suivant).
   // envoi : ce que l’utilisateur a choisi (« orienter » ou « apres »).
   const mode = (tid, x) => { const c = canaux.get(tid); return c?.branche && !x.apres && !x.tourSuivant && compatible(x.sel, c.fournisseur) ? 'injection' : 'file'; };
-  const visibles = tid => liste(tid).filter(x => !x.systeme).map(x => ({ id: x.id, texte: x.texte, mode: mode(tid, x), envoi: x.apres ? 'apres' : 'orienter', auteur: x.author || 'proprio' }));
+  const titreOrigine = (tid, x) => {
+    const id = x.author?.startsWith('fil:') && x.author.slice(4);
+    return (id && db.getThread(id)?.title) || x.texte.match(/\bfil « ([^»\n]+) »/i)?.[1] || db.getThread(tid)?.title || 'Jacquard';
+  };
+  const visibles = tid => liste(tid).filter(x => !x.systeme).map(x => ({ id: x.id, texte: x.texte, mode: mode(tid, x), envoi: x.apres ? 'apres' : 'orienter', auteur: x.author || 'proprio', ...(estAuto(x.author) ? { titre_origine: titreOrigine(tid, x) } : {}) }));
   const emettre = (tid, extra = {}) => emit({ type: 'queue', thread_id: tid, project_id: pid(tid), attente: visibles(tid), ...extra });
   const enlever = (tid, x) => {
     const l = liste(tid).filter(y => y !== x);
@@ -82,6 +86,24 @@ export function createFileMessages({ db, emit, archive = null }) {
     return true;
   }
 
+  /** Passe un message automatique en mode Orienter, en gardant son auteur et son id. */
+  function envoyerMaintenant(tid, id) {
+    const x = liste(tid).find(x => x.id === id && !x.systeme && estAuto(x.author));
+    if (!x) return dejaLivre(tid, id)
+      ? { code: 409, error: 'Jacquard a déjà lu ce message' }
+      : { code: 404, error: 'Message automatique en attente introuvable' };
+    if (x.etat === 'attente') {
+      db.raw.prepare(`UPDATE messages_attente SET envoi = 'orienter', sel = 'auto' WHERE id = ?`).run(id);
+      x.apres = false;
+      x.sel = 'auto';
+      x.urgent = true;
+      delete x.tourSuivant;
+      emettre(tid);
+      signaler(tid);
+    }
+    return { code: 200, ok: true, mode: liste(tid).includes(x) ? mode(tid, x) : 'livre' };
+  }
+
   /** Canal d'un essai de fournisseur : agent.injection = canal.injection ; canal.fermer() à la fin de l'essai. */
   function ouvrirCanal(thread, fournisseur) {
     const tid = thread.id, c = { fournisseur, branche: null };
@@ -91,9 +113,9 @@ export function createFileMessages({ db, emit, archive = null }) {
       // Le fournisseur déclare qu'il sait recevoir un message en cours de tour.
       brancher(b) { if (!actif()) return; c.branche = b; emettre(tid); if (liste(tid).some(x => x.etat === 'attente' && mode(tid, x) === 'injection')) signaler(tid); },
       // Prend ce qui attend (point d'arrêt) ; reste annulable par branche.retirer tant que le fournisseur ne l'a pas livré.
-      prendre({ urgent = false } = {}) {
+      prendre({ urgent = false, systemeSeulement = false } = {}) {
         if (!actif()) return [];
-        const l = liste(tid).filter(x => x.etat === 'attente' && mode(tid, x) === 'injection' && (!urgent || x.urgent));
+        const l = liste(tid).filter(x => x.etat === 'attente' && mode(tid, x) === 'injection' && (!urgent || x.urgent) && (!systemeSeulement || x.systeme));
         for (const x of l) x.etat = 'fournisseur';
         return l.map(x => ({ id: x.id, texte: x.texte, auteur: x.systeme ? 'systeme' : (x.author || 'proprio'), systeme: !!x.systeme }));
       },
@@ -118,7 +140,7 @@ export function createFileMessages({ db, emit, archive = null }) {
       },
       // Pas pu le donner dans ce tour : il partira dans le tour suivant.
       rendre(ids) {
-        for (const id of ids) { const x = liste(tid).find(y => y.id === id); if (x) { x.etat = 'attente'; x.tourSuivant = true; } }
+        for (const id of ids) { const x = liste(tid).find(y => y.id === id); if (x) { x.etat = 'attente'; x.tourSuivant = true; delete x.urgent; } }
         if (ids.length) emettre(tid);
       },
     };
@@ -246,5 +268,5 @@ export function createFileMessages({ db, emit, archive = null }) {
     return n;
   }
 
-  return { ajouter, systeme, ouvrirCanal, annuler, finTour, departEchoue, prendreOrienter, rendreListe, visibles, rendus, accuserRendus, emettre };
+  return { ajouter, systeme, ouvrirCanal, envoyerMaintenant, annuler, finTour, departEchoue, prendreOrienter, rendreListe, visibles, rendus, accuserRendus, emettre };
 }

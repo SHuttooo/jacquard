@@ -6,10 +6,10 @@
 //   4. les relecteurs voient les exigences cochées.
 // Dépôt git, base et dossiers jetables, faux moteurs, aucun réseau.
 //   node scripts/test-codeur-exigences.mjs
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { openDb } from '../server/db.mjs';
 import { createChantiers, ENV_GIT_AGENT } from '../server/chantiers.mjs';
 import { createPiloteEvolution, SUITE_GARDE, REGLAGES_PILOTE } from '../server/pilote-evolution.mjs';
@@ -44,6 +44,7 @@ try {
   for (const f of ['a', 'b']) writeFileSync(join(root, 'server', `${f}.mjs`), `export const ${f} = 1;\n`);
   writeFileSync(join(root, 'config', 'protege.yaml'), "noyau:\n  - '^server/garde\\.mjs$'\n");
   for (const t of ['a', ...SUITE_GARDE.map(x => x.replace(/^scripts\/test-|\.mjs$/g, ''))]) writeFileSync(join(root, 'scripts', `test-${t}.mjs`), '// test\n');
+  copyFileSync(new URL('./tester-avant-correctif.mjs', import.meta.url), join(root, 'scripts', 'tester-avant-correctif.mjs'));
   g(['init', '-q', '-b', 'master']); g(['add', '-A']); g(['commit', '-qm', 'base']);
   g(['branch', 'next']); g(['worktree', 'add', '-q', join(root, 'data', 'jacquard-next'), 'next']);
   const chantiers = createChantiers({ root });
@@ -54,12 +55,16 @@ try {
   const nouvelleFiche = titre => { const f = { id: Math.random().toString(16).slice(2, 14).padEnd(12, '0'), titre, gravite: 'genant', statut: 'nouveau', constat: titre, proposition: 'faire A et B' }; fiches.push(f); writeFileSync(join(evoDir, `${f.id}.json`), JSON.stringify(f)); return f; };
   const autoAm = { fiches: () => fiches, suivreFiche: (id, o) => { const f = fiches.find(x => x.id === id); if (f) f.statut = o.statut; return { ok: true }; } };
   const runTasks = [];
-  const runner = { emit: () => {}, runTask: (id, o) => { runTasks.push({ id, sel: o?.sel || null }); }, chantiers, logActivity: () => {} };
+  const runner = { planFil: { lire: () => ({ items: [{ texte: 'E1 Corriger la valeur' }] }) }, emit: () => {}, runTask: (id, o) => { runTasks.push({ id, sel: o?.sel || null }); }, chantiers, logActivity: () => {} };
   const appels = [];
   const OKT = 'REMARQUES :\n- aucune\nVERDICT : OK';
   let REG = { essai: { actif: false }, relecture_croisee: { petit_lot_lignes: 1 }, preuve_avant_correctif: false, tri: { actif: false } };
   const P = createPiloteEvolution({ db, runner, autoAm, root, chantiers, dossierEvolution: () => evoDir, reglages: () => REG, typesFournisseurs: () => ({ claude: 'claude-cli', codex: 'codex-cli', antigravity: 'agy-cli' }),
-    executer: async () => ({ code: 0, sortie: 'ok' }), essaiDemarrage: async () => ({ ok: true, sante: true }),
+    executer: async (cmd, args, o) => {
+      if (!REG.preuve_avant_correctif) return { code: 0, sortie: 'ok' };
+      const r = spawnSync(cmd, args, { cwd: o.cwd, encoding: 'utf8' });
+      return { code: r.status, sortie: r.stdout + r.stderr };
+    }, essaiDemarrage: async () => ({ ok: true, sante: true }),
     appelerMoteur: async o => { appels.push(o); await sleep(10); return { ok: true, texte: OKT, modele_exact: `${o.selection.split(':')[0]}:m` }; } });
   const coder = (L, contenu, bilanTexte) => {
     const d1 = chantiers.dirDe(L.thread_id); writeFileSync(join(d1, 'server', 'a.mjs'), contenu); g(['add', '-A'], d1); g(['commit', '-qm', 'correction'], d1);
@@ -102,6 +107,25 @@ try {
   await P.surTache(db.getTask(P.lot(LB.lot).task_id));
   await attendre(() => appels.length > avantB);
   vrai(appels.length > avantB && JSON.parse(P.lot(LB.lot).audit || '{}').statut !== 'seconde_passe', 'NON FAIT pour raison noyau → relecture directe, pas de renvoi');
+
+  // Parcours réel avec preuves activées : le même diff est refusé pour E6 fictive, puis accepté avec sa matrice.
+  REG = { ...REG, preuve_avant_correctif: true };
+  for (const valide of [false, true]) {
+    const debut = Date.now();
+    const L = P.lancerLot(nouvelleFiche('Corriger la valeur témoin'));
+    const test = 'scripts/test-valeur.mjs';
+    writeFileSync(join(chantiers.dirDe(L.thread_id), test), "import assert from 'node:assert/strict'; import {a} from '../server/a.mjs'; assert.equal(a, 42);\n");
+    const refs = 'server/a.mjs:1 ' + test;
+    const bilan = ['E1 : FAIT — ' + refs, ...Array.from({ length: 6 }, (_, i) => 'A' + (i + 1) + ' : affectation constante sans entrée ni effets externes')];
+    if (!valide) bilan.push('E6 : FAIT — sans modification');
+    await P.surTache(coder(L, 'export const a = 42;\n', bilan.join('\n')));
+    const lot = P.lot(L.lot);
+    if (!valide) vrai(lot.etat === 'echec' && /E6/.test(lot.erreur) && !appels.some(o => o.run?.thread_id === L.thread_id), 'E6 sans ligne refusée avant tout appel', lot.erreur);
+    else {
+      const ms = Date.now() - debut;
+      vrai(JSON.parse(lot.tests || '{}').preuve?.ok && ms < 300000, 'Lot valide avec matrice et mutation réelle en ' + ms + ' ms', lot.erreur);
+    }
+  }
 
   // e) réglage : codeur Sonnet par défaut si l’utilisateur le veut.
   REG = { ...REG, codeur: { defaut: 'claude:sonnet', difficile: 'claude:opus' } };

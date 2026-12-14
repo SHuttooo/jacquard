@@ -26,15 +26,16 @@ const CSS = `
 #nav-direct-btn.actif::after{content:'';position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:#e33;animation:np-p 1.2s infinite}
 @keyframes np-p{50%{opacity:.3}}
 #nav-pane{display:none}
-@media (min-width:1000px){body.nav-on #app{--right-col:min(var(--nav-w,clamp(460px,46vw,980px)),calc(100vw - var(--side-col,264px) - 380px))}}
+@media (min-width:1000px){
+  body.nav-on #app,body.nav-on.page-module.right-force.no-right #app{--right-col:min(var(--nav-w,clamp(460px,46vw,980px)),calc(100vw - var(--side-col,264px) - 380px))}
+  body.nav-on.no-right #right{display:flex}
+}
 body.nav-on #right{background:transparent;border-left:0;padding:10px 10px 10px 2px}
-body.nav-on #right>.right-h,body.nav-on #right-body,body.nav-on #right-resize{display:none}
+body.nav-on #right>.right-h,body.nav-on #right-body{display:none}
 body.nav-on #nav-pane{display:flex;flex-direction:column;flex:1;min-height:0;position:relative;background:var(--bg);border:1px solid var(--border-2);border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.35);overflow:hidden}
 #nav-pane svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #nav-pane button{font:inherit;color:inherit;background:transparent;border:0;cursor:pointer}
 #nav-pane button:disabled{opacity:.35;cursor:default}
-.np-resize{position:absolute;left:0;top:0;bottom:0;width:8px;cursor:col-resize;z-index:4}
-.np-resize:hover,body.np-resizing .np-resize{background:var(--accent-faint)}
 body.np-resizing{cursor:col-resize;user-select:none}
 body.np-resizing #nav-pane img{pointer-events:none}
 .np-onglets{display:flex;align-items:flex-end;gap:2px;padding:8px 8px 0 12px;background:var(--bg-2);min-height:42px}
@@ -43,12 +44,12 @@ body.np-resizing #nav-pane img{pointer-events:none}
 .np-tab:hover{background:var(--surface)}
 .np-tab.on{background:var(--bg);color:var(--text)}
 .np-tab .np-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.np-tab .np-tx{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;opacity:0}
-.np-tab:hover .np-tx,.np-tab.on .np-tx{opacity:.7}
+.np-tab .np-tx{flex:none;width:24px;height:24px;border-radius:5px;display:grid;place-items:center;opacity:.7}
 .np-tab .np-tx:hover{opacity:1;background:var(--surface-2,var(--surface))}
 .np-tab .np-tx svg{width:12px;height:12px}
 .np-ico{width:14px;height:14px;opacity:.75}
 .np-onglets .np-btn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--muted);margin-bottom:2px}
+.np-onglets .np-btn{flex:none}
 .np-onglets .np-btn:hover:not(:disabled),.np-barre .np-btn:hover:not(:disabled){background:var(--surface);color:var(--text)}
 .np-reste{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;padding:0 6px;margin-bottom:9px;white-space:nowrap}
 .np-barre{display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid var(--border)}
@@ -71,6 +72,7 @@ body.np-resizing #nav-pane img{pointer-events:none}
 .np-curseur.clic::after{content:'';position:absolute;left:-9px;top:-9px;width:24px;height:24px;border-radius:50%;border:2px solid #e33;animation:np-clic .5s ease-out forwards}
 @keyframes np-clic{from{transform:scale(.3);opacity:1}to{transform:scale(1.4);opacity:0}}
 .np-vide{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:var(--text-2,var(--text));background:var(--bg)}
+#nav-pane [hidden]{display:none}
 .np-vide .np-carte{max-width:380px}
 .np-vide .np-gros{width:44px;height:44px;margin:0 auto 12px;border-radius:12px;display:grid;place-items:center;background:var(--surface);color:var(--accent)}
 .np-vide .np-gros svg{width:24px;height:24px}
@@ -92,8 +94,12 @@ body.np-resizing #nav-pane img{pointer-events:none}
 .np-pied button:hover{background:var(--surface)!important;color:var(--text)!important}
 #nav-pane.ferme .np-barre .np-btn,#nav-pane.ferme .np-adresse input,#nav-pane.ferme .np-main,#nav-pane.ferme .np-arret{pointer-events:none;opacity:.35}
 #nav-pane.ferme .np-arret,#nav-pane.ferme .np-onglets .np-nouvel,#nav-pane.ferme .np-plus{display:none}
-@media (max-width:999px){body.nav-on #right{padding:0}body.nav-on #nav-pane{border-radius:0;border:0}.np-resize{display:none}}
-@media (max-width:760px){.np-main span{display:none}.np-reste{display:none}}
+@media (max-width:999px){body.nav-on #right{padding:0}body.nav-on #nav-pane{border-radius:0;border:0}}
+@media (max-width:760px){
+  .np-main span,.np-reste{display:none}
+  .np-tab .np-tx{width:28px;height:28px}
+  .np-voile{max-width:calc(100% - 24px);white-space:normal;width:max-content}
+}
 `;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -110,12 +116,14 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
   libelle('Navigateur');
   const place = document.querySelector('#top .top-right [data-act=toggle-right]');
   if (place) place.before(btn); else (document.querySelector('#top .top-right') || document.body).append(btn);
+  btn.setAttribute('aria-controls', 'nav-pane');
+  btn.setAttribute('aria-pressed', 'false');
 
   const pan = document.createElement('section'); pan.id = 'nav-pane'; pan.className = 'ferme'; pan.setAttribute('aria-label', 'Navigateur partagé'); pan.tabIndex = -1;
-  pan.innerHTML = `<div class="np-resize" title="Glisser pour élargir le navigateur (double-clic : largeur d’origine)" aria-hidden="true"></div>
+  pan.innerHTML = `
     <header class="np-onglets"><div class="np-tabs" role="tablist" aria-label="Onglets"></div>
       <button type="button" class="np-btn np-nouvel" title="Nouvel onglet" aria-label="Nouvel onglet">${IC.plus}</button>
-      <span class="grow" style="flex:1"></span><span class="np-reste" title="Temps restant (Prolonger : en bas)"></span>
+      <span class="np-reste" title="Temps restant (Prolonger : en bas)"></span>
       <button type="button" class="np-btn np-cacher" title="Replier le navigateur (il continue ; le bouton de la barre du haut le rouvre)" aria-label="Replier le navigateur">${IC.replier}</button></header>
     <div class="np-barre">
       <button type="button" class="np-btn" data-nav="retour" title="Page précédente" aria-label="Page précédente">${IC.retour}</button>
@@ -137,29 +145,34 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
   let es = null, etat = { ouverte: false }, tic = null, onglets = { onglets: [], retour: false, avancer: false }, agitJusqua = 0, saisie = false;
 
   // ---------- Afficher / replier le panneau dans la colonne de droite ----------
-  // Tiroir (< 1000 px) : visible seulement si le tiroir de droite est ouvert (il se referme quand la fenêtre change de taille).
-  const visible = () => document.body.classList.contains('nav-on') && (!TIROIR() || document.body.classList.contains('right-open'));
-  const montrer = (oui = true) => {
-    document.body.classList.toggle('nav-on', oui);
-    if (oui) { if (TIROIR()) document.body.classList.add('right-open'); else document.body.classList.remove('no-right'); ouvrirFlux(); envoyerTaille(); }
-    else if (TIROIR()) document.body.classList.remove('right-open');
+  const classes = document.body.classList;
+  let tiroirPanneau = false;
+  const visible = () => classes.contains('nav-on') && (!TIROIR() || classes.contains('right-open'));
+  const etatPanneau = oui => {
+    classes.toggle('nav-on', oui);
     btn.setAttribute('aria-pressed', String(oui));
   };
-  // Largeur propre au navigateur (plus large que l'Activité) : bord gauche du panneau, gardée sur l'appareil.
-  (() => {
-    const poignee = $('.np-resize'), cle = 'jacquard.navW';
-    const borne = w => Math.round(Math.max(420, Math.min(w, innerWidth - (document.getElementById('side')?.getBoundingClientRect().width || 0) - 380)));
-    const appliquer = w => { if (w) document.documentElement.style.setProperty('--nav-w', `${borne(w)}px`); else document.documentElement.style.removeProperty('--nav-w'); };
-    appliquer(Number(localStorage.getItem(cle)) || 0);
-    poignee.addEventListener('pointerdown', e => {
-      if (e.button !== 0) return; e.preventDefault(); poignee.setPointerCapture?.(e.pointerId); document.body.classList.add('np-resizing');
-      const bouge = ev => { const w = borne(innerWidth - ev.clientX - 10); appliquer(w); localStorage.setItem(cle, String(w)); };
-      const fin = () => { document.body.classList.remove('np-resizing'); poignee.removeEventListener('pointermove', bouge); poignee.removeEventListener('pointerup', fin); envoyerTaille(); };
-      poignee.addEventListener('pointermove', bouge); poignee.addEventListener('pointerup', fin); poignee.addEventListener('pointercancel', fin);
-    });
-    poignee.addEventListener('dblclick', () => { localStorage.removeItem(cle); appliquer(0); envoyerTaille(); });
-  })();
-
+  const montrer = oui => {
+    tiroirPanneau = TIROIR();
+    etatPanneau(oui);
+    if (tiroirPanneau) {
+      if (oui && !classes.contains('right-open')) {
+        classes.add('right-open');
+        history.pushState({ tiroir: 1 }, '');
+      } else if (!oui && classes.contains('right-open')) {
+        classes.remove('right-open');
+        if (history.state?.tiroir) history.back();
+      }
+    }
+    if (oui) { ouvrirFlux(); envoyerTaille(); }
+  };
+  // Le retour système, Échap et le changement de route peuvent replier le tiroir.
+  new MutationObserver(() => {
+    if (TIROIR() && !classes.contains('right-open') && classes.contains('nav-on')) etatPanneau(false);
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  matchMedia('(max-width: 999px)').addEventListener('change', () => {
+    if (classes.contains('nav-on') && tiroirPanneau !== TIROIR()) etatPanneau(false);
+  });
   // ---------- État de la session ----------
   const majReste = () => { if (!etat.ouverte) { reste.textContent = ''; return; } const s = Math.max(0, Math.round((Date.parse(etat.echeance) - Date.now()) / 1000)); reste.textContent = `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`; };
   const majPied = () => {
@@ -184,10 +197,18 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
     libelle(etat.ouverte ? 'Navigateur · en direct' : 'Navigateur');
     pan.classList.toggle('ferme', !etat.ouverte);
     pan.classList.toggle('main', !!etat.main);
-    for (const b of pan.querySelectorAll('.np-main')) { b.classList.toggle('on', !!etat.main); b.querySelector('span').textContent = etat.main ? 'Rendre la main' : 'Prendre la main'; }
+    for (const b of pan.querySelectorAll('.np-main')) {
+      const libelleMain = etat.main ? 'Rendre la main' : 'Prendre la main';
+      b.classList.toggle('on', !!etat.main);
+      b.querySelector('span').textContent = libelleMain;
+      b.setAttribute('aria-label', libelleMain);
+    }
     if (etat.main) voile.hidden = true;
-    if (!etat.ouverte) { img.hidden = true; $('.np-curseur').hidden = true; onglets = { onglets: [], retour: false, avancer: false }; rendreOnglets(); }
-    if (!etat.ouverte || etaitOuverte !== etat.ouverte) { vide.innerHTML = videHtml(); vide.hidden = etat.ouverte && !img.hidden; }
+    if (!etat.ouverte) { img.hidden = true; $('.np-curseur').hidden = true; onglets = { onglets: [], retour: false, avancer: false }; }
+    if (!etat.ouverte || etaitOuverte !== etat.ouverte) {
+      rendreOnglets();
+      vide.innerHTML = videHtml(); vide.hidden = etat.ouverte && !img.hidden;
+    }
     clearInterval(tic); if (etat.ouverte) tic = setInterval(() => { majReste(); majPied(); }, 1000); majReste(); majPied();
   };
 
@@ -197,7 +218,8 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
     tabs.innerHTML = l.length ? l.map(o => {
       const t = o.titre && o.titre !== o.url ? o.titre : (hote(o.url) || (o.url === 'about:blank' ? 'Nouvel onglet' : o.url));
       return `<div class="np-tab${o.suivi ? ' on' : ''}" role="tab" aria-selected="${o.suivi}" data-onglet="${esc(o.id)}" title="${esc(o.titre || '')}\n${esc(o.url)}"><span class="np-ico">${IC.globe}</span><span class="np-t">${esc(t)}</span><button type="button" class="np-tx" data-fermer="${esc(o.id)}" aria-label="Fermer l’onglet">${IC.x}</button></div>`;
-    }).join('') : `<div class="np-tab on"><span class="np-ico">${IC.globe}</span><span class="np-t">${etat.ouverte ? 'Nouvel onglet' : 'Navigateur'}</span></div>`;
+    }).join('') : `<div class="np-tab on"><span class="np-ico">${IC.globe}</span><span class="np-t">${etat.ouverte ? 'Navigateur en cours d’ouverture' : 'Navigateur'}</span>
+      <button type="button" class="np-tx" data-fermer-vide aria-label="${etat.ouverte ? 'Arrêter le navigateur' : 'Replier le navigateur'}">${IC.x}</button></div>`;
     const s = l.find(o => o.suivi);
     if (!saisie) champ.value = s && s.url !== 'about:blank' && !s.url.startsWith('data:') ? s.url : '';
     $('.np-cad').innerHTML = s && /^https:/.test(s.url) ? IC.cadenas : IC.globe;
@@ -205,8 +227,14 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
     $('[data-nav=avancer]').disabled = !etat.ouverte || !onglets.avancer;
     $('[data-nav=recharger]').disabled = !etat.ouverte;
   };
-  const nav = async b => { try { await api('/api/controle/nav', { method: 'POST', body: b }); } catch (e) { toast(e.message); } };
+  const nav = async b => {
+    try {
+      const r = await api('/api/controle/nav', { method: 'POST', body: b });
+      if (r.session && !r.session.ouverte) { appliquer(r.session); fermerFlux(); }
+    } catch (e) { toast(e.message); }
+  };
   tabs.addEventListener('click', e => {
+    if (e.target.closest('[data-fermer-vide]')) return etat.ouverte ? arreter() : montrer(false);
     const f = e.target.closest('[data-fermer]'); if (f) { e.stopPropagation(); return nav({ action: 'fermer', id: f.dataset.fermer }); }
     const o = e.target.closest('[data-onglet]'); if (o && !o.classList.contains('on')) nav({ action: 'onglet', id: o.dataset.onglet });
   });
@@ -252,7 +280,13 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
       toast('Navigateur ouvert pour ce fil (30 min). Dis à l’agent ce qu’il doit y faire.');
     } catch (e) { toast(e.message); }
   };
-  const arreter = async () => { try { await api('/api/controle/arreter', { method: 'POST', body: {} }); toast('Navigateur arrêté'); } catch (e) { toast(e.message); } appliquer({ ouverte: false }); fermerFlux(); };
+  const arreter = async () => {
+    try {
+      await api('/api/controle/arreter', { method: 'POST', body: {} });
+      appliquer({ ouverte: false }); fermerFlux();
+      toast('Navigateur arrêté');
+    } catch (e) { toast(e.message); }
+  };
   vide.addEventListener('click', e => { if (e.target.closest('.np-ouvrir')) ouvrir(); });
   btn.onclick = () => montrer(!visible());
   $('.np-cacher').onclick = () => montrer(false);
@@ -280,5 +314,6 @@ export function installerNavigateur({ api, toast, filCourant, titreFil = () => '
   let echap = 0; document.addEventListener('keydown', e => { if (e.key !== 'Escape' || !etat.ouverte || e.target === champ) return; const t = Date.now(); if (t - echap < 1000) arreter(); echap = t; });
 
   appliquer({ ouverte: false }); rendreOnglets();
-  api('/api/controle').then(e => { appliquer(e); if (e.ouverte) { montrer(true); api('/api/controle/onglets').then(o => { onglets = o; rendreOnglets(); }).catch(() => {}); } }).catch(() => { btn.hidden = true; });
+  api('/api/controle').then(e => { appliquer(e); if (e.ouverte) { montrer(true); api('/api/controle/onglets').then(o => { if (etat.ouverte && etat.id === e.id) { onglets = o; rendreOnglets(); } }).catch(() => {}); } }).catch(() => { btn.hidden = true; });
+  return { replier: () => { if (!visible()) return false; montrer(false); return true; } };
 }

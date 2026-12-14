@@ -38,9 +38,11 @@ export const REGLAGES_CHIEN = {
   autonome_moteurs: ['antigravity:', 'claude:opus', 'claude:sonnet'],
 };
 
+import { createOrdonnanceur } from './ordonnanceur.mjs';
 import { memeBlocage, causeDe } from './meme-blocage.mjs';
 import { remplacantDe } from './remplacement-fil.mjs';
 import { REPRISE_FILET_MIN } from './filet.mjs';
+import { REGLAGES_VEILLE_PILOTE, estPilote, decisionPilote, consigneReveilPilote, attendUtilisateurTexte, ROLES_DIRECTEURS, lireProgres, ecrireProgres, aProgresse as progresVeille, maxProgres } from './veille-pilote.mjs';
 
 const ISO = ms => new Date(ms).toISOString();
 const metaDe = m => { try { return typeof m?.meta === 'string' ? JSON.parse(m.meta || '{}') || {} : m?.meta || {}; } catch { return {}; } };
@@ -54,6 +56,11 @@ const RE_MSG_STOP = /^(?:(?:jacquard|gervais|ok|bon|hé|eh|hey)[\s,.:!-]+)?(?:st
 export function estMessageStop(s) {
   const t = String(s || '').replace(/\s+/g, ' ').trim();
   return t.length > 0 && t.length <= 80 && RE_MSG_STOP.test(t);
+}
+
+function attendLaPorte(message) {
+  const meta = metaDe(message);
+  return message?.role === 'assistant' && (meta.preuve?.a_la_porte === true || meta.verdict?.a_la_porte === true);
 }
 
 /** Le fil est-il déjà terminé (resolu_le, meta.fin.statut = termine, ou bilan « Statut : TERMINÉ / FINI » sans refus de preuve) ? Fonction pure. */
@@ -114,9 +121,11 @@ export function consigneRelanceLongue(w, { palier, sel, raison }) {
 }
 
 export function createChienDeGarde({ db, runner, orchestration = null, planFil = null, reglages = () => ({}), maintenant = () => Date.now(),
-  exclure = () => false, autonome = () => false, ouvrirDemande = null, reveillerParent = null, verifierReveils = null, actifInstance = () => true,
-  lienFil = (p, t) => `#/p/${encodeURIComponent(p)}/t/${t}` }) {
+  exclure = () => false, autonome = () => false, travailExterne = () => [], ouvrirDemande = null, reveillerParent = null, verifierReveils = null, actifInstance = () => true,
+  planifier = (f, ms) => { const m = setTimeout(f, ms); m.unref?.(); return m; }, annuler = m => clearTimeout(m),
+  ordonnanceur = null, lienFil = (p, t) => `#/p/${encodeURIComponent(p)}/t/${t}` }) {
   const R = db.raw;
+  const ordo = ordonnanceur || createOrdonnanceur({ raw: R, maintenant, planifier, annuler });
   R.exec(`CREATE TABLE IF NOT EXISTS chien_fils (cle TEXT PRIMARY KEY, thread_id TEXT, task_id INTEGER, signature TEXT, relances INTEGER NOT NULL DEFAULT 0,
     total INTEGER NOT NULL DEFAULT 0, derniere_relance TEXT, bloque_raison TEXT, bloque_detail TEXT, bloque_le TEXT, arrete_le TEXT, maj_le TEXT, arrete_msg INTEGER, bloque_msg INTEGER)`);
   R.exec(`CREATE TABLE IF NOT EXISTS chien_relances (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, task_id INTEGER, raison TEXT, texte TEXT, at TEXT NOT NULL)`);
@@ -182,19 +191,21 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
    * Pourquoi ne PAS relancer ce fil maintenant : { raison, bloque?: { raison, detail, proprio } } ou null (il peut l'être).
    * bloque = à noter dans la liste des bloqués (point du matin, et « T'attend » si proprio = true).
    */
-  function frein(t, C, now) {
+  // souple (veille des Pilotes) : les attentes « douces » (carte ouverte, tâche bloquée, rappel, question, actif récemment)
+  // ne bloquent pas : elles sont notées dans l'objet souple, la décision revient à server/veille-pilote.mjs.
+  function frein(t, C, now, souple = null) {
     if (!t || t.archive) return { raison: 'archivé' };
-    try { if (exclure({ thread: t })) return { raison: 'exclu (boucle coupée)' }; } catch {}
+    if (exclure({ thread: t })) return { raison: 'exclu (boucle coupée)' };
     if (travaille(t.id)) return { raison: 'travaille' };
     const der = un(`SELECT id, content, meta, created_at FROM messages WHERE thread_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1`, t.id);
     const a = arrete(t, der); if (a) return { raison: a };
     // Fil remplacé par un fil plus récent qui a reçu la même demande (03/12, server/remplacement-fil.mjs) : jamais relancé.
     { let rp = null; try { rp = remplacantDe(db.raw, t); } catch {} if (rp) return { raison: `remplacé par ${rp.id.slice(0, 8)} (même demande)` }; }
     let auto = false; try { auto = !!autonome({ thread: t }); } catch {}
-    if (demandesBloquantes(t.id, auto).length) return { raison: 'attend l’utilisateur (demande ouverte)' };
-    if (un(`SELECT 1 x FROM tasks WHERE thread_id = ? AND etat IN ('bloque', 'attend_accord') LIMIT 1`, t.id)) return { raison: 'attend l’utilisateur (tâche bloquée)' };
+    { const dem = demandesBloquantes(t.id, auto); if (dem.length) { if (souple) souple.demandes = dem.map(d => d.id); else return { raison: 'attend l’utilisateur (demande ouverte)' }; } }
+    if (un(`SELECT 1 x FROM tasks WHERE thread_id = ? AND etat IN ('bloque', 'attend_accord') LIMIT 1`, t.id)) { if (souple) souple.tacheBloquee = true; else return { raison: 'attend l’utilisateur (tâche bloquée)' }; }
     if (t.de_cote_jusqua && Date.parse(t.de_cote_jusqua) > now) return { raison: 'mis de côté' };
-    if (un(`SELECT 1 x FROM rappels WHERE thread_id = ? AND fait = 0 AND quand > ? LIMIT 1`, t.id, ISO(now))) return { raison: 'attend un réveil' };
+    if (un(`SELECT 1 x FROM rappels WHERE thread_id = ? AND fait = 0 AND quand > ? LIMIT 1`, t.id, ISO(now))) { if (souple) souple.rappel = true; else return { raison: 'attend un réveil' }; }
     const enfants = tous(`SELECT id FROM threads WHERE parent_thread_id = ?`, t.id);
     if (enfants.some(x => travaille(x.id))) return { raison: 'attend ses sous-fils' };
     // 08/12 (L’utilisateur : plus de filet en argent, le moins de sollicitations possible) : « budget atteint » n'existe plus
@@ -216,10 +227,11 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
     const dernier = un(`SELECT MAX(created_at) le FROM messages WHERE thread_id = ?`, t.id)?.le;
     const vie = runner.signesDeVie?.get?.(t.id) || 0;
     const actif = Math.max(Date.parse(dernier || 0) || 0, vie);
-    if (now - actif < C.inactif_min * 60e3) return { raison: 'actif récemment' };
+    if (souple) souple.inactifMs = now - actif;
+    else if (now - actif < C.inactif_min * 60e3) return { raison: 'actif récemment' };
     // Réponse qui finit par une question (et rien de l’utilisateur depuis) : le fil attend l’utilisateur, même sans carte.
     const derUser = un(`SELECT created_at FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`, t.id);
-    if (der && finitParQuestion(der.content) && !(derUser && derUser.created_at > der.created_at)) return { raison: 'attend l’utilisateur (question posée)' };
+    if (der && finitParQuestion(der.content) && !(derUser && derUser.created_at > der.created_at)) { if (souple) souple.question = der.id; else return { raison: 'attend l’utilisateur (question posée)' }; }
     return null;
   }
 
@@ -234,6 +246,7 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
     // Signature = le travail restant : elle change quand il y a progrès (étape cochée, nouveau message de l’utilisateur…).
     if (att.length) return { raison: 'file', signature: `file:${att.map(x => x.id).join(',')}`, texte: `${att.length} message(s) en file non parti(s)` };
     const der = un(`SELECT id, role, author, content, meta, created_at FROM messages WHERE thread_id = ? AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT 1`, t.id);
+    if (attendLaPorte(der)) return null;
     if (der && der.role === 'user' && der.author === 'proprio' && now - Date.parse(der.created_at) < C.fenetre_h * 3600e3) return { raison: 'message', signature: `message:${der.id}`, texte: 'message de l’utilisateur sans réponse' };
     if (t.parent_thread_id && der && ((der.role === 'user' && der.author !== 'proprio' && !/^⏹/.test(String(der.content || ''))) || (der.role === 'assistant' && String(der.content || '').trim() === '(réponse vide)'))) {
       const attMs = now - Date.parse(der.created_at);
@@ -330,7 +343,146 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
     return out;
   }
 
+  // ---------------------------------------------------------------- Veille des Pilotes (fiche 4395978fc337)
+  const cfgVeille = C => ({ ...REGLAGES_VEILLE_PILOTE, ...(C.veille_pilote || {}) });
+  /** Descendants d'un fil (sous-fils, sous-sous-fils…) ; avecArchives = aussi les archivés (comptes de progrès). */
+  function descendants(id, avecArchives = false, prof = 0) {
+    if (prof > 5) return [];
+    const e = tous(`SELECT id FROM threads WHERE parent_thread_id = ?${avecArchives ? '' : ' AND archive = 0'}`, id).map(x => x.id);
+    return [...e, ...e.flatMap(x => descendants(x, avecArchives, prof + 1))];
+  }
+  /** Compteurs de progrès d'un Pilote : étapes cochées, fils lancés (archivés compris), tours des sous-fils. */
+  function progresPilote(t, plan) {
+    const d = descendants(t.id, true);
+    const tours = d.length ? (un(`SELECT COUNT(*) n FROM runs WHERE thread_id IN (${d.map(() => '?').join(',')})`, ...d)?.n || 0) : 0;
+    // Jalons atteints des objectifs suivis de ce fil (ou de son projet) : un progrès aussi, plan vide ou pas.
+    let jalons = 0;
+    try { jalons = un(`SELECT COUNT(*) n FROM objectif_jalons j JOIN objectifs o ON o.id = j.objectif_id WHERE j.etat <> 'ouvert' AND (o.thread_id = ? OR (o.thread_id IS NULL AND o.project_id = ?))`, t.id, t.project_id)?.n || 0; } catch {}
+    return { faits: (plan?.faits || 0) + jalons, fils: d.length, tours };
+  }
+  /** Objectif suivi encore ouvert, lié à ce fil (sinon à son projet) : { titre, jalon } ou null. Table absente → null. */
+  function objectifOuvert(t) {
+    try {
+      const o = un(`SELECT id, titre FROM objectifs WHERE etat = 'actif' AND (thread_id = ? OR (thread_id IS NULL AND project_id = ?)) ORDER BY (thread_id = ?) DESC, id LIMIT 1`, t.id, t.project_id, t.id);
+      if (!o) return null;
+      const j = un(`SELECT titre FROM objectif_jalons WHERE objectif_id = ? AND etat = 'ouvert' ORDER BY ordre, id LIMIT 1`, o.id);
+      return { titre: o.titre, jalon: j?.titre || null };
+    } catch { return null; }
+  }
+  /** État propre à la veille d'un Pilote, rangé dans chien_fils (signature = repère de progrès ; bloque_detail = relance douce). */
+  const lireDouce = s => { const m = /^douce:(m:\d+)\|(p:\d+,\d+,\d+)$/.exec(String(s || '')); return m ? { attente: m[1], progres: lireProgres(m[2]) } : null; };
+  /**
+   * Examine un Pilote au repos et le réveille s'il le faut. Rend { action, raison } (pour les tests et le journal).
+   * Appelé en fin de tour (du Pilote ou d'un de ses sous-fils), en fin de compaction, et à chaque passage.
+   */
+  function examinerPilote(t, { C = cfg(), now = maintenant() } = {}) {
+    if (!t || !estPilote(db, t)) return { action: 'rien', raison: 'pas un Pilote' };
+    const V = cfgVeille(C);
+    if (!V.actif) return { action: 'rien', raison: 'veille coupée' };
+    const mMat = dernierUtilisateur(t.id);
+    if (mMat && estMessageStop(mMat.content)) return { action: 'rien', raison: 'arrêté (« stop » de l’utilisateur)' };
+    const souple = {};
+    const f = frein(t, C, now, souple);
+    if (f) return { action: 'rien', raison: f.raison };
+    // Messages en file ou message de l'utilisateur sans réponse : le chien de garde ordinaire s'en charge.
+    const w = travailDe(t, now, { ...C, fenetre_h: 24 * 365 });
+    if (w && w.raison !== 'plan') return { action: 'rien', raison: `travail ordinaire (${w.raison})` };
+    const der = un(`SELECT id, role, content, meta, created_at FROM messages WHERE thread_id = ? AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT 1`, t.id);
+    if (attendLaPorte(der)) return { action: 'rien', raison: 'vérification à la porte d’intégration' };
+    // Directeur sous-orchestrateur qui a rendu son compte rendu (« Statut : FINI ») : son travail est fini, c'est son parent qui suit.
+    if (t.kind !== 'coordinateur' && filTermine(t, der)) return { action: 'rien', raison: 'directeur : compte rendu rendu' };
+    const plan = (() => { try { return planFil?.lire?.(t.id) || null; } catch { return null; } })();
+    const d = descendants(t.id);
+    const enfantsActifs = d.filter(id => travaille(id)).length;
+    const enfantsEnRappel = d.filter(id => un(`SELECT 1 x FROM rappels WHERE thread_id = ? AND fait = 0 AND quand > ? LIMIT 1`, id, ISO(now))).length;
+    const cle = `pilote:${t.id}`;
+    let l = ligne(cle);
+    // Progrès depuis le dernier réveil (compteurs qui ne font que monter : décocher ou archiver n'efface rien).
+    const prog = progresPilote(t, plan);
+    const repere = lireProgres(l?.signature);
+    const progres = progresVeille(repere, prog);
+    // Pause « sans progrès » : levée par un progrès, un message de l'utilisateur ou « Reprendre » (avant toute autre décision,
+    // pour qu'un Pilote qui a fini son plan ou dont un sous-fil repart ne reste pas noté en pause).
+    if (l?.bloque_raison === 'sans_progres') {
+      if (!progres && !bloqueLeve(l, t)) return { action: 'rien', raison: 'en pause (réveils sans progrès)' };
+      maj(cle, { bloque_raison: null, bloque_detail: null, bloque_le: null, relances: 0, signature: ecrireProgres(maxProgres(repere, prog)) }); l = ligne(cle);
+    }
+    // Attente explicite de l'utilisateur : question finale, ou phrase « j'attends ton accord », sans message de lui depuis.
+    const derUser = un(`SELECT created_at FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`, t.id);
+    const attenteTexte = !!(der && der.role === 'assistant' && attendUtilisateurTexte(der.content) && !(derUser && derUser.created_at > der.created_at));
+    // Une seule relance douce par attente (jusqu'au prochain message de l'utilisateur) ; une nouvelle seulement après un progrès.
+    const sigAttente = `m:${mMat?.id || 0}`;
+    const douce = lireDouce(l?.bloque_detail);
+    const douceFaite = !!(douce && douce.attente === sigAttente && !progresVeille(douce.progres, prog));
+    // Tâche du Pilote en attente d'accord : il attend l'utilisateur, que ses étapes déclarent « attend » ou non.
+    const attendAccord = !!un(`SELECT 1 x FROM tasks WHERE thread_id = ? AND etat = 'attend_accord' LIMIT 1`, t.id);
+    let externe = []; try { externe = travailExterne(t) || []; } catch {}
+    const dec = decisionPilote({ items: plan?.items, objectif: objectifOuvert(t), externe, enfantsActifs, enfantsEnRappel, rappelPropre: !!souple.rappel,
+      attenteExplicite: !!souple.question || attenteTexte || attendAccord, attenteCarte: !!(souple.tacheBloquee || souple.demandes?.length), douceFaite });
+    if (dec.action === 'rien') {
+      // Plus rien à faire ou un sous-fil travaille : le compteur sans progrès repart de zéro.
+      if (l && l.relances && ['plan fini ou absent', 'un sous-fil travaille'].includes(dec.raison)) maj(cle, { relances: 0, signature: ecrireProgres(maxProgres(repere, prog)) });
+      return dec;
+    }
+    // Délai : réveil ordinaire et relance douce après delai_min d'inactivité ; « faisables » tout de suite.
+    const attenteMs = dec.action === 'faisables' ? 0 : V.delai_min * 60e3;
+    const inactif = souple.inactifMs ?? Infinity;
+    if (inactif < attenteMs) return { action: 'rien', raison: 'trop tôt', dans_ms: attenteMs - inactif };
+    // Filet anti-emballement : au plus sans_progres_max réveils sans progrès, puis pause signalée.
+    const n = progres || !repere ? 0 : (l?.relances || 0);
+    const repereNeuf = maxProgres(repere, prog);
+    if (n >= V.sans_progres_max) {
+      const b = { raison: 'sans_progres', detail: `${n} réveils automatiques du Pilote sans progrès (aucune étape cochée, aucun fil lancé)`, proprio: true };
+      if (bloquer(cle, t, b, { thread_id: t.id, relances: n, signature: ecrireProgres(repereNeuf) })) {
+        try {
+          const ev = db.addMessage({ thread_id: t.id, role: 'evenement', author: 'jacquard', content: `⏸ Pause de la boucle du Pilote : ${n} réveils automatiques sans progrès (aucune étape cochée, aucun fil lancé). Jacquard ne le réveille plus tout seul : écris dans ce fil ou « Reprendre » dans « T’attend ».`, meta: { pause_veille_pilote: { reveils: n } } });
+          runner.emit?.({ type: 'message', thread_id: t.id, project_id: t.project_id, message: ev });
+        } catch {}
+      }
+      return { action: 'pause', raison: b.detail };
+    }
+    const texte = consigneReveilPilote(dec, plan?.items?.length || 0);
+    let ok = false;
+    // Lancement qui échoue (rejet asynchrone) : le réveil ne compte pas (ni sans-progrès, ni relance douce consommée).
+    const avant = { signature: l?.signature ?? null, relances: l?.relances || 0, total: l?.total || 0, derniere_relance: l?.derniere_relance ?? null, bloque_detail: l?.bloque_detail ?? null };
+    try { ok = runner.runTurn ? (runner.runTurn({ thread: t, sel: 'auto', author: 'jacquard', text: texte }).catch?.(e => {
+      try { maj(cle, avant); } catch {}
+      try { runner.emit?.({ type: 'error', thread_id: t.id, project_id: t.project_id, error: e.message }); } catch {}
+    }), true) : false; } catch (e) { console.error('veille pilote', e.message); }
+    if (!ok) return { action: 'rien', raison: 'réveil impossible' };
+    maj(cle, { thread_id: t.id, signature: ecrireProgres(repereNeuf), relances: n + 1, total: (l?.total || 0) + 1, derniere_relance: ISO(now),
+      bloque_detail: dec.action === 'douce' ? `douce:${sigAttente}|${ecrireProgres(repereNeuf)}` : (l?.bloque_detail || null) });
+    noterRelance(t, null, `pilote_${dec.action}`, texte);
+    journal(`Pilote réveillé (${dec.raison}, ${n + 1}/${V.sans_progres_max} sans progrès) : ${texte.slice(0, 160)}`, t);
+    return { action: dec.action, raison: dec.raison, texte };
+  }
+  // Fin de tour d'un Pilote ou d'un de ses sous-fils, fin de compaction : examen programmé (un par Pilote à la fois).
+
+  let veilleBranchee = false; // branchée par demarrer() (serveur), débranchée par arreter() : pas de réveil de fond sinon
+  ordo.enregistrer('veille_pilote', ({ thread_id }) => {
+    if (!veilleBranchee || !actifInstance() || !cfg().actif) return;
+    const r = examinerPilote(db.getThread(thread_id));
+    if (r.action === 'rien' && r.dans_ms > 0) veillerPilote(thread_id, r.dans_ms + 1000);
+  });
+  function veillerPilote(id, ms = null) {
+    if (!veilleBranchee) return false;
+    let t = db.getThread(id), prof = 0;
+    while (t && !estPilote(db, t) && t.parent_thread_id && prof++ < 6) t = db.getThread(t.parent_thread_id);
+    if (!t || !estPilote(db, t)) return false;
+    const C = cfg(), V = cfgVeille(C);
+    if (!C.actif || !V.actif) return false;
+    ordo.programmer(`pilote:${t.id}`, 'veille_pilote', maintenant() + (ms ?? V.immediat_s * 1000), { thread_id: t.id });
+    return true;
+  }
+  try {
+    runner.bus?.on?.('ev', ev => {
+      if (!ev?.thread_id || !veilleBranchee) return;
+      if ((ev.type === 'busy' && ev.busy === false) || (ev.type === 'compaction' && ev.etat === 'fini')) { try { veillerPilote(ev.thread_id); } catch {} }
+    });
+  } catch {}
+
   let dernierPassage = lireEtat('dernier_passage') || null, enCoursPassage = false;
+  let dernierBilanPilotes = lireEtat('dernier_bilan_pilotes') || null;
   /**
    * Un passage. Rend { relances: [...], bloques: [...], ignores: n } (pour les tests, le journal et l'interface).
    * forcer : passe même si le chien est coupé (bouton « Passer maintenant »).
@@ -373,6 +525,8 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
           continue;
         }
         const w = travailDe(t, now, C);
+        // Pilote : son plan est suivi par la veille des Pilotes (plus bas), pas par la relance ordinaire.
+        if (estPilote(db, t) && w?.raison === 'plan') continue;
         if (!w) { if (l && (l.relances || l.bloque_raison)) debloquer(cle); continue; }
         const f = frein(t, C, now);
         // Blocage passager (pause, échecs) : levé dès que sa cause a disparu. Relances sans progrès : levé par l’utilisateur ou un progrès.
@@ -458,6 +612,34 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
         journal(`Relance automatique (${relances + 1}/${C.relances_max} sans progrès) : ${w.texte}`, t);
         faits.push({ fil: t.id, raison: w.raison, texte: w.texte, relance: relances + 1 });
       }
+      // 1 bis. Pilotes au repos (fiche 4395978fc337) : actifs ces dernières 24 h, quel que soit l'âge de leur plan.
+      // Pilotes de sous-projet et directeurs sous-orchestrateurs (fils lancés avec un rôle qui délègue).
+      // Plus ceux qui ont encore un plan ou un objectif suivi ouvert, actifs ces `fenetre_j` derniers jours : un réveil
+      // différé (minuteur en mémoire) perdu au redémarrage est rattrapé ici, sans réveiller de vieux Pilotes oubliés.
+      const depuisJ = ISO(now - (Number(cfgVeille(C).fenetre_j) || 7) * 86400e3);
+      const table = n => !!un(`SELECT 1 x FROM sqlite_master WHERE type = 'table' AND name = ?`, n);
+      let encore = table('plans_fil') ? `t.id IN (SELECT thread_id FROM plans_fil)` : `0`;
+      if (table('objectifs')) encore += ` OR t.id IN (SELECT thread_id FROM objectifs WHERE etat = 'actif' AND thread_id IS NOT NULL) OR (t.kind = 'coordinateur' AND t.project_id IN (SELECT project_id FROM objectifs WHERE etat = 'actif' AND thread_id IS NULL))`;
+      let pilotes = tous(`SELECT t.id FROM threads t WHERE t.kind = 'coordinateur' AND t.archive = 0 AND (t.updated_at >= ? OR (t.updated_at >= ? AND (${encore})))`, depuis, depuisJ);
+      try {
+        const roles = [...ROLES_DIRECTEURS];
+        pilotes = pilotes.concat(tous(`SELECT t.id FROM threads t JOIN roles_fils r ON r.thread_id = t.id WHERE t.kind <> 'coordinateur' AND t.archive = 0 AND (t.updated_at >= ? OR (t.updated_at >= ? AND (${encore}))) AND r.role IN (${roles.map(() => '?').join(',')})`, depuis, depuisJ, ...roles));
+      } catch {} // table des rôles absente : seulement les Pilotes
+      const bilanPilotes = cfgVeille(C).actif && budget > 0 ? { le: ISO(now), examines: 0, reveils: 0, pauses: 0 } : null;
+      for (const r of pilotes) {
+        if (budget <= 0) break;
+        const t = db.getThread(r.id);
+        if (!estPilote(db, t)) continue;
+        let x = null; try { x = examinerPilote(t, { C, now }); } catch (e) { console.error('veille pilote', e.message); }
+        if (bilanPilotes && x) {
+          bilanPilotes.examines++;
+          if (['reveil', 'faisables', 'douce'].includes(x.action)) bilanPilotes.reveils++;
+          if (x.action === 'pause') bilanPilotes.pauses++;
+        }
+        if (x && ['reveil', 'faisables', 'douce'].includes(x.action)) { budget--; faits.push({ fil: t.id, raison: `pilote_${x.action}`, texte: x.raison }); }
+        else if (x?.action === 'pause') bloques.push({ fil: t.id, raison: 'sans_progres' });
+      }
+      if (bilanPilotes) { dernierBilanPilotes = bilanPilotes; try { ecrireEtat('dernier_bilan_pilotes', bilanPilotes); } catch {} }
       // 2. Sous-fils finis dont le compte rendu n'est jamais arrivé au parent.
       for (const { enfant: c, parent: p, message: m } of enfantsNonRepris(now, C)) {
         if (budget <= 0 || !reveillerParent) break;
@@ -478,12 +660,12 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
       if (T && runner.runTask) {
         const prises = new Set([...(T.actives || []), ...(T.file || [])]);
         for (const k of tous(`SELECT * FROM tasks WHERE etat = 'a_faire' AND updated_at >= ? ORDER BY id`, depuis)) {
-          if (prises.has(k.id)) continue;
+          if (prises.has(k.id) || ordo.prevue(`tache:${k.id}`)) continue;
           const dep = k.depend_de ? un(`SELECT etat FROM tasks WHERE id = ?`, k.depend_de) : null;
           if (!(k.essais > 0 || (dep && ['fait', 'verifie'].includes(dep.etat)))) continue; // jamais lancée : c'est à l’utilisateur de la lancer
           if (k.depend_de && !(dep && ['fait', 'verifie'].includes(dep.etat))) continue;
           const t = k.thread_id ? db.getThread(k.thread_id) : null;
-          try { if (exclure({ thread: t, tache: k })) continue; } catch {}
+          if (exclure({ thread: t, tache: k })) continue;
           if (now - Date.parse(k.updated_at || 0) < C.inactif_min * 60e3) continue;
           if (t) { const f = frein(t, C, now); if (f && !['actif récemment'].includes(f.raison)) { ignores++; continue; } }
           const cle = `tache:${k.id}`, l = ligne(cle);
@@ -514,6 +696,7 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
     const le = ISO(maintenant());
     for (const id of new Set(ids)) {
       if (!id) continue;
+      ordo.retirer(`pilote:${id}`);
       try { planFil?.arreter?.(id, 'arret'); } catch {}
       maj(`fil:${id}`, { thread_id: id, arrete_le: le, arrete_msg: dernierMsg(id), relances: 0, signature: null });
     }
@@ -547,6 +730,14 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
   function etat() {
     const C = cfg();
     return { actif: C.actif, reglages: C, dernier_passage: dernierPassage, prochain_passage: dernierPassage ? ISO(Date.parse(dernierPassage) + C.intervalle_s * 1000) : null,
+      veille_pilotes: {
+        planifiee: C.actif && cfgVeille(C).actif,
+        suivi_actif: veilleBranchee && C.actif && cfgVeille(C).actif && actifInstance(),
+        intervalle_s: C.intervalle_s,
+        bilan: dernierBilanPilotes,
+        reveils: tous(`SELECT r.thread_id, t.project_id, t.title, r.raison, r.at FROM chien_relances r
+          JOIN threads t ON t.id = r.thread_id WHERE r.raison IN ('pilote_reveil', 'pilote_faisables', 'pilote_douce') ORDER BY r.id DESC LIMIT 5`),
+      },
       relances_24h: un(`SELECT COUNT(*) n FROM chien_relances WHERE at >= ?`, ISO(maintenant() - 86400e3))?.n || 0,
       dernieres_relances: tous(`SELECT thread_id, task_id, raison, texte, at FROM chien_relances ORDER BY id DESC LIMIT 20`), bloques: bloquesListe() };
   }
@@ -562,6 +753,8 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
   /** Vérifie toutes les `tic_ms` si un passage est dû (l'intervalle se règle à chaud). */
   function demarrer(tic_ms = 15000) {
     arreter();
+    veilleBranchee = true;
+    if (!ordonnanceur) ordo.demarrer();
     minuteur = setInterval(() => {
       try {
         const C = cfg();
@@ -574,7 +767,12 @@ export function createChienDeGarde({ db, runner, orchestration = null, planFil =
     // Premier passage après un intervalle complet (pas de rafale au démarrage).
     if (!dernierPassage) { dernierPassage = ISO(maintenant()); try { ecrireEtat('dernier_passage', dernierPassage); } catch {} }
   }
-  function arreter() { if (minuteur) clearInterval(minuteur); minuteur = null; }
+  // Arrêt : l'intervalle, mais aussi la veille des Pilotes (plus d'examen armé par les événements, minuteurs déjà armés annulés).
+  function arreter() {
+    if (minuteur) clearInterval(minuteur); minuteur = null;
+    veilleBranchee = false;
+    if (!ordonnanceur) ordo.arreter();
+  }
 
-  return { passage, etat, regler, lignesMatin, bloquesListe, noterArret, filsAvecTravail, frein, travailDe, demarrer, arreter, cfg };
+  return { passage, etat, regler, lignesMatin, bloquesListe, noterArret, filsAvecTravail, frein, travailDe, demarrer, arreter, cfg, examinerPilote, veillerPilote, ordonnanceur: ordo };
 }

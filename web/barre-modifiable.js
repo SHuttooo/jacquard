@@ -8,6 +8,7 @@
 //  - L'ordre est gardé dans ce navigateur (affichage immédiat) ET sur le serveur (/api/moi/ordre), donc le même partout.
 // Pas de glisser-déposer HTML natif : il ne marche pas au doigt et montre une image fantôme du système.
 
+import { SEL_ONGLETS, idsOnglets } from '/onglets-haut.js';
 let X = null;               // dépendances données par app.js
 let ORDRE = vide();
 let envoiT = null;
@@ -268,8 +269,34 @@ function typeDe(el) {
     if (coord) return null; // le Pilote / la conversation principale reste en tête
     return { el: n, genre: 'fils', cle: S.pid, id: n.dataset.thread, freres: () => [...document.querySelectorAll('#threads > [data-thread]')].filter(b => S.proj?.fils?.find(t => t.id === b.dataset.thread)?.kind !== 'coordinateur'), idDe: b => b.dataset.thread, horizontal: false, rangeable: true };
   }
-  if ((n = el.closest('#tabs > [data-tab]'))) return { el: n, genre: 'onglets', cle: null, id: n.dataset.tab, freres: () => [...document.querySelectorAll('#tabs > [data-tab]')], idDe: b => b.dataset.tab, horizontal: true };
+  // Onglets : ceux de la barre et ceux du menu « … » (web/onglets-haut.js) forment UNE liste ; on peut tirer une entrée du
+  // menu ouvert dans la barre (Journal devant Conversation, par exemple). Visibles seulement, sans doublon.
+  if ((n = el.closest(SEL_ONGLETS))) return { el: n, genre: 'onglets', cle: null, id: n.dataset.tab, ordre: () => idsOnglets(), cibleOrdre: cibleOnglets,
+    freres: () => [...document.querySelectorAll('#tabs > [data-tab]')].filter(b => b.offsetParent !== null), idDe: b => b.dataset.tab, horizontal: true };
   return null;
+}
+// Cible d'un onglet glissé. Deux zones : la barre (horizontale, ±40 px) et le menu « … » ouvert (vertical, en entier,
+// même s'il descend loin sous la barre). Rend { avantId, rb, horizontal, avant } ou null. Après le dernier onglet de la
+// barre, on se place devant le premier du menu (l'onglet devient le dernier de la barre, pas le dernier de la liste).
+function cibleOnglets(x, y) {
+  const visibles = l => [...l].filter(b => b.offsetParent !== null);
+  const menu = document.querySelector('#tabs .op-menu:not([hidden])');
+  const dans = (r, m) => x >= r.left - m && x <= r.right + m && y >= r.top - m && y <= r.bottom + m;
+  const ordre = idsOnglets();
+  const choisir = (liste, horizontal) => {
+    let avant = null, ref = null;
+    for (const b of liste) { const r = b.getBoundingClientRect(); if ((horizontal ? x : y) < (horizontal ? r.left + r.width / 2 : r.top + r.height / 2)) { avant = b; break; } ref = b; }
+    if (!avant && !ref) return null;
+    const suivant = !avant ? ordre[ordre.indexOf(ref.dataset.tab) + 1] ?? null : null;
+    return { avant, rb: (avant || ref).getBoundingClientRect(), horizontal, avantId: avant ? avant.dataset.tab : suivant };
+  };
+  if (menu && dans(menu.getBoundingClientRect(), 8)) {
+    const items = visibles(menu.querySelectorAll('[data-tab]')).filter(b => !document.querySelector(`#tabs > [data-tab="${CSS.escape(b.dataset.tab)}"]`)?.offsetParent);
+    return choisir(items, false);
+  }
+  const tabs = document.getElementById('tabs');
+  if (!tabs || !dans(tabs.getBoundingClientRect(), 40)) return null;
+  return choisir(visibles(document.querySelectorAll('#tabs > [data-tab]')), true);
 }
 // Projets sur lesquels on peut lâcher un fil ou un sous-projet pour l'y ranger.
 function cibleProjet(el, src) {
@@ -328,6 +355,14 @@ function suivre(x, y) {
   }
   delete G.fantome.dataset.action;
   // 2) Entre deux entrées de la même liste : nouvel ordre.
+  if (G.src.cibleOrdre) {
+    const c = G.src.cibleOrdre(x, y); if (!c) return;
+    const rep = G.repere; rep.hidden = false;
+    if (c.horizontal) { const px = c.avant ? c.rb.left - 2 : c.rb.right + 1; Object.assign(rep.style, { left: px + 'px', top: c.rb.top + 'px', height: c.rb.height + 'px', width: '' }); }
+    else { const py = c.avant ? c.rb.top - 1 : c.rb.bottom; Object.assign(rep.style, { left: c.rb.left + 'px', top: py + 'px', width: c.rb.width + 'px', height: '' }); }
+    G.cible = { type: 'ordre', avantId: c.avantId };
+    return;
+  }
   const freres = G.src.freres();
   if (!freres.length) return;
   const zone = G.src.el.parentElement.getBoundingClientRect();
@@ -357,7 +392,7 @@ async function lacher() {
   if (!cible) return;
   if (cible.type === 'ordre') {
     if (cible.avantId === src.id) return;
-    placer(src.genre, src.cle, src.freres().map(src.idDe), src.id, cible.avantId);
+    placer(src.genre, src.cle, src.ordre?.() || src.freres().map(src.idDe), src.id, cible.avantId);
     return;
   }
   if (src.genre === 'fils') return X.deplacerFil(src.id, cible.pid);

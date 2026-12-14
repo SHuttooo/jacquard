@@ -69,6 +69,9 @@ try {
   const e1 = resumeEchecs(["Claude (abonnement) opus : API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL)", 'LM Studio (local) : serveur injoignable sur http://x/v1']);
   check('Échec réseau : phrase simple en tête (connexion coupée, Relancer), détail ensuite', /^⚠️ Aucun modèle n'a pu répondre : connexion coupée/.test(e1) && /Relancer/.test(e1) && e1.includes('\n- Claude'), e1.slice(0, 200));
   check('Connexion expirée (401 OAuth) : dite en clair, avec quoi faire', /^connexion expirée : reconnecte/.test(erreurLisible('Failed to authenticate. API Error: 401 OAuth access token has expired.')) && /connexion du compte expirée/.test(resumeEchecs(['Claude opus : API Error: 401 OAuth access token has expired'])) && erreurLisible('autre chose') === 'autre chose');
+  const procRefuse = "bwrap: Can't mount proc on /newroot/proc: Operation not permitted";
+  check('Bac Codex : la cause de démarrage est visible et la même relance ne lui est pas proposée',
+    /ne peut pas démarrer/.test(erreurLisible(procRefuse)) && !/Relancer/.test(resumeEchecs([procRefuse])));
   const e2 = resumeEchecs(['Claude : API Error: 429 rate_limit_error', 'Google : quota épuisé']);
   check('Échec quota : « quota atteint »', /quota atteint/.test(e2), e2.slice(0, 120));
   check('Échec inconnu : toujours « Aucun modèle n’a pu répondre » (repéré comme échec par Agents en cours)', /^⚠️ Aucun modèle n'a pu répondre. « Relancer »/.test(resumeEchecs(['bizarre'])));
